@@ -1,0 +1,132 @@
+<?php
+
+namespace App\Http\Controllers\Criador;
+
+use App\Http\Controllers\Controller;
+use App\Models\Sistema;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+
+class SistemaController extends Controller
+{
+    public function index()
+    {
+        // Busca/filtro/listagem em si é responsabilidade do componente Livewire
+        // embutido na view -- mesmo padrão do index de Campanhas.
+        return view('criador.sistemas.index');
+    }
+
+    // Visão global: sistemas PÚBLICOS de qualquer criador (não só os seus).
+    public function explorar()
+    {
+        return view('criador.sistemas.explorar');
+    }
+
+    public function create(Request $request)
+    {
+        return view('criador.sistemas.create', [
+            'sistemasBase'    => $this->sistemasBaseDisponiveis(),
+            // vindo do botão "Usar como Base" da tela Explorar (?base=123)
+            'baseSelecionada' => $request->integer('base') ?: null,
+        ]);
+    }
+
+    public function store(Request $request)
+    {
+        $validated = $request->validate([
+            'nome'            => ['required', 'string', 'min:3', 'max:100'],
+            'descricao'       => ['nullable', 'string', 'max:2000'],
+            'sistema_base_id' => ['nullable', 'exists:sistemas,id'],
+            'publico'         => ['boolean'],
+        ], [
+            'nome.required' => 'O nome do sistema é obrigatório.',
+            'nome.min'      => 'O nome deve ter pelo menos 3 caracteres.',
+            'nome.max'      => 'O nome não pode ultrapassar 100 caracteres.',
+            'descricao.max' => 'A descrição não pode ultrapassar 2000 caracteres.',
+        ]);
+
+        $criador = Auth::user()->criador;
+
+        $sistema = $criador->sistemas()->create([
+            'nome'            => $validated['nome'],
+            'descricao'       => $validated['descricao'] ?? null,
+            'sistema_base_id' => $validated['sistema_base_id'] ?? null,
+            'publico'         => $request->boolean('publico'),
+        ]);
+
+        return redirect()
+            ->route('criador.sistemas.edit', $sistema)
+            ->with('success', "Sistema \"{$sistema->nome}\" criado com sucesso!");
+    }
+
+    public function edit(Sistema $sistema)
+    {
+        $this->autorizarCriador($sistema);
+
+        return view('criador.sistemas.edit', [
+            'sistema'      => $sistema,
+            'sistemasBase' => $this->sistemasBaseDisponiveis($sistema->id),
+        ]);
+    }
+
+    public function update(Request $request, Sistema $sistema)
+    {
+        $this->autorizarCriador($sistema);
+
+        $validated = $request->validate([
+            'nome'            => ['required', 'string', 'min:3', 'max:100'],
+            'descricao'       => ['nullable', 'string', 'max:2000'],
+            'sistema_base_id' => [
+                'nullable', 'exists:sistemas,id',
+                function ($attr, $value, $fail) use ($sistema) {
+                    if ($value == $sistema->id) {
+                        $fail('Um sistema não pode ser baseado nele mesmo.');
+                    }
+                },
+            ],
+            'publico' => ['boolean'],
+        ]);
+
+        $sistema->update([
+            'nome'            => $validated['nome'],
+            'descricao'       => $validated['descricao'] ?? null,
+            'sistema_base_id' => $validated['sistema_base_id'] ?? null,
+            'publico'         => $request->boolean('publico'),
+        ]);
+
+        return redirect()
+            ->route('criador.sistemas.edit', $sistema)
+            ->with('success', 'Sistema atualizado com sucesso!');
+    }
+
+    public function destroy(Sistema $sistema)
+    {
+        $this->autorizarCriador($sistema);
+
+        if ($sistema->modulos()->exists() || $sistema->campanhas()->exists()) {
+            return back()->with('erro', 'Não é possível excluir um sistema que já tem módulos ou campanhas vinculadas.');
+        }
+
+        $nome = $sistema->nome;
+        $sistema->delete();
+
+        return redirect()
+            ->route('criador.sistemas.index')
+            ->with('success', "Sistema \"{$nome}\" excluído.");
+    }
+
+    private function sistemasBaseDisponiveis(?int $exceto = null)
+    {
+        return Sistema::where('publico', true)
+            ->when($exceto, fn ($q) => $q->where('id', '!=', $exceto))
+            ->orderBy('nome')
+            ->get(['id', 'nome']);
+    }
+
+    private function autorizarCriador(Sistema $sistema): void
+    {
+        $criadorId = Auth::user()->criador?->id;
+
+        abort_if($sistema->criador_id !== $criadorId, 403, 'Acesso não autorizado.');
+    }
+}

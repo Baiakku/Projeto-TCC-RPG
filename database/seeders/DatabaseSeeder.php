@@ -1,0 +1,303 @@
+<?php
+
+namespace Database\Seeders;
+
+use App\Models\Campanha;
+use App\Models\CampanhaJogador;
+use App\Models\Criador;
+use App\Models\Ficha;
+use App\Models\Jogador;
+use App\Models\Mestre;
+use App\Models\Modulo;
+use App\Models\ModuloConteudo;
+use App\Models\Nota;
+use App\Models\Sessao;
+use App\Models\SessaoJogador;
+use App\Models\Sistema;
+use App\Models\User;
+use Illuminate\Database\Console\Seeds\WithoutModelEvents;
+use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\Hash;
+
+class DatabaseSeeder extends Seeder
+{
+    use WithoutModelEvents;
+
+    public function run(): void
+    {
+        // ── Usuário de teste principal (o que você usa pra logar) ───────────────
+        $user = User::factory()->create([
+            'name'     => 'Test User',
+            'email'    => 'test@example.com',
+            'password' => Hash::make('123456'),
+        ]);
+
+        $mestre  = Mestre::create(['user_id' => $user->id]);
+        $jogador = Jogador::create(['user_id' => $user->id]);
+        $criador = Criador::create(['user_id' => $user->id]);
+
+        // ── Sistemas (todos criados pelo user de teste) ──────────────────────────
+        $dyd = Sistema::create([
+            'criador_id' => $criador->id,
+            'nome'       => 'D&D 5e',
+            'publico'    => true,
+        ]);
+
+        $sistemaTormenta = Sistema::create([
+            'criador_id' => $criador->id,
+            'nome'       => 'Tormenta20',
+            'publico'    => true,
+        ]);
+
+        $kriger = Sistema::create([
+            'criador_id' => $criador->id,
+            'nome'       => 'Kriger',
+            'publico'    => true,
+        ]);
+
+        // ── Campanhas do mestre de teste ──────────────────────────────────────
+        // Sessões aumentadas (20 + 18 = 38) pra bater com o "Sessões Jogadas" do
+        // painel do Jogador -- não é um número mágico escondido, é só refletir
+        // que o próprio jogador ($jogador) vai comparecer em todas elas mais
+        // abaixo, via SessaoJogador.
+        $strahd = Campanha::create([
+            'mestre_id'  => $mestre->id,
+            'sistema_id' => $dyd->id,
+            'nome'       => 'A Maldição de Strahd',
+            'codigo'     => 'codiguin',
+            'status'     => 'ativa',
+        ]);
+
+        $theros = Campanha::create([
+            'mestre_id'  => $mestre->id,
+            'sistema_id' => $dyd->id,
+            'nome'       => 'Perdido em Theros',
+            'codigo'     => 'tigrinho',
+            'status'     => 'pausada',
+        ]);
+
+        $campanhaTormenta = Campanha::create([
+            'mestre_id'  => $mestre->id,
+            'sistema_id' => $sistemaTormenta->id,
+            'nome'       => 'Tormenta — O Retorno',
+            'codigo'     => 'Herecomsstorm',
+            'status'     => 'ativa',
+        ]);
+
+        // ── Usuários extras (viram jogadores e, alguns, mestres de outras mesas) ─
+        $outrosUsuarios = collect(range(1, 5))->map(fn ($i) => User::factory()->create([
+            'name'     => "User{$i}",
+            'email'    => "test{$i}@example.com",
+            'password' => Hash::make('123456'),
+        ]));
+
+        $mestresExtras   = collect();
+        $jogadoresExtras = collect();
+
+        foreach ($outrosUsuarios as $u) {
+            $mestresExtras->push(Mestre::create(['user_id' => $u->id]));
+            $jogadoresExtras->push(Jogador::create(['user_id' => $u->id]));
+            Criador::create(['user_id' => $u->id]);
+        }
+
+        // ── Fichas de outros jogadores (mesas alheias) ──────────────────────────
+        $enzio   = Ficha::create(['jogador_id' => $jogadoresExtras[0]->id, 'nome' => 'Enzio',   'sistema_id' => $dyd->id]);
+        $predo   = Ficha::create(['jogador_id' => $jogadoresExtras[1]->id, 'nome' => 'Predo',   'sistema_id' => $dyd->id]);
+        $kierlon = Ficha::create(['jogador_id' => $jogadoresExtras[0]->id, 'nome' => 'Kierlon', 'sistema_id' => $sistemaTormenta->id]);
+
+        CampanhaJogador::create(['campanha_id' => $strahd->id, 'jogador_id' => $jogadoresExtras[0]->id, 'ficha_id' => $enzio->id]);
+        CampanhaJogador::create(['campanha_id' => $theros->id, 'jogador_id' => $jogadoresExtras[0]->id]);
+        CampanhaJogador::create(['campanha_id' => $theros->id, 'jogador_id' => $jogadoresExtras[1]->id, 'ficha_id' => $predo->id]);
+        CampanhaJogador::create(['campanha_id' => $campanhaTormenta->id, 'jogador_id' => $jogadoresExtras[0]->id, 'ficha_id' => $kierlon->id]);
+        CampanhaJogador::create(['campanha_id' => $campanhaTormenta->id, 'jogador_id' => $jogadoresExtras[1]->id]);
+        CampanhaJogador::create(['campanha_id' => $campanhaTormenta->id, 'jogador_id' => $jogadoresExtras[2]->id]);
+        CampanhaJogador::create(['campanha_id' => $campanhaTormenta->id, 'jogador_id' => $jogadoresExtras[3]->id]);
+
+        Sessao::factory(20)->create(['campanha_id' => $strahd->id]);
+        Sessao::factory(4)->create(['campanha_id' => $theros->id]);
+        Sessao::factory(18)->create(['campanha_id' => $campanhaTormenta->id]);
+
+        // ═══════════════════════════════════════════════════════════════════════
+        //  MÓDULOS + CATÁLOGO (alimenta o Painel do Criador)
+        // ═══════════════════════════════════════════════════════════════════════
+        $criarModulo = function (Sistema $sistema, string $nome, array $itens) use ($criador) {
+            $modulo = Modulo::create([
+                'sistema_id' => $sistema->id,
+                'nome'       => $nome,
+                'ativo'      => true,
+            ]);
+
+            foreach ($itens as $item) {
+                ModuloConteudo::create([
+                    'modulo_id'    => $modulo->id,
+                    'criador_id'   => $criador->id, // criadores.id -- nao users.id
+                    'nome'         => $item,
+                    'visibilidade' => 'publico',
+                ]);
+            }
+
+            return $modulo;
+        };
+
+        // Adicionado 'Druida' -- precisamos dele pro personagem Brenn, do Jogador
+        $dydClasses = $criarModulo($dyd, 'classes', ['Guerreiro', 'Mago', 'Ladino', 'Clérigo', 'Bárbaro', 'Bardo', 'Druida']);
+        $dydRacas   = $criarModulo($dyd, 'racas', ['Humano', 'Elfo', 'Anão', 'Halfling', 'Meio-Orc']);
+        $criarModulo($dyd, 'magias', ['Bola de Fogo', 'Mísseis Mágicos', 'Cura em Massa', 'Escudo Arcano', 'Teia', 'Invisibilidade', 'Relâmpago']);
+        $criarModulo($dyd, 'itens', ['Espada Longa +1', 'Poção de Cura', 'Manto Élfico', 'Anel de Proteção', 'Pergaminho de Identificar']);
+        $criarModulo($dyd, 'condicoes', ['Envenenado', 'Atordoado', 'Paralisado', 'Caído']);
+        $criarModulo($dyd, 'criaturas', ['Vampiro Ancestral', 'Lobo Sombrio', 'Zumbi Errante', 'Dragão Jovem Vermelho', 'Espectro', 'Aranha Gigante', 'Esqueleto Guerreiro']);
+
+        $criarModulo($sistemaTormenta, 'classes', ['Guerreiro', 'Arcanista', 'Ladino', 'Nobre', 'Bárbaro']);
+        $criarModulo($sistemaTormenta, 'racas', ['Humano', 'Anão', 'Elfo', 'Golem', 'Lefou']);
+        $criarModulo($sistemaTormenta, 'magias', ['Bola de Fogo', 'Cura Ferimentos', 'Névoa Arcana', 'Escudo Élfico']);
+        $criarModulo($sistemaTormenta, 'itens', ['Espada Rúnica', 'Elmo do General', 'Poção de Vigor']);
+        $criarModulo($sistemaTormenta, 'condicoes', ['Sangrando', 'Enfeitiçado', 'Confuso']);
+        $criarModulo($sistemaTormenta, 'criaturas', ['Kliar', 'Morcego Sanguessuga', 'Soldado Kallyadranoch', 'Larvas do Caos']);
+
+        $criarModulo($kriger, 'classes', ['Vindicador', 'Feiticeiro de Gelo']);
+        $criarModulo($kriger, 'racas', ['Kriger', 'Forasteiro']);
+        $criarModulo($kriger, 'itens', ['Machado Congelante']);
+        $criarModulo($kriger, 'criaturas', ['Urso de Gelo Ancestral']);
+
+        // ═══════════════════════════════════════════════════════════════════════
+        //  PERSONAGENS DO JOGADOR DE TESTE (alimenta o Painel do Jogador)
+        // ═══════════════════════════════════════════════════════════════════════
+        $buscarConteudo = fn (Modulo $modulo, string $nome) => ModuloConteudo::where('modulo_id', $modulo->id)
+            ->where('nome', $nome)
+            ->first();
+
+        $aldric = Ficha::create(['jogador_id' => $jogador->id, 'nome' => 'Aldric', 'sistema_id' => $dyd->id]);
+        $aldric->conteudos()->attach($buscarConteudo($dydClasses, 'Guerreiro')->id, ['level' => 7]);
+        $aldric->conteudos()->attach($buscarConteudo($dydRacas, 'Elfo')->id);
+
+        $sylaveth = Ficha::create(['jogador_id' => $jogador->id, 'nome' => 'Sylaveth', 'sistema_id' => $dyd->id]);
+        $sylaveth->conteudos()->attach($buscarConteudo($dydClasses, 'Mago')->id, ['level' => 5]);
+        $sylaveth->conteudos()->attach($buscarConteudo($dydRacas, 'Humano')->id);
+
+        $brenn = Ficha::create(['jogador_id' => $jogador->id, 'nome' => 'Brenn', 'sistema_id' => $dyd->id]);
+        $brenn->conteudos()->attach($buscarConteudo($dydClasses, 'Druida')->id, ['level' => 3]);
+        $brenn->conteudos()->attach($buscarConteudo($dydRacas, 'Anão')->id);
+
+        // 4º personagem (mantido do arquivo original, agora completa o total de 4)
+        Ficha::create(['jogador_id' => $jogador->id, 'nome' => 'HIM', 'sistema_id' => $kriger->id]);
+
+        // Jogador de teste entra em 2 campanhas (as mesmas que ele mesmo mestra,
+        // só que aqui como participante) -- bate com "Campanhas: 2" do painel
+        CampanhaJogador::create(['campanha_id' => $strahd->id, 'jogador_id' => $jogador->id, 'ficha_id' => $aldric->id]);
+        CampanhaJogador::create(['campanha_id' => $campanhaTormenta->id, 'jogador_id' => $jogador->id, 'ficha_id' => $brenn->id]);
+
+        // "Sessões Jogadas": presença em TODAS as sessões dessas 2 campanhas
+        // (20 do Strahd + 18 da Tormenta = 38, batendo com o painel estático)
+        foreach (Sessao::where('campanha_id', $strahd->id)->get() as $sessao) {
+            SessaoJogador::create([
+                'sessao_id'  => $sessao->id,
+                'jogador_id' => $jogador->id,
+                'ficha_id'   => $aldric->id,
+                'presente'   => true,
+            ]);
+        }
+
+        foreach (Sessao::where('campanha_id', $campanhaTormenta->id)->get() as $sessao) {
+            SessaoJogador::create([
+                'sessao_id'  => $sessao->id,
+                'jogador_id' => $jogador->id,
+                'ficha_id'   => $brenn->id,
+                'presente'   => true,
+            ]);
+        }
+
+        // ═══════════════════════════════════════════════════════════════════════
+        //  NOTAS DO MESTRE DE TESTE (alimenta o Painel do Mestre + backlinks)
+        // ═══════════════════════════════════════════════════════════════════════
+        $notaVilao = Nota::create([
+            'autor_id'     => $user->id,
+            'campanha_id'  => $strahd->id,
+            'contexto'     => 'mestre',
+            'titulo'       => 'Conde Strahd von Zarovich',
+            'conteudo'     => "O antagonista principal da campanha. Vampiro ancestral, governante de Barovia.\n\nVeja também [[Castelo Ravenloft]].",
+            'tipo'         => 'npc',
+            'visibilidade' => 'privada',
+            'favorita'     => true,
+        ]);
+
+        $notaCastelo = Nota::create([
+            'autor_id'     => $user->id,
+            'campanha_id'  => $strahd->id,
+            'contexto'     => 'mestre',
+            'titulo'       => 'Castelo Ravenloft',
+            'conteudo'     => 'A fortaleza de [[Conde Strahd von Zarovich]], no topo da montanha.',
+            'tipo'         => 'cidade',
+            'visibilidade' => 'privada',
+            'fixada'       => true,
+        ]);
+
+        Nota::create([
+            'autor_id'     => $user->id,
+            'campanha_id'  => $theros->id,
+            'contexto'     => 'mestre',
+            'titulo'       => 'Panteão de Theros',
+            'conteudo'     => 'Os deuses gregos que regem esse plano de existência.',
+            'tipo'         => 'lore',
+            'visibilidade' => 'jogadores',
+        ]);
+
+        // O parser de [[links]] roda no evento "saved" do model Nota, mas
+        // WithoutModelEvents desliga isso durante o seed -- por isso chamamos
+        // na mão, só pra essas duas que realmente se citam.
+        // $notaVilao->sincronizarLinks();
+        // $notaCastelo->sincronizarLinks();
+
+        // ═══════════════════════════════════════════════════════════════════════
+        //  NOTAS DO JOGADOR DE TESTE (alimenta "Notas: 7" no Painel do Jogador)
+        // ═══════════════════════════════════════════════════════════════════════
+        $notasJogador = [
+            ['titulo' => 'Inventário de Aldric',        'tipo' => 'personagem', 'campanha_id' => $strahd->id,  'favorita' => true],
+            ['titulo' => 'Grimório de Sylaveth',        'tipo' => 'personagem', 'campanha_id' => $strahd->id],
+            ['titulo' => 'Ervas de Brenn',              'tipo' => 'personagem', 'campanha_id' => $campanhaTormenta->id],
+            ['titulo' => 'Aliança com os Vistani',      'tipo' => 'lore',       'campanha_id' => $strahd->id,  'fixada' => true],
+            ['titulo' => 'Mapa de Barovia (rascunho)',  'tipo' => 'lore',       'campanha_id' => $strahd->id],
+            ['titulo' => 'Ideias pra próxima sessão',   'tipo' => 'geral',      'campanha_id' => null],
+            ['titulo' => 'Lembrete: comprar poções',    'tipo' => 'geral',      'campanha_id' => null],
+        ];
+
+        foreach ($notasJogador as $n) {
+            Nota::create([
+                'autor_id'     => $user->id,
+                'campanha_id'  => $n['campanha_id'],
+                'contexto'     => 'jogador',
+                'titulo'       => $n['titulo'],
+                'conteudo'     => 'Anotação de exemplo para "' . $n['titulo'] . '".',
+                'tipo'         => $n['tipo'],
+                'visibilidade' => 'privada',
+                'favorita'     => $n['favorita'] ?? false,
+                'fixada'       => $n['fixada'] ?? false,
+            ]);
+        }
+
+        // ── Campanhas de OUTROS mestres usando os sistemas do criador ───────────
+        // "Usos pela Comunidade" no Painel do Criador.
+        Campanha::create([
+            'mestre_id'  => $mestresExtras[0]->id,
+            'sistema_id' => $dyd->id,
+            'nome'       => 'Mesa de Sábado',
+            'codigo'     => 'sabado1',
+            'status'     => 'ativa',
+        ]);
+
+        Campanha::create([
+            'mestre_id'  => $mestresExtras[1]->id,
+            'sistema_id' => $dyd->id,
+            'nome'       => 'Ecos de Barovia',
+            'codigo'     => 'ecos001',
+            'status'     => 'ativa',
+        ]);
+
+        Campanha::create([
+            'mestre_id'  => $mestresExtras[2]->id,
+            'sistema_id' => $sistemaTormenta->id,
+            'nome'       => 'Guardiões de Arton',
+            'codigo'     => 'arton001',
+            'status'     => 'ativa',
+        ]);
+    }
+}

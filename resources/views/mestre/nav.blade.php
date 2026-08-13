@@ -1,0 +1,33 @@
+{{-- resources/views/mestre/nav.blade.php --}}
+{{-- Incluído dentro do <x-slot:nav> de toda tela do Mestre, via @include('mestre.nav') --}}
+
+<x-nav-section>Geral</x-nav-section>
+<x-nav-item route="mestre.painel">
+    <x-slot:icon>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1" y="1" width="6" height="6" rx="1"/><rect x="9" y="1" width="6" height="6" rx="1"/><rect x="1" y="9" width="6" height="6" rx="1"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
+    </x-slot:icon>
+    Painel
+</x-nav-item>
+
+<x-nav-section>Campanhas</x-nav-section>
+<x-nav-item route="mestre.campanhas.index"
+            route-pattern="mestre.campanhas.index,mestre.campanhas.show,mestre.campanhas.edit">
+    <x-slot:icon>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4h12v9a1 1 0 01-1 1H3a1 1 0 01-1-1V4z"/><path d="M5 4V2h6v2"/></svg>
+    </x-slot:icon>
+    Minhas Campanhas
+</x-nav-item>
+<x-nav-item route="mestre.campanhas.create">
+    <x-slot:icon>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2v12M2 8h12"/></svg>
+    </x-slot:icon>
+    Nova Campanha
+</x-nav-item>
+
+<x-nav-section>Conteúdo</x-nav-section>
+<x-nav-item route="mestre.notas">
+    <x-slot:icon>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 5h10M3 9h7M3 13h5"/></svg>
+    </x-slot:icon>
+    Notas
+</x-nav-item>
