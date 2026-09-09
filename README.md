@@ -1,59 +1,93 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Forjado em D20
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Trabalho de Conclusão de Curso — uma plataforma web de mesa virtual para RPG de mesa, construída com Laravel e Livewire.
 
-## About Laravel
+## Sobre o projeto
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+O **Forjado em D20** é uma plataforma onde mestres e jogadores organizam campanhas de RPG de mesa online, e criadores publicam sistemas de regras (classes, raças, magias, itens) para a comunidade usar. A ideia central é dar suporte ao ciclo completo de uma campanha: criar o sistema de regras, montar a campanha, convidar jogadores, gerenciar sessões de jogo e manter anotações organizadas — tudo em um só lugar.
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+O projeto foi desenvolvido como Trabalho de Conclusão de Curso.
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+## Funcionalidades
 
-## Learning Laravel
+A plataforma tem três papéis, que qualquer usuário pode assumir (um mesmo usuário pode ser mestre de uma campanha e jogador em outra):
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework. You can also check out [Laravel Learn](https://laravel.com/learn), where you will be guided through building a modern Laravel application.
+- **Mestre**
+  - Cria e gerencia campanhas, cada uma com um código de convite único.
+  - Abre, inicia e encerra sessões de jogo, acompanhando quais jogadores confirmaram presença.
+  - Escreve notas de campanha (NPCs, locais, tramas) organizadas em pastas e subpastas, com links entre notas no estilo `[[Nome da Nota]]` (referências clicáveis, com autocomplete ao digitar).
 
-If you don't feel like reading, [Laracasts](https://laracasts.com) can help. Laracasts contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+- **Jogador**
+  - Entra em campanhas usando o código de convite do mestre.
+  - Confirma presença nas sessões abertas pelo mestre, pela própria tela.
+  - Mantém suas próprias notas, também organizáveis em pastas.
 
-## Laravel Sponsors
+- **Criador**
+  - Publica sistemas de RPG (regras próprias ou baseadas em outro sistema existente).
+  - Organiza o conteúdo de um sistema em módulos e itens de catálogo (classes, raças, magias, equipamentos etc.), com controle de visibilidade pública ou privada.
+  - Pode explorar e reaproveitar sistemas publicados por outros criadores.
 
-We would like to extend our thanks to the following sponsors for funding Laravel development. If you are interested in becoming a sponsor, please visit the [Laravel Partners program](https://partners.laravel.com).
+## Tecnologias
 
-### Premium Partners
+- **Backend**: PHP 8.2+, [Laravel 12](https://laravel.com)
+- **Frontend reativo**: [Livewire 4](https://livewire.laravel.com) + [Alpine.js](https://alpinejs.dev)
+- **Estilo**: [Tailwind CSS](https://tailwindcss.com)
+- **Build**: [Vite](https://vitejs.dev)
+- **Banco de dados**: SQLite (padrão de desenvolvimento; compatível com MySQL/PostgreSQL)
+- **Markdown**: [league/commonmark](https://commonmark.thephpleague.com/), para o conteúdo das notas
 
-- **[Vehikl](https://vehikl.com)**
-- **[Tighten Co.](https://tighten.co)**
-- **[Kirschbaum Development Group](https://kirschbaumdevelopment.com)**
-- **[64 Robots](https://64robots.com)**
-- **[Curotec](https://www.curotec.com/services/technologies/laravel)**
-- **[DevSquad](https://devsquad.com/hire-laravel-developers)**
-- **[Redberry](https://redberry.international/laravel-development)**
-- **[Active Logic](https://activelogic.com)**
+## Pré-requisitos
 
-## Contributing
+- PHP >= 8.2 com as extensões usuais do Laravel (`mbstring`, `openssl`, `pdo_sqlite`, `curl`, `fileinfo`)
+- [Composer](https://getcomposer.org)
+- Node.js >= 18 e npm
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+## Como rodar localmente
 
-## Code of Conduct
+```bash
+# 1. Clonar o repositório
+git clone https://github.com/Baiakku/Projeto-TCC-RPG.git
+cd Projeto-TCC-RPG
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+# 2. Instalar dependências do PHP
+composer install
 
-## Security Vulnerabilities
+# 3. Configurar o ambiente
+cp .env.example .env
+php artisan key:generate
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+# 4. Criar o banco SQLite e rodar as migrations
+touch database/database.sqlite
+php artisan migrate
 
-## License
+# 5. Instalar dependências do front-end e compilar os assets
+npm install
+npm run build
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+# 6. Subir o servidor de desenvolvimento
+php artisan serve
+```
+
+A aplicação fica disponível em `http://localhost:8000`.
+
+Durante o desenvolvimento do front-end, `npm run dev` mantém o Vite observando alterações e recarregando automaticamente.
+
+## Rodando os testes
+
+```bash
+php artisan test
+```
+
+## Estrutura do projeto
+
+Segue a estrutura padrão do Laravel, com alguns pontos específicos deste projeto:
+
+- `app/Http/Controllers/{Mestre,Jogador,Criador}` — controllers separados por papel de usuário.
+- `app/Livewire/{Mestre,Jogador,Criador}` — componentes Livewire (listagens, formulários e painéis reativos) de cada papel.
+- `app/Models` — Sistema, Campanha, Sessão, Nota, Ficha e demais entidades do domínio.
+- `resources/views/{mestre,jogador,criador}` — telas de cada papel.
+- `routes/web.php` — rotas agrupadas por papel, com prefixo e middleware de autenticação.
+
+## Equipe
+
+Desenvolvido por Gabriel Mazuco e Baiakku, como Trabalho de Conclusão de Curso.
