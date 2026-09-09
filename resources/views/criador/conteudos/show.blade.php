@@ -40,9 +40,6 @@
                 </div>
                 <p class="text-parchment/40">
                     {{ $modulo->nome }} · {{ $sistema->nome }}
-                    @if ($conteudo->prerequisito)
-                        · Requer <a href="{{ route('criador.sistemas.modulos.conteudos.show', [$sistema, $modulo, $conteudo->prerequisito]) }}" class="text-accent no-underline hover:text-[rgb(var(--accent-light))]">{{ $conteudo->prerequisito->nome }}</a>
-                    @endif
                 </p>
             </div>
 
@@ -70,6 +67,26 @@
             Criado por {{ $conteudo->criador->user->name ?? 'Desconhecido' }} · {{ $conteudo->created_at->diffForHumans() }}
         </div>
     </div>
+
+    @if ($conteudo->prerequisitos->isNotEmpty())
+        <div class="mb-6 rounded border border-accent/20 bg-ink/60 p-6 backdrop-blur-sm">
+            <div class="mb-3 flex items-center gap-3 font-heading text-[.75rem] uppercase tracking-[.2em] text-accent/50">
+                Pré-requisitos
+                <span class="h-px flex-1 bg-gradient-to-r from-accent/20 to-transparent"></span>
+            </div>
+            <ul class="flex flex-col gap-1.5">
+                @foreach ($conteudo->prerequisitos as $p)
+                    <li class="text-[.9rem] text-parchment/60">
+                        @if ($p->tipo === 'item' && $p->itemPrerequisito)
+                            <a href="{{ route('criador.sistemas.modulos.conteudos.show', [$sistema, $modulo, $p->itemPrerequisito]) }}" class="text-accent no-underline hover:text-[rgb(var(--accent-light))]">{{ $p->itemPrerequisito->nome }}</a>
+                        @else
+                            {{ $p->descricaoFormatada() }}
+                        @endif
+                    </li>
+                @endforeach
+            </ul>
+        </div>
+    @endif
 
     @if ($campos->isNotEmpty())
         <div class="rounded border border-accent/20 bg-ink/60 p-6 backdrop-blur-sm">

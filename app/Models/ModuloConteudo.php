@@ -18,7 +18,6 @@ class ModuloConteudo extends Model
     protected $fillable = [
         'modulo_id',
         'criador_id',
-        'prerequisito_id',
         'nome',
         'descricao',
         'data_json',
@@ -42,14 +41,18 @@ class ModuloConteudo extends Model
         return $this->belongsTo(Criador::class, 'criador_id');
     }
 
-    public function prerequisito()
+    public function prerequisitos()
     {
-        return $this->belongsTo(ModuloConteudo::class, 'prerequisito_id');
+        return $this->hasMany(ModuloConteudoPrerequisito::class, 'conteudo_id')->orderBy('ordem');
     }
 
-    public function dependencias()
+    /**
+     * Outros conteúdos que apontam este aqui como pré-requisito (tipo "item")
+     * -- usado pra impedir excluir um item que outros dependem.
+     */
+    public function usadoComoPrerequisitoEm()
     {
-        return $this->hasMany(ModuloConteudo::class, 'prerequisito_id');
+        return $this->hasMany(ModuloConteudoPrerequisito::class, 'prerequisito_conteudo_id');
     }
 
     public function fichas()

@@ -52,7 +52,7 @@ class ConteudosIndex extends Component
     {
         $conteudo = $this->modulo->conteudos()->findOrFail($this->confirmandoExclusaoId);
 
-        if ($conteudo->dependencias()->exists()) {
+        if ($conteudo->usadoComoPrerequisitoEm()->exists()) {
             $this->confirmandoExclusaoId = null;
             session()->flash('erro', 'Não é possível excluir: outro conteúdo tem este como pré-requisito.');
             return;

@@ -61,34 +61,19 @@
                     @enderror
                 </div>
 
-                <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div>
-                        <label for="visibilidade" class="mb-1.5 block font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">
-                            Visibilidade
-                        </label>
-                        <select id="visibilidade" name="visibilidade"
-                            class="w-full rounded border border-accent/25 bg-white/[.04] px-3.5 py-2.5 text-parchment focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/10">
-                            <option value="privado" class="bg-ink" {{ old('visibilidade') === 'privado' ? 'selected' : '' }}>Privado — só você usa</option>
-                            <option value="campanha" class="bg-ink" {{ old('visibilidade') === 'campanha' ? 'selected' : '' }}>Campanha — jogadores da sua mesa</option>
-                            <option value="publico" class="bg-ink" {{ old('visibilidade', 'publico') === 'publico' ? 'selected' : '' }}>Público — qualquer criador pode usar</option>
-                        </select>
-                    </div>
-
-                    @if ($prerequisitosDisponiveis->isNotEmpty())
-                        <div>
-                            <label for="prerequisito_id" class="mb-1.5 block font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">
-                                Pré-requisito <span class="normal-case tracking-normal text-parchment/25">(opcional)</span>
-                            </label>
-                            <select id="prerequisito_id" name="prerequisito_id"
-                                class="w-full rounded border border-accent/25 bg-white/[.04] px-3.5 py-2.5 text-parchment focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/10">
-                                <option value="" class="bg-ink">Nenhum</option>
-                                @foreach ($prerequisitosDisponiveis as $p)
-                                    <option value="{{ $p->id }}" class="bg-ink" {{ old('prerequisito_id') == $p->id ? 'selected' : '' }}>{{ $p->nome }}</option>
-                                @endforeach
-                            </select>
-                        </div>
-                    @endif
+                <div>
+                    <label for="visibilidade" class="mb-1.5 block font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">
+                        Visibilidade
+                    </label>
+                    <select id="visibilidade" name="visibilidade"
+                        class="w-full max-w-xs rounded border border-accent/25 bg-white/[.04] px-3.5 py-2.5 text-parchment focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/10">
+                        <option value="privado" class="bg-ink" {{ old('visibilidade') === 'privado' ? 'selected' : '' }}>Privado — só você usa</option>
+                        <option value="campanha" class="bg-ink" {{ old('visibilidade') === 'campanha' ? 'selected' : '' }}>Campanha — jogadores da sua mesa</option>
+                        <option value="publico" class="bg-ink" {{ old('visibilidade', 'publico') === 'publico' ? 'selected' : '' }}>Público — qualquer criador pode usar</option>
+                    </select>
                 </div>
+
+                @include('criador.conteudos._prerequisitos-input')
             </div>
         </div>
 

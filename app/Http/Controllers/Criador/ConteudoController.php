@@ -30,10 +30,11 @@ class ConteudoController extends Controller
         $this->autorizar($sistema, $modulo);
 
         return view('criador.conteudos.create', [
-            'sistema'                 => $sistema,
-            'modulo'                  => $modulo,
-            'campos'                  => $modulo->campos()->orderBy('ordem')->get(),
-            'prerequisitosDisponiveis'=> $modulo->conteudos()->orderBy('nome')->get(['id', 'nome']),
+            'sistema'                  => $sistema,
+            'modulo'                   => $modulo,
+            'campos'                   => $modulo->campos()->orderBy('ordem')->get(),
+            'prerequisitosDisponiveis' => $modulo->conteudos()->orderBy('nome')->get(['id', 'nome']),
+            'prerequisitosIniciais'    => collect(),
         ]);
     }
 
@@ -42,23 +43,24 @@ class ConteudoController extends Controller
         $this->autorizar($sistema, $modulo);
 
         $validated = $request->validate([
-            'nome'            => ['required', 'string', 'min:2', 'max:150'],
-            'descricao'       => ['nullable', 'string', 'max:2000'],
-            'visibilidade'    => ['required', 'in:privado,campanha,publico'],
-            'prerequisito_id' => ['nullable', 'exists:modulo_conteudos,id'],
+            'nome'         => ['required', 'string', 'min:2', 'max:150'],
+            'descricao'    => ['nullable', 'string', 'max:2000'],
+            'visibilidade' => ['required', 'in:privado,campanha,publico'],
+            ...$this->regrasPrerequisitos(),
         ], [
             'nome.required' => 'O nome é obrigatório.',
             'nome.min'      => 'O nome deve ter pelo menos 2 caracteres.',
         ]);
 
         $conteudo = $modulo->conteudos()->create([
-            'criador_id'      => Auth::user()->criador->id,
-            'nome'            => $validated['nome'],
-            'descricao'       => $validated['descricao'] ?? null,
-            'visibilidade'    => $validated['visibilidade'],
-            'prerequisito_id' => $validated['prerequisito_id'] ?? null,
-            'data_json'       => $this->montarDataJson($modulo, $request->input('campos', [])),
+            'criador_id'   => Auth::user()->criador->id,
+            'nome'         => $validated['nome'],
+            'descricao'    => $validated['descricao'] ?? null,
+            'visibilidade' => $validated['visibilidade'],
+            'data_json'    => $this->montarDataJson($modulo, $request->input('campos', [])),
         ]);
+
+        $this->salvarPrerequisitos($conteudo, $validated['prerequisitos'] ?? []);
 
         return redirect()
             ->route('criador.sistemas.modulos.conteudos.show', [$sistema, $modulo, $conteudo])
@@ -70,7 +72,7 @@ class ConteudoController extends Controller
         $this->autorizar($sistema, $modulo);
         $this->autorizarConteudo($modulo, $conteudo);
 
-        $conteudo->load(['criador.user:id,name', 'prerequisito:id,nome']);
+        $conteudo->load(['criador.user:id,name', 'prerequisitos.itemPrerequisito:id,nome']);
 
         return view('criador.conteudos.show', [
             'sistema'  => $sistema,
@@ -93,6 +95,7 @@ class ConteudoController extends Controller
             'prerequisitosDisponiveis' => $modulo->conteudos()
                 ->where('id', '!=', $conteudo->id)
                 ->orderBy('nome')->get(['id', 'nome']),
+            'prerequisitosIniciais'    => $conteudo->prerequisitos,
         ]);
     }
 
@@ -102,26 +105,20 @@ class ConteudoController extends Controller
         $this->autorizarConteudo($modulo, $conteudo);
 
         $validated = $request->validate([
-            'nome'            => ['required', 'string', 'min:2', 'max:150'],
-            'descricao'       => ['nullable', 'string', 'max:2000'],
-            'visibilidade'    => ['required', 'in:privado,campanha,publico'],
-            'prerequisito_id' => [
-                'nullable', 'exists:modulo_conteudos,id',
-                function ($attr, $value, $fail) use ($conteudo) {
-                    if ($value == $conteudo->id) {
-                        $fail('Um conteúdo não pode ser pré-requisito dele mesmo.');
-                    }
-                },
-            ],
+            'nome'         => ['required', 'string', 'min:2', 'max:150'],
+            'descricao'    => ['nullable', 'string', 'max:2000'],
+            'visibilidade' => ['required', 'in:privado,campanha,publico'],
+            ...$this->regrasPrerequisitos($conteudo),
         ]);
 
         $conteudo->update([
-            'nome'            => $validated['nome'],
-            'descricao'       => $validated['descricao'] ?? null,
-            'visibilidade'    => $validated['visibilidade'],
-            'prerequisito_id' => $validated['prerequisito_id'] ?? null,
-            'data_json'       => $this->montarDataJson($modulo, $request->input('campos', [])),
+            'nome'         => $validated['nome'],
+            'descricao'    => $validated['descricao'] ?? null,
+            'visibilidade' => $validated['visibilidade'],
+            'data_json'    => $this->montarDataJson($modulo, $request->input('campos', [])),
         ]);
+
+        $this->salvarPrerequisitos($conteudo, $validated['prerequisitos'] ?? []);
 
         return redirect()
             ->route('criador.sistemas.modulos.conteudos.show', [$sistema, $modulo, $conteudo])
@@ -133,8 +130,8 @@ class ConteudoController extends Controller
         $this->autorizar($sistema, $modulo);
         $this->autorizarConteudo($modulo, $conteudo);
 
-        // se outro conteúdo usa este como pré-requisito, a FK é restrictOnDelete
-        if ($conteudo->dependencias()->exists()) {
+        // se outro conteúdo usa este como pré-requisito (tipo "item"), a FK é restrictOnDelete
+        if ($conteudo->usadoComoPrerequisitoEm()->exists()) {
             return back()->with('erro', 'Não é possível excluir: outro conteúdo tem este como pré-requisito.');
         }
 
@@ -166,6 +163,56 @@ class ConteudoController extends Controller
         }
 
         return $resultado;
+    }
+
+    /**
+     * Regras de validação pra lista de pré-requisitos (array de linhas, cada
+     * uma com um "tipo" que muda quais dos outros campos são obrigatórios).
+     * $conteudoAtual só existe em update() -- usado pra impedir um item de
+     * ter ele mesmo como pré-requisito do tipo "item".
+     */
+    private function regrasPrerequisitos(?ModuloConteudo $conteudoAtual = null): array
+    {
+        return [
+            'prerequisitos'                             => ['nullable', 'array'],
+            'prerequisitos.*.tipo'                       => ['required', 'in:texto,item,atributo'],
+            'prerequisitos.*.texto'                       => ['nullable', 'string', 'max:150', 'required_if:prerequisitos.*.tipo,texto'],
+            'prerequisitos.*.atributo'                    => ['nullable', 'string', 'max:60', 'required_if:prerequisitos.*.tipo,atributo'],
+            'prerequisitos.*.valor_minimo'                => ['nullable', 'integer', 'required_if:prerequisitos.*.tipo,atributo'],
+            'prerequisitos.*.prerequisito_conteudo_id'    => [
+                'nullable', 'exists:modulo_conteudos,id', 'required_if:prerequisitos.*.tipo,item',
+                function ($attr, $value, $fail) use ($conteudoAtual) {
+                    if ($conteudoAtual && $value == $conteudoAtual->id) {
+                        $fail('Um conteúdo não pode ser pré-requisito dele mesmo.');
+                    }
+                },
+            ],
+        ];
+    }
+
+    /**
+     * Substitui a lista inteira de pré-requisitos do conteúdo pelas linhas
+     * enviadas no formulário -- mais simples que tentar diferenciar quais
+     * linhas mudaram, e o formulário sempre manda a lista completa mesmo.
+     */
+    private function salvarPrerequisitos(ModuloConteudo $conteudo, array $prerequisitos): void
+    {
+        $conteudo->prerequisitos()->delete();
+
+        foreach ($prerequisitos as $ordem => $p) {
+            if (empty($p['tipo'])) {
+                continue;
+            }
+
+            $conteudo->prerequisitos()->create([
+                'tipo'                     => $p['tipo'],
+                'texto'                    => $p['tipo'] === 'texto' ? ($p['texto'] ?? null) : null,
+                'prerequisito_conteudo_id' => $p['tipo'] === 'item' ? ($p['prerequisito_conteudo_id'] ?? null) : null,
+                'atributo'                 => $p['tipo'] === 'atributo' ? ($p['atributo'] ?? null) : null,
+                'valor_minimo'             => $p['tipo'] === 'atributo' ? ($p['valor_minimo'] ?? null) : null,
+                'ordem'                    => $ordem,
+            ]);
+        }
     }
 
     private function autorizar(Sistema $sistema, Modulo $modulo): void
