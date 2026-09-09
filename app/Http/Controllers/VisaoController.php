@@ -11,16 +11,7 @@ class VisaoController extends Controller
      */
     public function escolher()
     {
-        $usuario = Auth::user();
-
-        // Verifica quais papéis o usuário já possui
-        $papeis = [
-            'mestre'  => $usuario->mestre()->exists(),
-            'jogador' => $usuario->jogador()->exists(),
-            'criador' => $usuario->criador()->exists(),
-        ];
-
-        return view('visaoescolher', compact('papeis'));
+        return view('visaoescolher');
     }
 
     /**

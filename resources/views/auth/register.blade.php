@@ -134,14 +134,17 @@
                 <span></span>
             </div>
 
+            <form method="POST" action="{{ route('register') }}">
+                @csrf
+
             {{-- nome --}}
             <div class="field">
-                <label for="nome">Nome de Aventureiro</label>
-                <input type="text" id="nome" name="nome"
-                       value="{{ old('nome') }}"
+                <label for="name">Nome de Aventureiro</label>
+                <input type="text" id="name" name="name"
+                       value="{{ old('name') }}"
                        placeholder="Como você quer ser chamado?"
                        required autofocus autocomplete="name">
-                @error('nome') <div class="error-field">{{ $message }}</div> @enderror
+                @error('name') <div class="error-field">{{ $message }}</div> @enderror
             </div>
 
             {{-- email --}}

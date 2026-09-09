@@ -187,16 +187,6 @@
             color: rgba(242,232,213,.55); text-align: center;
         }
 
-        /* badge perfil ativo */
-        .badge-ativo {
-            font-family: 'Cinzel', serif;
-            font-size: .6rem; letter-spacing: .14em; text-transform: uppercase;
-            padding: .22rem .65rem; border-radius: 99px;
-            background: rgba(5,150,105,.12);
-            border: 1px solid rgba(5,150,105,.3);
-            color: #6EE7B7;
-        }
-
         .card-cta {
             margin-top: .4rem;
             font-family: 'Cinzel', serif;
@@ -298,9 +288,6 @@
                 </div>
                 <span class="card-name">Mestre</span>
                 <p class="card-desc">Narra a história, gerencia campanhas, controla criaturas e conduz os jogadores pelo mundo.</p>
-                @if ($papeis['mestre'])
-                    <span class="badge-ativo">✓ Perfil ativo</span>
-                @endif
                 <span class="card-cta">Entrar como Mestre →</span>
             </button>
         </form>
@@ -318,9 +305,6 @@
                 </div>
                 <span class="card-name">Jogador</span>
                 <p class="card-desc">Cria e gerencia seu personagem, entra em campanhas e vive a aventura na mesa virtual.</p>
-                @if ($papeis['jogador'])
-                    <span class="badge-ativo">✓ Perfil ativo</span>
-                @endif
                 <span class="card-cta">Entrar como Jogador →</span>
             </button>
         </form>
@@ -339,9 +323,6 @@
                 </div>
                 <span class="card-name">Criador</span>
                 <p class="card-desc">Forja sistemas D20, cria classes, raças e magias. Compartilhe seu universo com a comunidade.</p>
-                @if ($papeis['criador'])
-                    <span class="badge-ativo">✓ Perfil ativo</span>
-                @endif
                 <span class="card-cta">Entrar como Criador →</span>
             </button>
         </form>
