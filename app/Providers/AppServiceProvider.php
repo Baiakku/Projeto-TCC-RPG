@@ -21,14 +21,16 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        app()->setLocale(config('app.locale'));
         Carbon::setLocale(config('app.locale'));
 
         // O Livewire troca o locale do app a cada interação (wire:click, etc.)
-        // via app()->setLocale() na hidratação do componente, mas isso não
-        // sincroniza o Carbon sozinho -- sem isso, diffForHumans() volta a
-        // aparecer em inglês depois da primeira interação com um componente.
-        Event::listen(LocaleUpdated::class, function (LocaleUpdated $event) {
-            Carbon::setLocale($event->locale);
+        // via app()->setLocale() na hidratação do componente. Este app só tem
+        // um idioma, então força de volta pra config('app.locale') sempre que
+        // isso acontecer -- sem isso, diffForHumans() podia voltar a aparecer
+        // em inglês depois da primeira interação com um componente Livewire.
+        Event::listen(LocaleUpdated::class, function () {
+            Carbon::setLocale(config('app.locale'));
         });
     }
 }
