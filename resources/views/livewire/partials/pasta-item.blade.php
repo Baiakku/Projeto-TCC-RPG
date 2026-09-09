@@ -15,6 +15,10 @@
 <div wire:key="pasta-{{ $pasta->id }}">
     <div
         style="padding-left: {{ $nivel * 14 }}px"
+        ondragover="event.preventDefault()"
+        ondragenter="event.currentTarget.classList.add('ring-1','ring-accent/50')"
+        ondragleave="event.currentTarget.classList.remove('ring-1','ring-accent/50')"
+        wire:drop.prevent="moverNotaParaPasta($event.dataTransfer.getData('text/plain'), {{ $pasta->id }})"
         @class([
             'group flex items-center gap-1 rounded px-1.5 py-1.5 text-[.8rem] transition-colors',
             'bg-accent/10 text-accent' => $selecionada,

@@ -197,6 +197,35 @@ class NotasIndex extends Component
         }
     }
 
+    /**
+     * Move a nota arrastada (drag and drop) pra pasta onde foi soltada.
+     * $pastaId nulo joga ela pra "sem pasta".
+     */
+    public function moverNotaParaPasta($notaId, ?int $pastaId): void
+    {
+        $notaId = (int) $notaId;
+
+        if (! $notaId) {
+            return;
+        }
+
+        $nota = Nota::where('autor_id', Auth::id())->find($notaId);
+
+        if (! $nota) {
+            return;
+        }
+
+        if ($pastaId !== null && ! NotaPasta::where('autor_id', Auth::id())->where('id', $pastaId)->exists()) {
+            return;
+        }
+
+        $nota->update(['pasta_id' => $pastaId]);
+
+        if ($this->notaSelecionadaId === $nota->id) {
+            $this->pastaId = $pastaId;
+        }
+    }
+
     public function selecionar(int $id): void
     {
         $nota = Nota::where('autor_id', Auth::id())->findOrFail($id);
@@ -434,6 +463,7 @@ class NotasIndex extends Component
             'pastasRaiz'           => $pastas->whereNull('parent_id')->sortBy('nome'),
             'pastasParaSelecao'    => $this->pastasParaSelecao($pastas),
             'notasSemPastaCount'   => Nota::where('autor_id', Auth::id())->ativas()->whereNull('pasta_id')->count(),
+            'todosTitulos'         => Nota::where('autor_id', Auth::id())->ativas()->orderBy('titulo')->pluck('titulo'),
             'previewHtml'          => $this->renderizarMarkdown($this->conteudo),
             'tiposReferenciaveis'  => $tiposReferenciaveis,
             'registrosDisponiveis' => $registrosDisponiveis,

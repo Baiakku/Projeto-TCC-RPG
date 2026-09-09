@@ -51,7 +51,7 @@
 
     <div class="mb-4">
         <div class="mb-1.5 flex items-center justify-between">
-            <span class="text-[.7rem] uppercase tracking-wider text-parchment/30">Pastas</span>
+            <span class="text-[.7rem] uppercase tracking-wider text-parchment/30">Pastas <span class="normal-case text-parchment/20">(arraste uma nota pra mover)</span></span>
             <button type="button" wire:click="iniciarCriacaoPasta" title="Nova pasta de topo"
                 class="flex h-5 w-5 items-center justify-center rounded text-parchment/40 transition-colors hover:bg-white/[.06] hover:text-parchment/70">
                 <svg class="h-3.5 w-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M7 2v10M2 7h10" stroke-linecap="round"/></svg>
@@ -69,6 +69,10 @@
             </button>
 
             <button type="button" wire:click="filtrarPorPasta('sem_pasta')"
+                ondragover="event.preventDefault()"
+                ondragenter="event.currentTarget.classList.add('ring-1','ring-accent/50')"
+                ondragleave="event.currentTarget.classList.remove('ring-1','ring-accent/50')"
+                wire:drop.prevent="moverNotaParaPasta($event.dataTransfer.getData('text/plain'), null)"
                 @class([
                     'block w-full rounded px-1.5 py-1.5 text-left text-[.8rem] transition-colors',
                     'bg-accent/10 text-accent' => $pastaFiltro === 'sem_pasta',
@@ -103,6 +107,8 @@
                 <div
                     wire:key="nota-{{ $nota->id }}"
                     wire:click="selecionar({{ $nota->id }})"
+                    draggable="true"
+                    ondragstart="event.dataTransfer.setData('text/plain', '{{ $nota->id }}')"
                     @class([
                         'group flex cursor-pointer items-start gap-2 rounded px-2.5 py-2 text-[.85rem] transition-colors',
                         'bg-accent/10 text-parchment' => $notaSelecionadaId === $nota->id,
@@ -253,9 +259,67 @@
                             {!! $previewHtml !!}
                         </div>
                     @else
-                        <textarea wire:model.blur="conteudo" rows="20"
-                            class="h-full w-full resize-none bg-transparent font-mono text-[.9rem] leading-relaxed text-parchment/85 placeholder:text-parchment/20 focus:outline-none"
-                            placeholder="Escreva em Markdown... use [[Nome da Nota]] para linkar outra nota."></textarea>
+                        <div
+                            class="relative h-full"
+                            x-data="{
+                                titulos: @js($todosTitulos),
+                                aberto: false,
+                                opcoes: [],
+                                indiceAtivo: 0,
+                                inicioMatch: 0,
+                                fimMatch: 0,
+
+                                atualizar() {
+                                    const el = $refs.conteudoTextarea;
+                                    const cursor = el.selectionStart;
+                                    const antes = el.value.slice(0, cursor);
+                                    const match = antes.match(/\[\[([^\[\]]*)$/);
+
+                                    if (! match) { this.aberto = false; return; }
+
+                                    const termo = match[1].toLowerCase();
+                                    this.opcoes = this.titulos.filter(t => t.toLowerCase().includes(termo)).slice(0, 8);
+                                    this.inicioMatch = cursor - match[0].length;
+                                    this.fimMatch = cursor;
+                                    this.indiceAtivo = 0;
+                                    this.aberto = this.opcoes.length > 0;
+                                },
+
+                                escolher(titulo) {
+                                    const el = $refs.conteudoTextarea;
+                                    const novoValor = el.value.slice(0, this.inicioMatch) + '[[' + titulo + ']]' + el.value.slice(this.fimMatch);
+                                    el.value = novoValor;
+                                    $wire.set('conteudo', novoValor);
+                                    this.aberto = false;
+                                    const novoCursor = this.inicioMatch + titulo.length + 4;
+                                    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(novoCursor, novoCursor); });
+                                },
+                            }"
+                        >
+                            <textarea
+                                x-ref="conteudoTextarea"
+                                wire:model.blur="conteudo" rows="20"
+                                @input="atualizar()"
+                                @keyup.escape="aberto = false"
+                                @keydown.arrow-down="if (aberto) { $event.preventDefault(); indiceAtivo = Math.min(indiceAtivo + 1, opcoes.length - 1); }"
+                                @keydown.arrow-up="if (aberto) { $event.preventDefault(); indiceAtivo = Math.max(indiceAtivo - 1, 0); }"
+                                @keydown.enter="if (aberto) { $event.preventDefault(); escolher(opcoes[indiceAtivo]); }"
+                                class="h-full w-full resize-none bg-transparent font-mono text-[.9rem] leading-relaxed text-parchment/85 placeholder:text-parchment/20 focus:outline-none"
+                                placeholder="Escreva em Markdown... use [[Nome da Nota]] para linkar outra nota."></textarea>
+
+                            <div x-show="aberto" x-cloak x-on:click.outside="aberto = false"
+                                class="absolute left-0 top-0 z-20 w-64 overflow-hidden rounded border border-accent/30 bg-[#14141c] shadow-2xl">
+                                <template x-for="(opcao, i) in opcoes" :key="opcao">
+                                    <button type="button"
+                                        @click="escolher(opcao)"
+                                        @mouseenter="indiceAtivo = i"
+                                        :class="i === indiceAtivo ? 'bg-accent/15 text-accent' : 'text-parchment/70'"
+                                        class="block w-full truncate px-3 py-2 text-left text-[.85rem] transition-colors"
+                                        x-text="opcao"
+                                    ></button>
+                                </template>
+                            </div>
+                        </div>
                     @endif
                 </div>
             @else
