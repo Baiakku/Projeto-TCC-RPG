@@ -303,26 +303,48 @@
                                 // próprios links (pointer-events-auto neles), digitar/clicar
                                 // pra editar continua funcionando normalmente em qualquer
                                 // outro ponto do texto.
-                                escaparHtml(texto) {
-                                    return texto.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                                },
-
+                                //
+                                // Monta os elementos via DOM (createElement/textContent) em vez
+                                // de concatenar uma string de HTML -- assim não precisa escapar
+                                // nada na mão (title com aspas, & etc. não quebram nada) e evita
+                                // colocar aspas dentro do x-data, que o navegador decodificaria
+                                // antes do Alpine rodar o JS.
                                 destacar() {
                                     const el = $refs.conteudoTextarea;
-                                    const escapado = this.escaparHtml(el.value);
+                                    const texto = el.value;
                                     const titulosLower = this.titulos.map(t => t.toLowerCase());
+                                    const backdrop = $refs.destaqueBackdrop;
 
-                                    const destacado = escapado.replace(/\[\[([^\[\]]+)\]\]/g, (match, tituloBruto) => {
-                                        const titulo = tituloBruto.trim();
+                                    backdrop.innerHTML = '';
+
+                                    const regex = /\[\[([^\[\]]+)\]\]/g;
+                                    let ultimoIndice = 0;
+                                    let m;
+
+                                    while ((m = regex.exec(texto)) !== null) {
+                                        if (m.index > ultimoIndice) {
+                                            backdrop.appendChild(document.createTextNode(texto.slice(ultimoIndice, m.index)));
+                                        }
+
+                                        const titulo = m[1].trim();
                                         const existe = titulosLower.includes(titulo.toLowerCase());
-                                        const classes = existe
+                                        const link = document.createElement('a');
+                                        link.href = '#';
+                                        link.dataset.wikilink = titulo;
+                                        link.className = existe
                                             ? 'text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent cursor-pointer pointer-events-auto'
                                             : 'text-ember/70 underline decoration-dashed decoration-ember/40 underline-offset-2 hover:decoration-ember cursor-pointer pointer-events-auto';
+                                        link.textContent = m[0];
+                                        backdrop.appendChild(link);
 
-                                        return '<a href=\"#\" data-wikilink=\"' + titulo.replace(/\"/g, '&quot;') + '\" class=\"' + classes + '\">[[' + titulo + ']]</a>';
-                                    });
+                                        ultimoIndice = regex.lastIndex;
+                                    }
 
-                                    $refs.destaqueBackdrop.innerHTML = destacado + '\n';
+                                    if (ultimoIndice < texto.length) {
+                                        backdrop.appendChild(document.createTextNode(texto.slice(ultimoIndice)));
+                                    }
+
+                                    backdrop.appendChild(document.createTextNode('\n'));
                                 },
                             }"
                             x-init="destacar()"
