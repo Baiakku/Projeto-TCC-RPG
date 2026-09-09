@@ -354,7 +354,7 @@
                                 wire:key="backdrop-{{ $notaSelecionadaId }}"
                                 aria-hidden="true"
                                 @click="const a = $event.target.closest('a[data-wikilink]'); if (a) { $event.preventDefault(); $wire.call('selecionarPorTitulo', a.dataset.wikilink); }"
-                                class="pointer-events-none absolute inset-0 h-full w-full overflow-auto whitespace-pre-wrap break-words font-mono text-[.9rem] leading-relaxed text-parchment/85"
+                                class="pointer-events-none absolute inset-0 z-10 h-full w-full overflow-auto whitespace-pre-wrap break-words font-mono text-[.9rem] leading-relaxed text-parchment/85"
                                 style="padding: 0; margin: 0; border: 1px solid transparent; box-sizing: border-box;"
                             >{!! $destaqueInicialHtml !!}</div>
 
