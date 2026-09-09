@@ -464,6 +464,7 @@ class NotasIndex extends Component
             'pastasParaSelecao'    => $this->pastasParaSelecao($pastas),
             'notasSemPastaCount'   => Nota::where('autor_id', Auth::id())->ativas()->whereNull('pasta_id')->count(),
             'todosTitulos'         => Nota::where('autor_id', Auth::id())->ativas()->orderBy('titulo')->pluck('titulo'),
+            'destaqueInicialHtml'  => $this->destacarTextoBruto($this->conteudo),
             'previewHtml'          => $this->renderizarMarkdown($this->conteudo),
             'tiposReferenciaveis'  => $tiposReferenciaveis,
             'registrosDisponiveis' => $registrosDisponiveis,
@@ -515,9 +516,21 @@ class NotasIndex extends Component
      * contrário, aparece "quebrado" e, ao clicar, cria uma nota nova com esse
      * título -- igual ao comportamento do Obsidian pra links não resolvidos.
      */
-    protected function linkarReferenciasEntreNotas(string $html): string
+    protected function linkarReferenciasEntreNotas(string $html, bool $comPointerEventsAuto = false, bool $comColchetes = false): string
     {
-        return preg_replace_callback('/\[\[([^\[\]]+)\]\]/', function (array $m) {
+        // pointer-events-auto é usado quando esse HTML entra dentro do backdrop
+        // do editor, que tem pointer-events-none no container (pra digitar/
+        // clicar em texto normal continuar indo pro textarea por baixo) --
+        // sem isso, o próprio link ficaria "atravessável" por clique também.
+        //
+        // comColchetes mantém os "[[" "]]" no texto exibido -- necessário só
+        // no backdrop do editor, pra ele continuar tendo exatamente os mesmos
+        // caracteres (e por tanto o mesmo comprimento/posições) do textarea
+        // real por baixo. No modo de visualização os colchetes somem, porque
+        // ali não existe esse alinhamento caractere a caractere pra manter.
+        $extra = $comPointerEventsAuto ? ' pointer-events-auto' : '';
+
+        return preg_replace_callback('/\[\[([^\[\]]+)\]\]/', function (array $m) use ($extra, $comColchetes) {
             $titulo = trim($m[1]);
 
             if ($titulo === '') {
@@ -530,15 +543,28 @@ class NotasIndex extends Component
 
             $tituloTexto = e($titulo);
             $tituloArg = e(addslashes($titulo));
+            $textoExibido = $comColchetes ? '[['.$tituloTexto.']]' : $tituloTexto;
 
-            $classes = $existe
+            $classes = ($existe
                 ? 'text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent cursor-pointer'
-                : 'text-ember/70 underline decoration-dashed decoration-ember/40 underline-offset-2 hover:decoration-ember cursor-pointer';
+                : 'text-ember/70 underline decoration-dashed decoration-ember/40 underline-offset-2 hover:decoration-ember cursor-pointer').$extra;
 
             $titleAttr = $existe ? 'Abrir nota' : 'Nota ainda não existe -- clique para criar';
 
-            return '<a href="#" wire:click.prevent="selecionarPorTitulo(\''.$tituloArg.'\')" class="'.$classes.'" title="'.$titleAttr.'">'.$tituloTexto.'</a>';
+            return '<a href="#" wire:click.prevent="selecionarPorTitulo(\''.$tituloArg.'\')" class="'.$classes.'" title="'.$titleAttr.'">'.$textoExibido.'</a>';
         }, $html);
+    }
+
+    /**
+     * Mesmo destaque de [[links]] do modo de visualização, mas aplicado no
+     * texto puro (ainda não convertido de Markdown) e mantendo os colchetes
+     * -- usado como conteúdo inicial do backdrop no modo de edição, pra já
+     * aparecer certo assim que a nota carrega/troca, sem depender do JS do
+     * navegador rodar primeiro.
+     */
+    protected function destacarTextoBruto(string $texto): string
+    {
+        return $this->linkarReferenciasEntreNotas(e($texto), comPointerEventsAuto: true, comColchetes: true);
     }
 
     /**

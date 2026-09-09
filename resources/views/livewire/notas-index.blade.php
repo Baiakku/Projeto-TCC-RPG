@@ -292,19 +292,61 @@
                                     $wire.set('conteudo', novoValor);
                                     this.aberto = false;
                                     const novoCursor = this.inicioMatch + titulo.length + 4;
-                                    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(novoCursor, novoCursor); });
+                                    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(novoCursor, novoCursor); this.destacar(); });
+                                },
+
+                                // ── destaque de [[links]] por trás do textarea ──────────────
+                                // O textarea real fica com o texto invisível (só o cursor
+                                // aparece); esse <div> por trás mostra o mesmo texto, mas com
+                                // os [[...]] coloridos e clicáveis -- como o textarea tem
+                                // pointer-events normal e o backdrop só reativa clique nos
+                                // próprios links (pointer-events-auto neles), digitar/clicar
+                                // pra editar continua funcionando normalmente em qualquer
+                                // outro ponto do texto.
+                                escaparHtml(texto) {
+                                    return texto.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                                },
+
+                                destacar() {
+                                    const el = $refs.conteudoTextarea;
+                                    const escapado = this.escaparHtml(el.value);
+                                    const titulosLower = this.titulos.map(t => t.toLowerCase());
+
+                                    const destacado = escapado.replace(/\[\[([^\[\]]+)\]\]/g, (match, tituloBruto) => {
+                                        const titulo = tituloBruto.trim();
+                                        const existe = titulosLower.includes(titulo.toLowerCase());
+                                        const classes = existe
+                                            ? 'text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent cursor-pointer pointer-events-auto'
+                                            : 'text-ember/70 underline decoration-dashed decoration-ember/40 underline-offset-2 hover:decoration-ember cursor-pointer pointer-events-auto';
+
+                                        return '<a href=\"#\" data-wikilink=\"' + titulo.replace(/\"/g, '&quot;') + '\" class=\"' + classes + '\">[[' + titulo + ']]</a>';
+                                    });
+
+                                    $refs.destaqueBackdrop.innerHTML = destacado + '\n';
                                 },
                             }"
+                            x-init="destacar()"
                         >
+                            <div
+                                x-ref="destaqueBackdrop"
+                                wire:key="backdrop-{{ $notaSelecionadaId }}"
+                                aria-hidden="true"
+                                @click="const a = $event.target.closest('a[data-wikilink]'); if (a) { $event.preventDefault(); $wire.call('selecionarPorTitulo', a.dataset.wikilink); }"
+                                class="pointer-events-none absolute inset-0 h-full w-full overflow-auto whitespace-pre-wrap break-words font-mono text-[.9rem] leading-relaxed text-parchment/85"
+                                style="padding: 0; margin: 0; border: 1px solid transparent; box-sizing: border-box;"
+                            >{!! $destaqueInicialHtml !!}</div>
+
                             <textarea
                                 x-ref="conteudoTextarea"
                                 wire:model.blur="conteudo" rows="20"
-                                @input="atualizar()"
+                                @input="atualizar(); destacar()"
+                                @scroll="$refs.destaqueBackdrop.scrollTop = $event.target.scrollTop; $refs.destaqueBackdrop.scrollLeft = $event.target.scrollLeft"
                                 @keyup.escape="aberto = false"
                                 @keydown.arrow-down="if (aberto) { $event.preventDefault(); indiceAtivo = Math.min(indiceAtivo + 1, opcoes.length - 1); }"
                                 @keydown.arrow-up="if (aberto) { $event.preventDefault(); indiceAtivo = Math.max(indiceAtivo - 1, 0); }"
                                 @keydown.enter="if (aberto) { $event.preventDefault(); escolher(opcoes[indiceAtivo]); }"
-                                class="h-full w-full resize-none bg-transparent font-mono text-[.9rem] leading-relaxed text-parchment/85 placeholder:text-parchment/20 focus:outline-none"
+                                class="relative h-full w-full resize-none bg-transparent font-mono text-[.9rem] leading-relaxed text-transparent caret-parchment placeholder:text-parchment/20 focus:outline-none"
+                                style="padding: 0; margin: 0; border: 1px solid transparent; box-sizing: border-box;"
                                 placeholder="Escreva em Markdown... use [[Nome da Nota]] para linkar outra nota."></textarea>
 
                             <div x-show="aberto" x-cloak x-on:click.outside="aberto = false"
