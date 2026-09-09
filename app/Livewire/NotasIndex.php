@@ -7,6 +7,7 @@ use App\Models\Campanha;
 use App\Models\Ficha;
 use App\Models\ModuloConteudo;
 use App\Models\Nota;
+use App\Models\NotaPasta;
 use App\Models\Sessao;
 use App\Models\Sistema;
 use Illuminate\Support\Facades\Auth;
@@ -34,6 +35,13 @@ class NotasIndex extends Component
     public ?int $campanhaId = null;
     public string $contexto = Nota::CONTEXTO_MESTRE;
     public string $tipo = 'geral';
+    public ?int $pastaId = null;
+
+    // Filtro de pasta na listagem: null = todas, 'sem_pasta' = só as sem pasta,
+    // ou o id da pasta (como string, por vir de wire:click) para filtrar por ela.
+    public ?string $pastaFiltro = null;
+    public bool $criandoPasta = false;
+    public string $novaPastaNome = '';
 
     public ?string $entidadeTipo = null;
     public ?int $entidadeId = null;
@@ -57,12 +65,19 @@ class NotasIndex extends Component
     {
         $query = Nota::query()
             ->where('autor_id', Auth::id())
+            ->with('pasta')
             ->ativas()
             ->orderByDesc('fixada')
             ->latest('updated_at');
 
         if (! $this->todosPerfis) {
             $query->where('contexto', $this->contextoPagina);
+        }
+
+        if ($this->pastaFiltro === 'sem_pasta') {
+            $query->whereNull('pasta_id');
+        } elseif ($this->pastaFiltro !== null) {
+            $query->where('pasta_id', (int) $this->pastaFiltro);
         }
 
         if ($this->filtro === 'favoritas') {
@@ -91,6 +106,50 @@ class NotasIndex extends Component
         $this->filtro = $filtro;
     }
 
+    public function filtrarPorPasta(?string $pastaFiltro): void
+    {
+        $this->pastaFiltro = $pastaFiltro;
+    }
+
+    protected function pastasQuery()
+    {
+        return NotaPasta::where('autor_id', Auth::id())->orderBy('nome');
+    }
+
+    public function criarPasta(): void
+    {
+        $nome = trim($this->novaPastaNome);
+
+        if ($nome === '') {
+            return;
+        }
+
+        $pasta = NotaPasta::create([
+            'autor_id' => Auth::id(),
+            'nome' => $nome,
+        ]);
+
+        $this->novaPastaNome = '';
+        $this->criandoPasta = false;
+        $this->pastaFiltro = (string) $pasta->id;
+    }
+
+    public function excluirPasta(int $id): void
+    {
+        $pasta = NotaPasta::where('autor_id', Auth::id())->findOrFail($id);
+        $pasta->delete();
+
+        // As notas dentro da pasta não são apagadas -- o nullOnDelete da FK
+        // já deixa elas sem pasta (pasta_id = null) automaticamente.
+        if ($this->pastaFiltro === (string) $id) {
+            $this->pastaFiltro = null;
+        }
+
+        if ($this->pastaId === $id) {
+            $this->pastaId = null;
+        }
+    }
+
     public function selecionar(int $id): void
     {
         $nota = Nota::where('autor_id', Auth::id())->findOrFail($id);
@@ -102,6 +161,7 @@ class NotasIndex extends Component
         $this->campanhaId = $nota->campanha_id;
         $this->contexto = $nota->contexto;
         $this->tipo = $nota->tipo ?? 'geral';
+        $this->pastaId = $nota->pasta_id;
         $this->entidadeTipo = $nota->entidade_type;
         $this->entidadeId = $nota->entidade_id;
         $this->modoVisualizacao = false;
@@ -116,10 +176,18 @@ class NotasIndex extends Component
             'contexto'     => $this->contextoPagina,
             'visibilidade' => Nota::VISIBILIDADE_PRIVADA,
             'tipo'         => 'geral',
+            'pasta_id'     => $this->pastaIdDoFiltroAtual(),
         ]);
 
         $this->busca = '';
         $this->selecionar($nota->id);
+    }
+
+    protected function pastaIdDoFiltroAtual(): ?int
+    {
+        return ($this->pastaFiltro !== null && $this->pastaFiltro !== 'sem_pasta')
+            ? (int) $this->pastaFiltro
+            : null;
     }
 
     public function updatedTitulo(): void { $this->salvar(); }
@@ -128,6 +196,7 @@ class NotasIndex extends Component
     public function updatedCampanhaId(): void { $this->salvar(); }
     public function updatedContexto(): void { $this->salvar(); }
     public function updatedTipo(): void { $this->salvar(); }
+    public function updatedPastaId(): void { $this->salvar(); }
 
     public function updatedEntidadeTipo(): void
     {
@@ -162,6 +231,7 @@ class NotasIndex extends Component
             'campanha_id'   => $this->campanhaId,
             'contexto'      => $this->contexto,
             'tipo'          => trim($this->tipo) !== '' ? $this->tipo : 'geral',
+            'pasta_id'      => $this->pastaId,
             'entidade_type' => $this->entidadeTipo,
             'entidade_id'   => $this->entidadeTipo ? $this->entidadeId : null,
         ]);
@@ -311,6 +381,8 @@ class NotasIndex extends Component
                 ? Nota::where('autor_id', Auth::id())->find($this->notaSelecionadaId)
                 : null,
             'campanhas'            => $campanhas,
+            'pastas'               => $this->pastasQuery()->withCount('notas')->get(),
+            'notasSemPastaCount'   => Nota::where('autor_id', Auth::id())->ativas()->whereNull('pasta_id')->count(),
             'previewHtml'          => $this->renderizarMarkdown($this->conteudo),
             'tiposReferenciaveis'  => $tiposReferenciaveis,
             'registrosDisponiveis' => $registrosDisponiveis,
@@ -324,6 +396,73 @@ class NotasIndex extends Component
         static $converter;
         $converter ??= new CommonMarkConverter();
 
-        return (string) $converter->convert($texto !== '' ? $texto : '*(nota vazia)*');
+        $html = (string) $converter->convert($texto !== '' ? $texto : '*(nota vazia)*');
+
+        return $this->linkarReferenciasEntreNotas($html);
+    }
+
+    /**
+     * Troca [[Nome da Nota]] por um link clicável (estilo Obsidian). Se já
+     * existe uma nota com esse título (do mesmo autor), o link abre ela; caso
+     * contrário, aparece "quebrado" e, ao clicar, cria uma nota nova com esse
+     * título -- igual ao comportamento do Obsidian pra links não resolvidos.
+     */
+    protected function linkarReferenciasEntreNotas(string $html): string
+    {
+        return preg_replace_callback('/\[\[([^\[\]]+)\]\]/', function (array $m) {
+            $titulo = trim($m[1]);
+
+            if ($titulo === '') {
+                return $m[0];
+            }
+
+            $existe = Nota::where('autor_id', Auth::id())
+                ->whereRaw('LOWER(titulo) = ?', [mb_strtolower($titulo)])
+                ->exists();
+
+            $tituloTexto = e($titulo);
+            $tituloArg = e(addslashes($titulo));
+
+            $classes = $existe
+                ? 'text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent cursor-pointer'
+                : 'text-ember/70 underline decoration-dashed decoration-ember/40 underline-offset-2 hover:decoration-ember cursor-pointer';
+
+            $titleAttr = $existe ? 'Abrir nota' : 'Nota ainda não existe -- clique para criar';
+
+            return '<a href="#" wire:click.prevent="selecionarPorTitulo(\''.$tituloArg.'\')" class="'.$classes.'" title="'.$titleAttr.'">'.$tituloTexto.'</a>';
+        }, $html);
+    }
+
+    /**
+     * Abre a nota com esse título (não sensível a maiúsculas/minúsculas); se
+     * não existir nenhuma, cria uma nova já com esse título -- comportamento
+     * de link "wiki" estilo Obsidian.
+     */
+    public function selecionarPorTitulo(string $titulo): void
+    {
+        $titulo = trim($titulo);
+
+        if ($titulo === '') {
+            return;
+        }
+
+        $nota = Nota::where('autor_id', Auth::id())
+            ->whereRaw('LOWER(titulo) = ?', [mb_strtolower($titulo)])
+            ->first();
+
+        if (! $nota) {
+            $nota = Nota::create([
+                'autor_id'     => Auth::id(),
+                'titulo'       => $titulo,
+                'conteudo'     => '',
+                'contexto'     => $this->contextoPagina,
+                'visibilidade' => Nota::VISIBILIDADE_PRIVADA,
+                'tipo'         => 'geral',
+                'pasta_id'     => $this->pastaIdDoFiltroAtual(),
+            ]);
+        }
+
+        $this->busca = '';
+        $this->selecionar($nota->id);
     }
 }

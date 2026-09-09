@@ -25,6 +25,7 @@ class Nota extends Model
         'autor_id',
         'campanha_id',
         'parent_id',
+        'pasta_id',
         'entidade_id',
         'entidade_type',
         'contexto',
@@ -63,6 +64,11 @@ class Nota extends Model
     public function pai()
     {
         return $this->belongsTo(Nota::class, 'parent_id');
+    }
+
+    public function pasta()
+    {
+        return $this->belongsTo(NotaPasta::class, 'pasta_id');
     }
 
     public function filhos()
