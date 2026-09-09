@@ -94,23 +94,8 @@
             @endforelse
         </div>
 
-        {{-- sessões recentes --}}
-        <div class="rounded border border-accent/20 bg-ink/60 p-5 backdrop-blur-sm">
-            <div class="mb-4 flex items-center justify-between">
-                <span class="font-heading text-[.75rem] uppercase tracking-wider text-gold/60">Sessões Recentes</span>
-            </div>
-            @forelse ($campanha->sessoes as $sessao)
-                <div class="border-b border-white/5 py-2.5 last:border-0">
-                    <div class="text-[.9rem] text-parchment/70">{{ $sessao->nome }}</div>
-                    <div class="text-[.75rem] text-parchment/35">
-                        {{ ucfirst(str_replace('_', ' ', $sessao->status)) }}
-                        · {{ $sessao->created_at->diffForHumans() }}
-                    </div>
-                </div>
-            @empty
-                <p class="py-3 text-[.85rem] italic text-parchment/30">Nenhuma sessão realizada ainda.</p>
-            @endforelse
-        </div>
+        {{-- sessões --}}
+        <livewire:mestre.sessoes-painel :campanha="$campanha" />
 
         {{-- notas --}}
         <div class="rounded border border-accent/20 bg-ink/60 p-5 backdrop-blur-sm">

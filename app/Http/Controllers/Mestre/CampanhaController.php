@@ -70,8 +70,7 @@ class CampanhaController extends Controller
         $campanha->load([
             'sistema:id,nome',
             'jogadores.user:id,name',
-            'sessoes' => fn ($q) => $q->latest()->take(3),
-            'notas'   => fn ($q) => $q->latest()->take(4),
+            'notas' => fn ($q) => $q->latest()->take(4),
         ]);
 
         $campanha->loadCount('jogadores');

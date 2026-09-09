@@ -24,6 +24,13 @@ class Sessao extends Model
         'comecou_em'
     ];
 
+    protected function casts(): array
+    {
+        return [
+            'comecou_em' => 'datetime',
+        ];
+    }
+
 
     public function campanha()
     {
@@ -38,5 +45,15 @@ class Sessao extends Model
     public function mesa()
     {
         return $this->hasOne(MesaVirtual::class, 'sessao_id');
+    }
+
+    public function scopeAbertas($query)
+    {
+        return $query->whereIn('status', [self::STATUS_AGUARDANDO, self::STATUS_EM_ANDAMENTO]);
+    }
+
+    public function estaAberta(): bool
+    {
+        return in_array($this->status, [self::STATUS_AGUARDANDO, self::STATUS_EM_ANDAMENTO], true);
     }
 }

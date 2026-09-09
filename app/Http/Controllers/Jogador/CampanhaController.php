@@ -29,7 +29,6 @@ class CampanhaController extends Controller
             'mestre.user:id,name',
             'sistema:id,nome',
             'jogadores.user:id,name',
-            'sessoes' => fn ($q) => $q->latest()->take(5),
         ]);
 
         $notas = Nota::where('campanha_id', $campanha->id)
