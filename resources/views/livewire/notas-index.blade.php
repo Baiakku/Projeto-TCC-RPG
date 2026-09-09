@@ -49,64 +49,51 @@
         </button>
     </div>
 
-    <div class="mb-4 flex flex-wrap items-center gap-2">
-        <span class="text-[.7rem] uppercase tracking-wider text-parchment/30">Pastas:</span>
+    <div class="mb-4">
+        <div class="mb-1.5 flex items-center justify-between">
+            <span class="text-[.7rem] uppercase tracking-wider text-parchment/30">Pastas</span>
+            <button type="button" wire:click="iniciarCriacaoPasta" title="Nova pasta de topo"
+                class="flex h-5 w-5 items-center justify-center rounded text-parchment/40 transition-colors hover:bg-white/[.06] hover:text-parchment/70">
+                <svg class="h-3.5 w-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M7 2v10M2 7h10" stroke-linecap="round"/></svg>
+            </button>
+        </div>
 
-        <button type="button" wire:click="filtrarPorPasta(null)"
-            @class([
-                'rounded-full border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors',
-                'border-accent/50 bg-accent/15 text-accent' => $pastaFiltro === null,
-                'border-white/10 text-parchment/40 hover:border-white/20 hover:text-parchment/70' => $pastaFiltro !== null,
-            ])>
-            Todas
-        </button>
-
-        <button type="button" wire:click="filtrarPorPasta('sem_pasta')"
-            @class([
-                'rounded-full border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors',
-                'border-accent/50 bg-accent/15 text-accent' => $pastaFiltro === 'sem_pasta',
-                'border-white/10 text-parchment/40 hover:border-white/20 hover:text-parchment/70' => $pastaFiltro !== 'sem_pasta',
-            ])>
-            Sem pasta ({{ $notasSemPastaCount }})
-        </button>
-
-        @foreach ($pastas as $pasta)
-            <span
-                wire:key="pasta-{{ $pasta->id }}"
+        <div class="max-h-44 overflow-y-auto rounded border border-accent/15 bg-ink/40 p-1.5">
+            <button type="button" wire:click="filtrarPorPasta(null)"
                 @class([
-                    'group inline-flex items-center gap-1.5 rounded-full border pl-3 pr-1.5 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors',
-                    'border-accent/50 bg-accent/15 text-accent' => $pastaFiltro === (string) $pasta->id,
-                    'border-white/10 text-parchment/40 hover:border-white/20 hover:text-parchment/70' => $pastaFiltro !== (string) $pasta->id,
-                ])
-            >
-                <button type="button" wire:click="filtrarPorPasta('{{ $pasta->id }}')">
-                    {{ $pasta->nome }} ({{ $pasta->notas_count }})
-                </button>
-                <button type="button" wire:click="excluirPasta({{ $pasta->id }})"
-                    wire:confirm="Excluir a pasta &quot;{{ addslashes($pasta->nome) }}&quot;? As notas dentro dela não serão apagadas, só ficam sem pasta."
-                    title="Excluir pasta"
-                    class="flex h-4 w-4 items-center justify-center rounded-full text-transparent transition-colors group-hover:text-parchment/30 hover:!text-ember">
-                    <svg class="h-3 w-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 2l8 8M10 2l-8 8"/></svg>
-                </button>
-            </span>
-        @endforeach
+                    'block w-full rounded px-1.5 py-1.5 text-left text-[.8rem] transition-colors',
+                    'bg-accent/10 text-accent' => $pastaFiltro === null,
+                    'text-parchment/55 hover:bg-white/[.04] hover:text-parchment/80' => $pastaFiltro !== null,
+                ])>
+                Todas
+            </button>
 
-        @if ($criandoPasta)
-            <input type="text" wire:model="novaPastaNome" autofocus
-                wire:keydown.enter="criarPasta"
-                wire:keydown.escape="$set('criandoPasta', false)"
-                placeholder="Nome da pasta..."
-                class="w-40 rounded-full border border-accent/30 bg-white/[.04] px-3 py-1.5 text-[.8rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
-            <button type="button" wire:click="criarPasta" title="Criar pasta"
-                class="flex h-7 w-7 items-center justify-center rounded-full border border-accent/40 text-accent hover:bg-accent/10">
-                <svg class="h-3.5 w-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7.5l3 3 5-6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <button type="button" wire:click="filtrarPorPasta('sem_pasta')"
+                @class([
+                    'block w-full rounded px-1.5 py-1.5 text-left text-[.8rem] transition-colors',
+                    'bg-accent/10 text-accent' => $pastaFiltro === 'sem_pasta',
+                    'text-parchment/55 hover:bg-white/[.04] hover:text-parchment/80' => $pastaFiltro !== 'sem_pasta',
+                ])>
+                Sem pasta ({{ $notasSemPastaCount }})
             </button>
-        @else
-            <button type="button" wire:click="$set('criandoPasta', true)"
-                class="rounded-full border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/40 transition-colors hover:border-white/20 hover:text-parchment/70">
-                + Pasta
-            </button>
-        @endif
+
+            @foreach ($pastasRaiz as $pasta)
+                @include('livewire.partials.pasta-item', ['pasta' => $pasta, 'nivel' => 0])
+            @endforeach
+
+            @if ($criandoPasta && $criandoPastaEmId === null)
+                <div class="flex items-center gap-1.5 py-1 pl-1.5">
+                    <input type="text" wire:model="novaPastaNome" autofocus
+                        wire:keydown.enter="criarPasta"
+                        wire:keydown.escape="$set('criandoPasta', false)"
+                        placeholder="Nome da pasta..."
+                        class="w-36 rounded border border-accent/30 bg-white/[.04] px-2 py-1 text-[.78rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+                    <button type="button" wire:click="criarPasta" class="text-accent hover:text-gold-light">
+                        <svg class="h-3.5 w-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7.5l3 3 5-6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </button>
+                </div>
+            @endif
+        </div>
     </div>
 
     <div class="flex h-[72vh] gap-4">
@@ -204,8 +191,8 @@
                     <select wire:model.blur="pastaId"
                         class="rounded border border-white/10 bg-white/[.03] px-2 py-1 text-parchment/60 focus:border-accent/40 focus:outline-none">
                         <option value="" class="bg-ink">Sem pasta</option>
-                        @foreach ($pastas as $p)
-                            <option value="{{ $p->id }}" class="bg-ink">{{ $p->nome }}</option>
+                        @foreach ($pastasParaSelecao as $p)
+                            <option value="{{ $p['id'] }}" class="bg-ink">{{ $p['label'] }}</option>
                         @endforeach
                     </select>
 

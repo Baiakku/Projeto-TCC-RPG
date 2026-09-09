@@ -38,10 +38,16 @@ class NotasIndex extends Component
     public ?int $pastaId = null;
 
     // Filtro de pasta na listagem: null = todas, 'sem_pasta' = só as sem pasta,
-    // ou o id da pasta (como string, por vir de wire:click) para filtrar por ela.
+    // ou o id da pasta (como string, por vir de wire:click) para filtrar por ela
+    // -- nesse caso inclui também as notas das subpastas dela.
     public ?string $pastaFiltro = null;
     public bool $criandoPasta = false;
+    public ?int $criandoPastaEmId = null; // null = pasta de topo; id = subpasta dessa pasta
     public string $novaPastaNome = '';
+
+    // ids das pastas com a árvore expandida (id => true), pra manter aberto
+    // entre uma interação e outra.
+    public array $pastasExpandidas = [];
 
     public ?string $entidadeTipo = null;
     public ?int $entidadeId = null;
@@ -77,7 +83,7 @@ class NotasIndex extends Component
         if ($this->pastaFiltro === 'sem_pasta') {
             $query->whereNull('pasta_id');
         } elseif ($this->pastaFiltro !== null) {
-            $query->where('pasta_id', (int) $this->pastaFiltro);
+            $query->whereIn('pasta_id', $this->pastaComDescendentes((int) $this->pastaFiltro));
         }
 
         if ($this->filtro === 'favoritas') {
@@ -111,9 +117,43 @@ class NotasIndex extends Component
         $this->pastaFiltro = $pastaFiltro;
     }
 
+    public function alternarExpandirPasta(int $id): void
+    {
+        $this->pastasExpandidas[$id] = ! ($this->pastasExpandidas[$id] ?? false);
+    }
+
     protected function pastasQuery()
     {
         return NotaPasta::where('autor_id', Auth::id())->orderBy('nome');
+    }
+
+    /**
+     * Ids da pasta informada + todos os descendentes dela (subpastas, netas
+     * etc), usado pro filtro da listagem também trazer o que está dentro das
+     * subpastas -- igual a abrir uma pasta no Obsidian.
+     */
+    protected function pastaComDescendentes(int $pastaId): array
+    {
+        $ids = [$pastaId];
+
+        $filhas = NotaPasta::where('autor_id', Auth::id())->where('parent_id', $pastaId)->pluck('id');
+
+        foreach ($filhas as $filhaId) {
+            array_push($ids, ...$this->pastaComDescendentes($filhaId));
+        }
+
+        return $ids;
+    }
+
+    /**
+     * Inicia a criação de uma pasta -- de topo (sem argumento) ou subpasta
+     * (informando o id da pasta-mãe).
+     */
+    public function iniciarCriacaoPasta(?int $paiId = null): void
+    {
+        $this->criandoPasta = true;
+        $this->criandoPastaEmId = $paiId;
+        $this->novaPastaNome = '';
     }
 
     public function criarPasta(): void
@@ -125,12 +165,18 @@ class NotasIndex extends Component
         }
 
         $pasta = NotaPasta::create([
-            'autor_id' => Auth::id(),
-            'nome' => $nome,
+            'autor_id'  => Auth::id(),
+            'parent_id' => $this->criandoPastaEmId,
+            'nome'      => $nome,
         ]);
+
+        if ($pasta->parent_id) {
+            $this->pastasExpandidas[$pasta->parent_id] = true;
+        }
 
         $this->novaPastaNome = '';
         $this->criandoPasta = false;
+        $this->criandoPastaEmId = null;
         $this->pastaFiltro = (string) $pasta->id;
     }
 
@@ -140,7 +186,8 @@ class NotasIndex extends Component
         $pasta->delete();
 
         // As notas dentro da pasta não são apagadas -- o nullOnDelete da FK
-        // já deixa elas sem pasta (pasta_id = null) automaticamente.
+        // já deixa elas sem pasta (pasta_id = null) automaticamente. Da mesma
+        // forma, subpastas dela viram pastas de topo em vez de sumirem junto.
         if ($this->pastaFiltro === (string) $id) {
             $this->pastaFiltro = null;
         }
@@ -375,13 +422,17 @@ class NotasIndex extends Component
             ? $tiposReferenciaveis[$this->entidadeTipo]['campoLabel']
             : 'nome';
 
+        $pastas = $this->pastasQuery()->withCount('notas')->get();
+
         return view('livewire.notas-index', [
             'notas' => $this->notasQuery()->get(),
             'notaSelecionada' => $this->notaSelecionadaId
                 ? Nota::where('autor_id', Auth::id())->find($this->notaSelecionadaId)
                 : null,
             'campanhas'            => $campanhas,
-            'pastas'               => $this->pastasQuery()->withCount('notas')->get(),
+            'pastas'               => $pastas,
+            'pastasRaiz'           => $pastas->whereNull('parent_id')->sortBy('nome'),
+            'pastasParaSelecao'    => $this->pastasParaSelecao($pastas),
             'notasSemPastaCount'   => Nota::where('autor_id', Auth::id())->ativas()->whereNull('pasta_id')->count(),
             'previewHtml'          => $this->renderizarMarkdown($this->conteudo),
             'tiposReferenciaveis'  => $tiposReferenciaveis,
@@ -389,6 +440,33 @@ class NotasIndex extends Component
             'campoLabelRegistro'   => $campoLabelRegistro,
             'tiposExistentes'      => $this->tiposExistentes(),
         ]);
+    }
+
+    /**
+     * Achata a árvore de pastas numa lista ordenada (pai antes dos filhos),
+     * com um rótulo já indentado por nível -- pro <select> de mover a nota,
+     * que não tem como mostrar uma árvore de verdade.
+     */
+    protected function pastasParaSelecao($pastas): array
+    {
+        // groupBy transforma a chave null em string vazia num array PHP, então
+        // usa um marcador em vez de null pra achar o grupo de pastas de topo.
+        $porPai = $pastas->groupBy(fn ($p) => $p->parent_id ?? 'raiz');
+        $resultado = [];
+
+        $adicionar = function ($paiId, int $nivel) use (&$adicionar, $porPai, &$resultado) {
+            foreach ($porPai->get($paiId, collect())->sortBy('nome') as $pasta) {
+                $resultado[] = [
+                    'id'    => $pasta->id,
+                    'label' => str_repeat('— ', $nivel).$pasta->nome,
+                ];
+                $adicionar($pasta->id, $nivel + 1);
+            }
+        };
+
+        $adicionar('raiz', 0);
+
+        return $resultado;
     }
 
     protected function renderizarMarkdown(string $texto): string

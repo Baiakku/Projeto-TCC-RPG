@@ -10,6 +10,7 @@ class NotaPasta extends Model
 
     protected $fillable = [
         'autor_id',
+        'parent_id',
         'nome',
         'cor',
     ];
@@ -17,6 +18,16 @@ class NotaPasta extends Model
     public function autor()
     {
         return $this->belongsTo(User::class, 'autor_id');
+    }
+
+    public function pai()
+    {
+        return $this->belongsTo(NotaPasta::class, 'parent_id');
+    }
+
+    public function subpastas()
+    {
+        return $this->hasMany(NotaPasta::class, 'parent_id');
     }
 
     public function notas()
