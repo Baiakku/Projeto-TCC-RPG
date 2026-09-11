@@ -1,0 +1,1294 @@
+@php
+    $statusLabels = [
+        'preparando'   => 'Preparando',
+        'aguardando'   => 'Aguardando jogadores',
+        'em_andamento' => 'Em andamento',
+        'encerrado'    => 'Encerrada',
+    ];
+
+    $imagemFundoUrl = $mesa->imagem_fundo ? \Illuminate\Support\Facades\Storage::url($mesa->imagem_fundo) : null;
+@endphp
+
+<div
+    x-data="{
+        {{--
+            ATENÇÃO -- todo este bloco (código JS e comentários) vive dentro
+            de um atributo HTML delimitado por ASPAS DUPLAS. Nunca escreva "
+            literal aqui dentro, nem em comentário, nem escapada com \" --
+            o HTML não entende esse tipo de escape e fecha o atributo no
+            meio, quebrando a página inteira. Use aspas simples ou ` sempre
+            que precisar de string/citação aqui dentro.
+        --}}
+        // câmera: zoom e a posição (em unidades de mundo, sem limite pra
+        // nenhum lado) que está no CENTRO da tela -- 1 unidade = 1 célula.
+        zoom: 1,
+        camX: 0,
+        camY: 0,
+        CELULA_PX: 64,
+
+        arrastando: null,
+        posicoesLocais: {},
+
+        arrastandoCamera: false,
+        panInicio: { x: 0, y: 0, camX: 0, camY: 0 },
+
+        viewportW: 600,
+        viewportH: 600,
+
+        atualizarTamanhoViewport() {
+            if (!this.$refs.viewport) return;
+            const rect = this.$refs.viewport.getBoundingClientRect();
+            this.viewportW = rect.width;
+            this.viewportH = rect.height;
+        },
+
+        // Sempre um número inteiro de pixels -- usado em TUDO (token,
+        // fundo, arraste), nunca só o produto puro. Se o fundo (que é uma
+        // imagem/gradiente repetido) usasse um tamanho de célula fracionário
+        // tipo 83.2px, cada repetição do padrão ia acumular um pouquinho de
+        // erro de arredondamento do navegador, e depois de várias repetições
+        // aparecem costuras/hexágonos tortos no meio da grade. Arredondando
+        // pra um inteiro fixo, cada ladrilho do padrão tem exatamente o
+        // mesmo tamanho sempre, sem acumular erro nenhum.
+        escalaAtual() {
+            return Math.round(this.CELULA_PX * this.zoom);
+        },
+
+        arrasteInicio: null,
+        arrasteMoveu: false,
+
+        arrastandoTamanho: 1,
+
+        pintandoFog: false,
+        ultimaCelulaFogPintada: null,
+        celulasSelecionadas: [],
+        fogNomeGrupoNovo: '',
+
+        desenhandoParede: false,
+        paredeInicio: null,
+        paredeFimAtual: null,
+
+        iniciarArraste(id, event, tamanho) {
+            event.preventDefault();
+            this.arrastando = id;
+            this.arrastandoTamanho = tamanho;
+            this.arrasteMoveu = false;
+
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+            this.arrasteInicio = { x: clientX, y: clientY };
+        },
+
+        iniciarPanCamera(event) {
+            if (this.arrastando !== null) return;
+            event.preventDefault();
+            this.arrastandoCamera = true;
+
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+
+            this.panInicio = { x: clientX, y: clientY, camX: this.camX, camY: this.camY };
+        },
+
+        // névoa de guerra: clique-e-arraste no tabuleiro revela ou oculta 1
+        // unidade de mundo por vez (o servidor decide qual das duas coisas
+        // faz, olhando o pincel atual). Só entra nesse modo quando o painel
+        // de edição da névoa está aberto -- ver o mousedown/touchstart do
+        // viewport logo abaixo.
+        iniciarPinturaFog(event) {
+            event.preventDefault();
+            this.pintandoFog = true;
+            this.ultimaCelulaFogPintada = null;
+            this.pintarFogNaPosicao(event);
+        },
+
+        pintarFogNaPosicao(event) {
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+            const mundo = this.telaParaMundo(clientX, clientY);
+            const celX = Math.floor(mundo.x);
+            const celY = Math.floor(mundo.y);
+            const chave = celX + '_' + celY;
+
+            // só processa quando entra numa célula nova -- senão cada pixel
+            // do arraste vira uma requisição (ou uma célula duplicada na
+            // seleção).
+            if (chave === this.ultimaCelulaFogPintada) return;
+            this.ultimaCelulaFogPintada = chave;
+
+            // pincel 'selecionar': só acumula do lado do cliente, não mexe
+            // no servidor -- vira um grupo quando o mestre salvar (ver
+            // painel de Névoa no blade).
+            if ($wire.fogPincel === 'selecionar') {
+                if (! this.celulasSelecionadas.some(c => c.x === celX && c.y === celY)) {
+                    this.celulasSelecionadas.push({ x: celX, y: celY });
+                }
+                return;
+            }
+
+            $wire.pintarCelulaFog(celX, celY);
+        },
+
+        // paredes: clique-e-arraste desenha 1 segmento, encaixando as duas
+        // pontas no canto da grade mais próximo (número inteiro de unidade
+        // de mundo) -- só entra nesse modo quando o painel de Paredes está
+        // aberto (ver mousedown/touchstart do viewport).
+        iniciarDesenhoParede(event) {
+            event.preventDefault();
+            this.desenhandoParede = true;
+
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+            const mundo = this.telaParaMundo(clientX, clientY);
+
+            this.paredeInicio = { x: Math.round(mundo.x), y: Math.round(mundo.y) };
+            this.paredeFimAtual = this.paredeInicio;
+        },
+
+        atualizarDesenhoParede(event) {
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+            const mundo = this.telaParaMundo(clientX, clientY);
+
+            this.paredeFimAtual = { x: Math.round(mundo.x), y: Math.round(mundo.y) };
+        },
+
+        finalizarDesenhoParede() {
+            const inicio = this.paredeInicio;
+            const fim = this.paredeFimAtual;
+            this.desenhandoParede = false;
+            this.paredeInicio = null;
+            this.paredeFimAtual = null;
+
+            if (!inicio || !fim) return;
+            if (inicio.x === fim.x && inicio.y === fim.y) return;
+
+            $wire.criarParede(inicio.x, inicio.y, fim.x, fim.y);
+        },
+
+        // pixel de tela pro ponto médio de uma parede (mundo -> tela, mesma
+        // conta do estiloToken()) -- usado só pro marcador de exclusão.
+        pontoTelaParede(x, y) {
+            const escala = this.escalaAtual();
+
+            return {
+                x: this.viewportW / 2 + (x - this.camX) * escala,
+                y: this.viewportH / 2 + (y - this.camY) * escala,
+            };
+        },
+
+        // Uma parede é uma div fina (ESPESSURA px de altura) esticada e
+        // rotacionada pra ligar dois pontos -- gira em torno do canto
+        // esquerdo (origin-left no blade = transform-origin: 0 50%), por
+        // isso o top já sai deslocado meia espessura pra cima: assim o
+        // pivô cai exatamente em cima do ponto 1, não no canto da div.
+        estiloParede(x1, y1, x2, y2) {
+            const ESPESSURA = 4;
+            const p1 = this.pontoTelaParede(x1, y1);
+            const p2 = this.pontoTelaParede(x2, y2);
+
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const comprimento = Math.sqrt(dx * dx + dy * dy);
+            const angulo = Math.atan2(dy, dx) * (180 / Math.PI);
+
+            return `left: ${p1.x}px; top: ${p1.y - ESPESSURA / 2}px; width: ${comprimento}px; height: ${ESPESSURA}px; transform: rotate(${angulo}deg);`;
+        },
+
+        estiloPontoParede(x1, y1, x2, y2) {
+            const meio = this.pontoTelaParede((x1 + x2) / 2, (y1 + y2) / 2);
+
+            return `left: ${meio.x}px; top: ${meio.y}px;`;
+        },
+
+        ajustarZoom(delta) {
+            this.zoom = Math.min(8, Math.max(0.2, +(this.zoom + delta).toFixed(2)));
+        },
+
+        resetCamera() {
+            this.zoom = 1;
+            this.camX = 0;
+            this.camY = 0;
+        },
+
+        // pixel de tela (relativo ao viewport) -> coordenada de mundo
+        telaParaMundo(clientX, clientY) {
+            const rect = this.$refs.viewport.getBoundingClientRect();
+            const escala = this.escalaAtual();
+
+            return {
+                x: this.camX + (clientX - rect.left - rect.width / 2) / escala,
+                y: this.camY + (clientY - rect.top - rect.height / 2) / escala,
+            };
+        },
+
+        mover(event) {
+            if (this.desenhandoParede) {
+                this.atualizarDesenhoParede(event);
+                return;
+            }
+
+            if (this.pintandoFog) {
+                this.pintarFogNaPosicao(event);
+                return;
+            }
+
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+
+            if (this.arrastandoCamera) {
+                const escala = this.escalaAtual();
+                this.camX = this.panInicio.camX - (clientX - this.panInicio.x) / escala;
+                this.camY = this.panInicio.camY - (clientY - this.panInicio.y) / escala;
+
+                return;
+            }
+
+            if (this.arrastando === null) return;
+
+            if (this.arrasteInicio && !this.arrasteMoveu) {
+                const dx = clientX - this.arrasteInicio.x;
+                const dy = clientY - this.arrasteInicio.y;
+                if (Math.sqrt(dx * dx + dy * dy) > 4) this.arrasteMoveu = true;
+            }
+
+            this.posicoesLocais[this.arrastando] = this.telaParaMundo(clientX, clientY);
+        },
+
+        // Mesma matemática de app/Models/MesaVirtual.php (celulaMaisProxima) --
+        // duplicada aqui só pra dar feedback visual instantâneo ao soltar, sem
+        // esperar o round-trip do Livewire. O servidor sempre recalcula e é
+        // quem manda de verdade; isso aqui é só pra tela não ficar esperando
+        // a rede pra mostrar o token encaixado.
+        calcularCelula(x, y, tipo, tamanho) {
+            if (tipo === 'quadrado') {
+                // par (2x2, 4x4) encaixa numa interseção da grade -- não tem
+                // uma célula central pra ancorar; ímpar (1x1, 3x3) encaixa
+                // no centro de uma célula normalmente. NUNCA usar aspas
+                // duplas aqui dentro (nem em comentário) -- esse bloco
+                // inteiro vive dentro do atributo x-data, delimitado por
+                // aspas duplas; uma aspa dupla litereal aqui fecha o
+                // atributo no meio e quebra a página inteira.
+                if (tamanho % 2 === 0) {
+                    return { x: Math.round(x), y: Math.round(y) };
+                }
+
+                return { x: Math.floor(x) + 0.5, y: Math.floor(y) + 0.5 };
+            }
+
+            if (tipo === 'hexagonal') {
+                const ESPACAMENTO = 0.8660254037844386;
+                const ALTURA = 1.1547005383792517;
+
+                const row = Math.round(y / ESPACAMENTO - 0.5);
+                const offset = (row % 2 !== 0) ? 0.5 : 0;
+                const col = Math.round(x - offset - 0.5);
+
+                return { x: col + 0.5 + offset, y: row * ESPACAMENTO + (ALTURA / 2) };
+            }
+
+            return { x, y };
+        },
+
+        soltar(gridTipo) {
+            if (this.desenhandoParede) {
+                this.finalizarDesenhoParede();
+                return;
+            }
+
+            if (this.pintandoFog) {
+                this.pintandoFog = false;
+                this.ultimaCelulaFogPintada = null;
+                return;
+            }
+
+            this.arrastandoCamera = false;
+
+            if (this.arrastando === null) return;
+
+            const id = this.arrastando;
+            const pos = this.posicoesLocais[id];
+            const moveu = this.arrasteMoveu;
+            this.arrastando = null;
+            this.arrasteMoveu = false;
+
+            // Soltou sem arrastar de verdade (só um clique) -- abre o painel
+            // do token em vez de tentar mover ele.
+            if (!moveu) {
+                delete this.posicoesLocais[id];
+                $wire.abrirToken(id);
+                return;
+            }
+
+            if (!pos) return;
+
+            // Encaixa na célula na hora (cálculo local, instantâneo) -- o
+            // servidor confirma a mesma posição logo em seguida; só limpa o
+            // override local depois da resposta, pra não ter um flash caso
+            // o cálculo do servidor divirja por algum motivo.
+            const celula = this.calcularCelula(pos.x, pos.y, gridTipo, this.arrastandoTamanho);
+            this.posicoesLocais[id] = celula;
+
+            $wire.moverToken(id, pos.x, pos.y).then(() => {
+                delete this.posicoesLocais[id];
+            });
+        },
+
+        estiloToken(id, worldX, worldY, cor, multiplicador, imagemUrl) {
+            const pos = this.posicoesLocais[id] || { x: worldX, y: worldY };
+            const escala = this.escalaAtual();
+            const screenX = (pos.x - this.camX) * escala;
+            const screenY = (pos.y - this.camY) * escala;
+            // multiplicador é o tamanho de criatura (1=normal, 2=grande,
+            // 3=enorme, 4=descomunal) -- o limite de 14-80 é só pra base de
+            // 1 célula; criaturas maiores crescem proporcionalmente a partir
+            // dela, sem esse teto.
+            const base = Math.max(14, Math.min(80, escala * 0.7));
+            const tamanho = base * multiplicador;
+
+            let estilo = `left: calc(50% + ${screenX}px); top: calc(50% + ${screenY}px); width: ${tamanho}px; height: ${tamanho}px;`;
+
+            estilo += imagemUrl
+                ? ` background-image: url('${imagemUrl}'); background-size: cover; background-position: center;`
+                : ` background-color: ${cor};`;
+
+            return estilo;
+        },
+
+        // Lista as células (1 unidade de mundo cada) que estão dentro do
+        // viewport atual e NÃO foram reveladas ainda -- usado pra desenhar
+        // a névoa por cima delas. reveladas vem como argumento (lista de
+        // 'x_y') pelo mesmo motivo do estiloFundo(): o Livewire precisa ver
+        // o texto da expressão mudar pra saber que precisa reavaliar.
+        // LIMITE é só uma trava de segurança -- dar muito zoom out com a
+        // névoa ligada não trava o navegador tentando desenhar célula
+        // demais.
+        celulasFogOcultas(reveladas) {
+            const jaReveladas = new Set(reveladas);
+            const escala = this.escalaAtual();
+            if (!escala) return [];
+
+            const minX = Math.floor(this.camX - (this.viewportW / 2) / escala) - 1;
+            const maxX = Math.ceil(this.camX + (this.viewportW / 2) / escala) + 1;
+            const minY = Math.floor(this.camY - (this.viewportH / 2) / escala) - 1;
+            const maxY = Math.ceil(this.camY + (this.viewportH / 2) / escala) + 1;
+
+            const LIMITE = 3000;
+            const celulas = [];
+
+            for (let y = minY; y <= maxY; y++) {
+                for (let x = minX; x <= maxX; x++) {
+                    if (!jaReveladas.has(x + '_' + y)) {
+                        celulas.push({ x, y });
+                        if (celulas.length >= LIMITE) return celulas;
+                    }
+                }
+            }
+
+            return celulas;
+        },
+
+        estiloCelulaFog(celX, celY) {
+            const escala = this.escalaAtual();
+            const screenX = (celX + 0.5 - this.camX) * escala;
+            const screenY = (celY + 0.5 - this.camY) * escala;
+
+            return `left: calc(50% + ${screenX}px); top: calc(50% + ${screenY}px); width: ${escala + 1}px; height: ${escala + 1}px;`;
+        },
+
+        hexSvgDataUri() {
+            if (this._hexSvgCache) return this._hexSvgCache;
+
+            // aspas simples de propósito -- este código inteiro vive dentro
+            // de um atributo x-data delimitado por aspas DUPLAS; uma aspa
+            // dupla aqui (mesmo escapada com \, que o HTML não entende)
+            // fecharia o atributo no meio e quebraria a página inteira.
+            const cor = '#c9a84c';
+            const svg = '<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'64\' height=\'110.851\' viewBox=\'0 0 64 110.851\'>'
+                + `<polygon points='32,0 64,18.475 64,55.425 32,73.901 0,55.425 0,18.475' fill='none' stroke='${cor}' stroke-width='1.5' stroke-opacity='0.4'/>`
+                + `<polygon points='0,55.425 32,73.901 32,110.851 0,129.326 -32,110.851 -32,73.901' fill='none' stroke='${cor}' stroke-width='1.5' stroke-opacity='0.4'/>`
+                + `<polygon points='64,55.425 96,73.901 96,110.851 64,129.326 32,110.851 32,73.901' fill='none' stroke='${cor}' stroke-width='1.5' stroke-opacity='0.4'/>`
+                + `<polygon points='0,-55.425 32,-36.95 32,0 0,18.475 -32,0 -32,-36.95' fill='none' stroke='${cor}' stroke-width='1.5' stroke-opacity='0.4'/>`
+                + `<polygon points='64,-55.425 96,-36.95 96,0 64,18.475 32,0 32,-36.95' fill='none' stroke='${cor}' stroke-width='1.5' stroke-opacity='0.4'/>`
+                + '</svg>';
+
+            this._hexSvgCache = 'data:image/svg+xml,' + encodeURIComponent(svg);
+
+            return this._hexSvgCache;
+        },
+
+        // Fundo do viewport (cor + grade + imagem de mapa, se tiver). O
+        // grid_tipo e a url da imagem vêm como argumento (não lidos de um
+        // data-attribute) de propósito -- assim, quando o servidor muda
+        // esses valores, o texto da própria expressão Alpine muda, o que
+        // faz o Livewire perceber a mudança e o Alpine reavaliar. Se
+        // dependesse só de ler um atributo por fora, o Alpine não ia saber
+        // que precisava recalcular.
+        estiloFundo(gridTipo, imagemUrl) {
+            const escala = this.escalaAtual();
+            const offsetX = this.viewportW / 2 - this.camX * escala;
+            const offsetY = this.viewportH / 2 - this.camY * escala;
+
+            const camadas = [];
+            const tamanhos = [];
+            const posicoes = [];
+
+            if (imagemUrl) {
+                camadas.push(`url('${imagemUrl}')`);
+                tamanhos.push(`${escala}px ${escala}px`);
+                posicoes.push(`${offsetX}px ${offsetY}px`);
+            }
+
+            if (gridTipo === 'quadrado') {
+                camadas.push(
+                    'linear-gradient(rgba(201,168,76,.12) 1px, transparent 1px)',
+                    'linear-gradient(90deg, rgba(201,168,76,.12) 1px, transparent 1px)'
+                );
+                tamanhos.push(`${escala}px ${escala}px`, `${escala}px ${escala}px`);
+                posicoes.push(`${offsetX}px ${offsetY}px`, `${offsetX}px ${offsetY}px`);
+            } else if (gridTipo === 'hexagonal') {
+                // a altura do ladrilho também precisa ser um inteiro, pelo
+                // mesmo motivo do escalaAtual() -- senão as LINHAS do
+                // hexágono (não só as colunas) acumulam erro de
+                // arredondamento a cada repetição vertical do padrão.
+                const alturaTile = Math.round(escala * 1.1547005383792517);
+                camadas.push(`url(&quot;${this.hexSvgDataUri()}&quot;)`);
+                tamanhos.push(`${escala}px ${alturaTile}px`);
+                posicoes.push(`${offsetX}px ${offsetY}px`);
+            }
+
+            let estilo = 'background-color: #0d0d14;';
+            if (camadas.length) estilo += ` background-image: ${camadas.join(', ')};`;
+            if (tamanhos.length) estilo += ` background-size: ${tamanhos.join(', ')};`;
+            if (posicoes.length) estilo += ` background-position: ${posicoes.join(', ')};`;
+
+            return estilo;
+        },
+    }"
+    x-init="$nextTick(() => atualizarTamanhoViewport())"
+    @mousemove.window="mover($event)"
+    @mouseup.window="soltar('{{ $mesa->grid_tipo }}')"
+    @touchmove.window="mover($event)"
+    @touchend.window="soltar('{{ $mesa->grid_tipo }}')"
+    @resize.window="atualizarTamanhoViewport()"
+>
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+        <div class="flex items-center gap-3">
+            <h1 class="font-heading text-xl text-parchment">{{ $sessao->nome }}</h1>
+            <x-status-badge :status="$sessao->status" />
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+            @if ($papel === 'mestre')
+                <button type="button" wire:click="iniciarEdicaoLayout"
+                    class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+                    Layout
+                </button>
+
+                <button type="button" wire:click="iniciarEdicaoIniciativa"
+                    class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+                    Iniciativa
+                </button>
+
+                <button type="button" wire:click="iniciarEdicaoFog"
+                    class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors hover:border-white/20 hover:text-parchment/80 {{ $mesa->fog_ativo ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50' }}">
+                    Névoa{{ $mesa->fog_ativo ? ' ●' : '' }}
+                </button>
+
+                <button type="button" wire:click="iniciarEdicaoParedes"
+                    class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors hover:border-white/20 hover:text-parchment/80 {{ $editandoParedes ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50' }}">
+                    Paredes
+                </button>
+
+                <button type="button" wire:click="iniciarCarregarLayoutSalvo"
+                    class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors hover:border-white/20 hover:text-parchment/80 {{ $carregandoLayoutSalvo ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50' }}">
+                    Carregar Mapa
+                </button>
+
+                @if ($sessao->status === 'preparando')
+                    <button type="button" wire:click="iniciarCriacaoToken"
+                        class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+                        + Token
+                    </button>
+                    <button type="button" wire:click="abrirParaJogadores"
+                        wire:confirm="Abrir essa sessão pros jogadores? Eles vão poder ver e entrar na mesa."
+                        class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
+                        Abrir para Jogadores
+                    </button>
+                @elseif ($sessao->status === 'aguardando')
+                    <button type="button" wire:click="iniciarCriacaoToken"
+                        class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+                        + Token
+                    </button>
+                    <button type="button" wire:click="iniciarSessao"
+                        class="rounded border border-emerald-600/40 px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-emerald-300 transition-colors hover:bg-emerald-600/10">
+                        Iniciar Sessão
+                    </button>
+                @elseif ($sessao->status === 'em_andamento')
+                    <button type="button" wire:click="iniciarCriacaoToken"
+                        class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+                        + Token
+                    </button>
+                    <button type="button" wire:click="encerrarSessao"
+                        wire:confirm="Encerrar essa sessão?"
+                        class="rounded border border-ember/40 px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-ember transition-colors hover:bg-ember/10">
+                        Encerrar Sessão
+                    </button>
+                @endif
+            @else
+                @if ($sessao->status === 'aguardando')
+                    <span class="text-[.85rem] italic text-parchment/40">Presença confirmada -- aguardando o mestre iniciar.</span>
+                @endif
+            @endif
+        </div>
+    </div>
+
+    @if ($editandoLayout)
+        <div class="mb-4 flex flex-wrap items-end gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+            <div>
+                <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Layout</label>
+                <select wire:model="layoutTipo"
+                    class="rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                    <option value="sem_grid" class="bg-ink">Livre (sem grade)</option>
+                    <option value="quadrado" class="bg-ink">Quadrado</option>
+                    <option value="hexagonal" class="bg-ink">Hexagonal</option>
+                </select>
+            </div>
+
+            <button type="button" wire:click="salvarLayout"
+                class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
+                Salvar
+            </button>
+            <button type="button" wire:click="$set('editandoLayout', false)"
+                class="rounded border border-white/10 px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/40 transition-colors hover:text-parchment/70">
+                Cancelar
+            </button>
+
+            <p class="w-full text-[.78rem] italic text-parchment/30">
+                A mesa não tem limite de tamanho -- use a roda do mouse (ou os botões de zoom) e arraste o fundo pra navegar em qualquer direção.
+                @if ($mesa->tokens->isNotEmpty())
+                    Trocar o layout reencaixa os tokens que já estão na mesa pra célula mais próxima.
+                @endif
+            </p>
+
+            <div class="w-full border-t border-white/10 pt-3">
+                <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Imagem de fundo (mapa)</label>
+                <div class="flex flex-wrap items-center gap-2">
+                    <input type="file" wire:model="novaImagemFundo" accept="image/*"
+                        class="text-[.8rem] text-parchment/70 file:mr-2 file:rounded file:border file:border-accent/25 file:bg-white/[.04] file:px-3 file:py-1.5 file:text-parchment/70 file:text-[.75rem] file:uppercase">
+                    <button type="button" wire:click="salvarImagemFundo"
+                        wire:loading.attr="disabled" wire:target="novaImagemFundo,salvarImagemFundo"
+                        class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110 disabled:opacity-50">
+                        Enviar
+                    </button>
+                    @if ($mesa->imagem_fundo)
+                        <button type="button" wire:click="removerImagemFundo" wire:confirm="Remover a imagem de fundo da mesa?"
+                            class="rounded border border-ember/40 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-ember transition-colors hover:bg-ember/10">
+                            Remover imagem
+                        </button>
+                    @endif
+                </div>
+                @error('novaImagemFundo')
+                    <p class="mt-1 text-[.75rem] text-ember">{{ $message }}</p>
+                @enderror
+            </div>
+        </div>
+    @endif
+
+    @if ($criandoToken)
+        <div class="mb-4 flex flex-wrap items-center gap-2 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+            <div>
+                <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Tipo</label>
+                <select wire:model.live="novoTokenTipo"
+                    class="rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                    <option value="livre" class="bg-ink">Livre</option>
+                    <option value="criatura" class="bg-ink">Criatura do catálogo</option>
+                </select>
+            </div>
+
+            @if ($novoTokenTipo === 'criatura')
+                <div>
+                    <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Criatura</label>
+                    <select wire:model="novoTokenConteudoId"
+                        class="min-w-[180px] rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                        <option value="" class="bg-ink">Selecione...</option>
+                        @forelse ($conteudosDisponiveis as $moduloNome => $itens)
+                            <optgroup label="{{ $moduloNome }}" class="bg-ink">
+                                @foreach ($itens as $item)
+                                    <option value="{{ $item->id }}" class="bg-ink">{{ $item->nome }}</option>
+                                @endforeach
+                            </optgroup>
+                        @empty
+                            <option value="" disabled class="bg-ink">Nenhum item de catálogo disponível</option>
+                        @endforelse
+                    </select>
+                </div>
+            @endif
+
+            <input type="text" wire:model="novoTokenNome" @keydown.enter="$wire.criarToken(camX, camY)"
+                placeholder="{{ $novoTokenTipo === 'criatura' ? 'Nome (opcional, usa o da criatura)' : 'Nome do token (ex: Aragorn...)' }}"
+                class="min-w-[220px] flex-1 rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+            <input type="color" wire:model="novoTokenCor" class="h-9 w-12 cursor-pointer rounded border border-accent/25 bg-transparent">
+            <button type="button" @click="$wire.criarToken(camX, camY)"
+                class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
+                Criar
+            </button>
+            <button type="button" wire:click="$set('criandoToken', false)"
+                class="rounded border border-white/10 px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/40 transition-colors hover:text-parchment/70">
+                Cancelar
+            </button>
+            <p class="w-full text-[.75rem] italic text-parchment/30">
+                O token aparece bem no meio do que você está vendo na mesa agora.
+                @if ($novoTokenTipo === 'criatura')
+                    Os atributos da criatura ficam disponíveis pra ver/editar clicando no token depois.
+                @endif
+            </p>
+        </div>
+    @endif
+
+    @if ($editandoIniciativa && $papel === 'mestre')
+        <div class="mb-4 flex flex-col gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+            <div class="flex items-center justify-between gap-3">
+                <h2 class="font-heading text-[.8rem] uppercase tracking-wider text-parchment/70">Rastreador de Iniciativa</h2>
+                <button type="button" wire:click="$set('editandoIniciativa', false)" class="text-parchment/40 hover:text-parchment">
+                    <svg class="h-4 w-4" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+                </button>
+            </div>
+
+            @if ($tokens->isEmpty())
+                <p class="text-[.8rem] italic text-parchment/30">Nenhum token na mesa ainda -- crie um token pra poder colocar na iniciativa.</p>
+            @else
+                <div class="flex flex-col gap-1.5">
+                    @foreach ($tokens as $token)
+                        <div wire:key="iniciativa-{{ $token->id }}" class="flex items-center gap-2.5 rounded border border-white/10 bg-white/[.03] px-3 py-1.5">
+                            <span class="h-2.5 w-2.5 shrink-0 rounded-full" style="background-color: {{ $token->cor }}"></span>
+                            <span class="flex-1 truncate text-[.85rem] text-parchment/85">{{ $token->nome }}</span>
+                            <input type="number" value="{{ $token->iniciativa }}" placeholder="--"
+                                wire:change="definirIniciativa({{ $token->id }}, $event.target.value)"
+                                class="w-16 rounded border border-accent/25 bg-white/[.04] px-2 py-1 text-center text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                            @if ($token->iniciativa !== null)
+                                <button type="button" wire:click="definirIniciativa({{ $token->id }}, null)"
+                                    class="shrink-0 text-[.7rem] text-parchment/35 underline decoration-dotted hover:text-parchment/65">
+                                    tirar
+                                </button>
+                            @endif
+                        </div>
+                    @endforeach
+                </div>
+            @endif
+
+            <div class="flex items-center gap-2 border-t border-white/10 pt-3">
+                @if ($mesa->combate_ativo)
+                    <button type="button" wire:click="encerrarCombate" wire:confirm="Encerrar o combate? A ordem de iniciativa vai ser apagada."
+                        class="rounded border border-ember/40 px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-ember transition-colors hover:bg-ember/10">
+                        Encerrar Combate
+                    </button>
+                @else
+                    <button type="button" wire:click="iniciarCombate"
+                        @if ($tokens->whereNotNull('iniciativa')->isEmpty()) disabled @endif
+                        class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40">
+                        Iniciar Combate
+                    </button>
+                @endif
+                <p class="text-[.72rem] italic text-parchment/30">Defina a iniciativa de cada personagem/inimigo acima e inicie o combate. Dá pra ajustar os valores a qualquer momento, mesmo com o combate já rolando.</p>
+            </div>
+        </div>
+    @endif
+
+    @if ($editandoFog && $papel === 'mestre')
+        <div class="mb-4 flex flex-wrap items-center gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+            <div class="flex items-center gap-2">
+                <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Névoa de Guerra</span>
+                <button type="button" wire:click="alternarFog"
+                    class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors {{ $mesa->fog_ativo ? 'border-emerald-600/40 text-emerald-300 hover:bg-emerald-600/10' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80' }}">
+                    {{ $mesa->fog_ativo ? 'Ativa' : 'Inativa' }}
+                </button>
+            </div>
+
+            @if ($mesa->fog_ativo)
+                <div class="flex items-center gap-1.5">
+                    <button type="button" @click="celulasSelecionadas = []" wire:click="$set('fogPincel', 'revelar')"
+                        class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors {{ $fogPincel === 'revelar' ? 'border-accent/50 bg-accent/15 text-accent' : 'border-white/10 text-parchment/50 hover:border-white/20' }}">
+                        Revelar
+                    </button>
+                    <button type="button" @click="celulasSelecionadas = []" wire:click="$set('fogPincel', 'ocultar')"
+                        class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors {{ $fogPincel === 'ocultar' ? 'border-ember/50 bg-ember/15 text-ember' : 'border-white/10 text-parchment/50 hover:border-white/20' }}">
+                        Ocultar
+                    </button>
+                    <button type="button" @click="celulasSelecionadas = []" wire:click="$set('fogPincel', 'selecionar')"
+                        class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors {{ $fogPincel === 'selecionar' ? 'border-accent/50 bg-accent/15 text-accent' : 'border-white/10 text-parchment/50 hover:border-white/20' }}">
+                        Selecionar área
+                    </button>
+                </div>
+
+                <button type="button" wire:click="ocultarTudoFog"
+                    wire:confirm="Apagar todas as áreas já reveladas? A mesa toda volta a ficar escondida dos jogadores."
+                    class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+                    Ocultar tudo
+                </button>
+
+                @if ($fogPincel === 'selecionar')
+                    <p class="w-full text-[.75rem] italic text-parchment/30">
+                        Clique e arraste no tabuleiro pra marcar uma área (fica destacada em dourado) -- dê um nome e salve como grupo pra poder revelar ou ocultar aquele cômodo inteiro com um clique só, depois.
+                    </p>
+
+                    <div class="flex w-full flex-wrap items-center gap-2" x-show="celulasSelecionadas.length > 0" x-cloak>
+                        <input type="text" x-model="fogNomeGrupoNovo" placeholder="Nome do grupo (ex: Casa, Sala de estar)"
+                            class="min-w-[220px] flex-1 rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+                        <button type="button"
+                            @click="if (fogNomeGrupoNovo.trim() === '') return; $wire.criarGrupoFog(fogNomeGrupoNovo, celulasSelecionadas.map(c => [c.x, c.y])).then(() => { celulasSelecionadas = []; fogNomeGrupoNovo = ''; })"
+                            class="shrink-0 rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
+                            Salvar grupo (<span x-text="celulasSelecionadas.length"></span> células)
+                        </button>
+                        <button type="button" @click="celulasSelecionadas = []"
+                            class="shrink-0 rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/40 transition-colors hover:text-parchment/70">
+                            Limpar seleção
+                        </button>
+                    </div>
+                @else
+                    <p class="w-full text-[.75rem] italic text-parchment/30">
+                        Clique e arraste no tabuleiro pra {{ $fogPincel === 'revelar' ? 'revelar' : 'ocultar' }} áreas pros jogadores.
+                        Você sempre vê tudo (a névoa fica esmaecida por cima pra você); os jogadores só veem o que já foi revelado -- exceto o personagem que cada um controla, que sempre aparece pra ele.
+                    </p>
+                @endif
+
+                @if ($fogGrupos->isNotEmpty())
+                    <div class="w-full border-t border-white/10 pt-3">
+                        <span class="mb-2 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/40">Grupos salvos</span>
+                        <div class="flex flex-col gap-1.5">
+                            @foreach ($fogGrupos as $grupo)
+                                <div wire:key="fog-grupo-{{ $grupo->id }}" class="flex flex-wrap items-center gap-2 rounded border border-white/10 bg-white/[.03] px-3 py-1.5">
+                                    <span class="flex-1 truncate text-[.82rem] text-parchment/80">{{ $grupo->nome }}</span>
+                                    <span class="text-[.7rem] text-parchment/30">{{ $grupo->celulas_count }} célula(s)</span>
+                                    <button type="button" wire:click="alternarGrupoFog({{ $grupo->id }}, true)"
+                                        class="rounded border border-accent/40 px-2.5 py-1 font-heading text-[.65rem] uppercase tracking-wider text-accent transition-colors hover:bg-accent/10">
+                                        Revelar
+                                    </button>
+                                    <button type="button" wire:click="alternarGrupoFog({{ $grupo->id }}, false)"
+                                        class="rounded border border-ember/40 px-2.5 py-1 font-heading text-[.65rem] uppercase tracking-wider text-ember transition-colors hover:bg-ember/10">
+                                        Ocultar
+                                    </button>
+                                    <button type="button" wire:click="excluirGrupoFog({{ $grupo->id }})"
+                                        wire:confirm="Excluir o grupo &quot;{{ $grupo->nome }}&quot;? As células dele mantêm o estado atual -- só o atalho do grupo some."
+                                        class="text-[.7rem] text-parchment/35 underline decoration-dotted hover:text-parchment/65">
+                                        excluir
+                                    </button>
+                                </div>
+                            @endforeach
+                        </div>
+                    </div>
+                @endif
+            @else
+                <p class="w-full text-[.75rem] italic text-parchment/30">Ative a névoa pra esconder partes do mapa dos jogadores até você revelar aos poucos.</p>
+            @endif
+
+            <button type="button" wire:click="$set('editandoFog', false)"
+                class="ml-auto shrink-0 rounded border border-white/10 px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/40 transition-colors hover:text-parchment/70">
+                Fechar
+            </button>
+        </div>
+    @endif
+
+    @if ($editandoParedes && $papel === 'mestre')
+        <div class="mb-4 flex flex-wrap items-center gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+            <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Paredes</span>
+
+            <button type="button" wire:click="limparParedes"
+                wire:confirm="Remover todas as paredes da mesa?"
+                class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+                Limpar todas
+            </button>
+
+            <p class="w-full text-[.75rem] italic text-parchment/30">
+                Clique e arraste no tabuleiro pra desenhar uma parede -- as pontas encaixam no canto da grade mais próximo. Passe o mouse sobre uma parede existente e clique no × vermelho pra remover.
+            </p>
+
+            <button type="button" wire:click="$set('editandoParedes', false)"
+                class="ml-auto shrink-0 rounded border border-white/10 px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/40 transition-colors hover:text-parchment/70">
+                Fechar
+            </button>
+        </div>
+    @endif
+
+    @if ($carregandoLayoutSalvo && $papel === 'mestre')
+        <div class="mb-4 flex flex-col gap-4 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+            <div class="flex items-center justify-between gap-3">
+                <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Carregar Mapa</span>
+                <button type="button" wire:click="$set('carregandoLayoutSalvo', false)"
+                    class="text-parchment/40 hover:text-parchment">
+                    <svg class="h-4 w-4" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+                </button>
+            </div>
+
+            <p class="text-[.75rem] italic text-parchment/30">
+                Carregar um mapa troca o fundo, a grade, as paredes e as salas de névoa desta mesa pelos do layout escolhido. Tokens continuam onde estão (só reencaixam no grid novo); o que já foi revelado pros jogadores e o histórico do chat não mudam.
+            </p>
+
+            <div>
+                <span class="mb-2 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/40">Meus layouts</span>
+                @if ($meusLayouts->isEmpty())
+                    <p class="text-[.8rem] italic text-parchment/30">
+                        Você ainda não tem nenhum layout salvo. <a href="{{ route('mestre.layouts.create') }}" target="_blank" class="text-accent underline decoration-dotted hover:text-accent/70">Criar um novo</a> (abre em outra aba).
+                    </p>
+                @else
+                    <div class="flex flex-col gap-1.5">
+                        @foreach ($meusLayouts as $layoutItem)
+                            <div wire:key="meu-layout-{{ $layoutItem->id }}" class="flex flex-wrap items-center gap-2 rounded border border-white/10 bg-white/[.03] px-3 py-1.5">
+                                <span class="flex-1 truncate text-[.82rem] text-parchment/80">{{ $layoutItem->nome }}</span>
+                                <span class="text-[.7rem] text-parchment/30">{{ $layoutItem->paredes_count }} {{ Str::plural('parede', $layoutItem->paredes_count) }} · {{ $layoutItem->grupos_count }} {{ Str::plural('sala', $layoutItem->grupos_count) }}</span>
+                                <button type="button" wire:click="carregarLayoutSalvo({{ $layoutItem->id }})"
+                                    wire:confirm="Carregar &quot;{{ $layoutItem->nome }}&quot;? Isso substitui o fundo, a grade, as paredes e as salas de névoa desta mesa."
+                                    class="rounded border border-accent/40 px-2.5 py-1 font-heading text-[.65rem] uppercase tracking-wider text-accent transition-colors hover:bg-accent/10">
+                                    Carregar
+                                </button>
+                            </div>
+                        @endforeach
+                    </div>
+                @endif
+            </div>
+
+            <div>
+                <span class="mb-2 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/40">Comunidade</span>
+                @if ($layoutsComunidade->isEmpty())
+                    <p class="text-[.8rem] italic text-parchment/30">Nenhum layout público de outro mestre ainda.</p>
+                @else
+                    <div class="flex flex-col gap-1.5">
+                        @foreach ($layoutsComunidade as $layoutItem)
+                            <div wire:key="layout-comunidade-{{ $layoutItem->id }}" class="flex flex-wrap items-center gap-2 rounded border border-white/10 bg-white/[.03] px-3 py-1.5">
+                                <span class="flex-1 truncate text-[.82rem] text-parchment/80">{{ $layoutItem->nome }}</span>
+                                <span class="text-[.7rem] text-parchment/25 italic">por {{ $layoutItem->mestre->user->name ?? '?' }}</span>
+                                <span class="text-[.7rem] text-parchment/30">{{ $layoutItem->paredes_count }} {{ Str::plural('parede', $layoutItem->paredes_count) }} · {{ $layoutItem->grupos_count }} {{ Str::plural('sala', $layoutItem->grupos_count) }}</span>
+                                <button type="button" wire:click="carregarLayoutSalvo({{ $layoutItem->id }})"
+                                    wire:confirm="Carregar &quot;{{ $layoutItem->nome }}&quot;? Isso substitui o fundo, a grade, as paredes e as salas de névoa desta mesa."
+                                    class="rounded border border-accent/40 px-2.5 py-1 font-heading text-[.65rem] uppercase tracking-wider text-accent transition-colors hover:bg-accent/10">
+                                    Carregar
+                                </button>
+                            </div>
+                        @endforeach
+                    </div>
+                @endif
+            </div>
+        </div>
+    @endif
+
+    @if ($mesa->combate_ativo)
+        <div class="mb-4 flex flex-wrap items-center gap-3 rounded border border-ember/30 bg-ink/60 p-3 backdrop-blur-sm">
+            <span class="shrink-0 font-heading text-[.7rem] uppercase tracking-wider text-ember">
+                Rodada {{ $mesa->combate_rodada }}
+            </span>
+
+            <div class="flex flex-1 flex-wrap items-center gap-2 overflow-x-auto">
+                @forelse ($ordemIniciativa as $combatente)
+                    <div wire:key="turno-{{ $combatente->id }}"
+                        class="flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-[.75rem] {{ $combatente->id === $mesa->combate_turno_token_id ? 'border-ember bg-ember/20 text-parchment' : 'border-white/10 text-parchment/50' }}">
+                        <span class="h-2 w-2 shrink-0 rounded-full" style="background-color: {{ $combatente->cor }}"></span>
+                        {{ $combatente->nome }}
+                        <span class="text-parchment/30">{{ $combatente->iniciativa }}</span>
+                    </div>
+                @empty
+                    <span class="text-[.78rem] italic text-parchment/30">Ninguém na iniciativa -- clique em "Iniciativa" pra adicionar.</span>
+                @endforelse
+            </div>
+
+            @if ($papel === 'mestre')
+                <div class="flex shrink-0 items-center gap-1.5">
+                    <button type="button" wire:click="voltarTurno" title="Turno anterior"
+                        class="flex h-7 w-7 items-center justify-center rounded border border-white/10 text-parchment/60 transition-colors hover:border-white/20 hover:text-parchment/90">
+                        ‹
+                    </button>
+                    <button type="button" wire:click="avancarTurno"
+                        class="rounded border border-ember/50 bg-gradient-to-br from-ember/70 via-ember to-ember/70 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-ink transition-all hover:brightness-110">
+                        Próximo turno ›
+                    </button>
+                </div>
+            @endif
+        </div>
+    @endif
+
+    <div class="flex flex-col items-start gap-4 lg:flex-row">
+    <div class="min-w-0 flex-1">
+    <div class="mb-2 flex items-center justify-end gap-1.5">
+        <button type="button" @click="ajustarZoom(-0.2)"
+            class="flex h-7 w-7 items-center justify-center rounded border border-white/10 text-parchment/60 transition-colors hover:border-white/20 hover:text-parchment/90">
+            −
+        </button>
+        <span class="min-w-[3.2rem] text-center font-heading text-[.65rem] uppercase tracking-wider text-parchment/40" x-text="Math.round(zoom * 100) + '%'"></span>
+        <button type="button" @click="ajustarZoom(0.2)"
+            class="flex h-7 w-7 items-center justify-center rounded border border-white/10 text-parchment/60 transition-colors hover:border-white/20 hover:text-parchment/90">
+            +
+        </button>
+        <button type="button" @click="resetCamera()"
+            class="ml-1 rounded border border-white/10 px-2.5 py-1 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+            Centralizar
+        </button>
+    </div>
+
+    <div
+        x-ref="viewport"
+        @wheel.prevent="ajustarZoom($event.deltaY < 0 ? 0.15 : -0.15)"
+        @mousedown="$wire.editandoParedes ? iniciarDesenhoParede($event) : ($wire.editandoFog ? iniciarPinturaFog($event) : iniciarPanCamera($event))"
+        @touchstart="$wire.editandoParedes ? iniciarDesenhoParede($event) : ($wire.editandoFog ? iniciarPinturaFog($event) : iniciarPanCamera($event))"
+        :style="estiloFundo('{{ $mesa->grid_tipo }}', {!! $imagemFundoUrl ? "'" . addslashes($imagemFundoUrl) . "'" : 'null' !!})"
+        class="relative aspect-square w-full max-w-3xl overflow-hidden rounded border border-accent/25 shadow-inner"
+        :class="$wire.editandoParedes ? 'cursor-crosshair' : ($wire.editandoFog ? ($wire.fogPincel === 'ocultar' ? 'cursor-not-allowed' : 'cursor-cell') : 'cursor-grab active:cursor-grabbing')"
+    >
+        {{--
+            Paredes: barrinhas <div> rotacionadas via CSS (transform: rotate),
+            NÃO um <svg> com <template x-for> dentro -- Alpine não escaneia
+            direito o conteúdo de <template> quando ele está aninhado dentro
+            de um elemento SVG (o <template> sempre analisa seu conteúdo no
+            namespace HTML, então os elementos SVG clonados saem quebrados,
+            com os atributos x1/y1/... vazios e a variável do loop
+            "undefined"). Div normal, mesmo padrão já usado pra token e
+            célula de névoa nesta mesma tela, não tem esse problema.
+
+            z-[3] -- fica ACIMA do fundo mas ABAIXO da névoa (z-[5]). É essa
+            ordem de camadas que faz a parede sumir pro jogador numa célula
+            ainda não revelada, de graça, sem filtro nenhum no servidor: o
+            div opaco da névoa (bg-black) cobre tudo que estiver embaixo
+            dele, parede incluída.
+        --}}
+        {{-- {{ }} (escapado) de propósito -- json_encode() gera aspas duplas
+             literais, que quebrariam o atributo x-for="..." (também
+             delimitado por aspas duplas). --}}
+        <template x-for="parede in {{ json_encode($paredesJson) }}" :key="'parede-' + parede[0]">
+            <div :style="estiloParede(parede[1], parede[2], parede[3], parede[4])"
+                class="pointer-events-none absolute z-[3] origin-left rounded-full bg-gold"
+            ></div>
+        </template>
+
+        @if ($papel === 'mestre' && $editandoParedes)
+            {{--
+                Só aparece com o painel de Paredes aberto -- condicional do
+                BLADE ($editandoParedes, propriedade do servidor), não
+                x-show do Alpine: um x-show dentro de <template x-for> não
+                escondia o elemento de verdade (a expressão avaliava false
+                certinho, mas o "display:none" nunca era aplicado no clone
+                gerado pelo x-for -- bug real encontrado testando essa
+                tela). Como editandoParedes já dispara um re-render do
+                Livewire toda vez que muda, um @if aqui já é reativo o
+                bastante, sem depender do x-show pra isso.
+            --}}
+            <template x-for="parede in {{ json_encode($paredesJson) }}" :key="'parede-del-' + parede[0]">
+                <button type="button"
+                    :style="estiloPontoParede(parede[1], parede[2], parede[3], parede[4])"
+                    @click="$wire.removerParede(parede[0])"
+                    class="absolute z-[4] flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-ember/60 bg-ink text-ember transition-colors hover:bg-ember/20"
+                >
+                    <svg class="h-2.5 w-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+                </button>
+            </template>
+
+            {{-- prévia da parede sendo desenhada agora (só o mestre vê) --}}
+            <div x-show="desenhandoParede" x-cloak
+                :style="estiloParede(paredeInicio?.x ?? 0, paredeInicio?.y ?? 0, paredeFimAtual?.x ?? 0, paredeFimAtual?.y ?? 0)"
+                class="pointer-events-none absolute z-[3] origin-left rounded-full bg-gold/60"
+            ></div>
+        @endif
+
+        @forelse ($tokens as $token)
+            @php
+                $tokenCelulaFog = ((int) floor($token->pos_x)) . '_' . ((int) floor($token->pos_y));
+                $tokenEscondidoPelaFog = $mesa->fog_ativo
+                    && $papel !== 'mestre'
+                    && ! in_array($tokenCelulaFog, $fogRevelado, true)
+                    && $token->controlado_por_jogador_id !== auth()->user()->jogador?->id;
+            @endphp
+            @if (($token->visivel || $papel === 'mestre') && ! $tokenEscondidoPelaFog)
+                @php
+                    $tokenImagemUrl = $token->imagem ? \Illuminate\Support\Facades\Storage::url($token->imagem) : null;
+                @endphp
+                <div
+                    wire:key="token-{{ $token->id }}"
+                    :style="estiloToken({{ $token->id }}, {{ $token->pos_x }}, {{ $token->pos_y }}, '{{ $token->cor }}', {{ $token->tamanho }}, {!! $tokenImagemUrl ? "'" . addslashes($tokenImagemUrl) . "'" : 'null' !!})"
+                    @if ($papel === 'mestre' || $token->controlado_por_jogador_id === auth()->user()->jogador?->id)
+                        @mousedown.stop="iniciarArraste({{ $token->id }}, $event, {{ $token->tamanho }})"
+                        @touchstart.stop="iniciarArraste({{ $token->id }}, $event, {{ $token->tamanho }})"
+                        class="absolute z-10 flex -translate-x-1/2 -translate-y-1/2 cursor-grab select-none items-center justify-center overflow-hidden rounded-full border-2 border-white/40 text-[.65rem] font-heading text-ink shadow-lg hover:z-20 active:cursor-grabbing"
+                    @else
+                        class="absolute z-10 flex -translate-x-1/2 -translate-y-1/2 select-none items-center justify-center overflow-hidden rounded-full border-2 border-white/40 text-[.65rem] font-heading text-ink shadow-lg hover:z-20 {{ $token->visivel ? '' : 'opacity-40' }}"
+                    @endif
+                    title="{{ $token->nome }}{{ ! $token->visivel ? ' (oculto pro jogador)' : '' }}"
+                >
+                    @unless ($tokenImagemUrl)
+                        {{ mb_strtoupper(mb_substr($token->nome, 0, 2)) }}
+                    @endunless
+
+                    @if ($papel === 'mestre')
+                        <button type="button" @mousedown.stop wire:click.stop="removerToken({{ $token->id }})"
+                            wire:confirm="Excluir esse token?"
+                            class="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-ember/50 bg-ink text-ember opacity-0 transition-opacity hover:opacity-100 group-hover:opacity-100">
+                            <svg class="h-2.5 w-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+                        </button>
+                    @endif
+                </div>
+            @endif
+        @empty
+            <p class="pointer-events-none absolute inset-0 flex items-center justify-center text-[.85rem] italic text-parchment/25">
+                @if ($papel === 'mestre')
+                    Nenhum token ainda. Clique em "+ Token" pra adicionar.
+                @else
+                    O mestre ainda não colocou nenhum token na mesa.
+                @endif
+            </p>
+        @endforelse
+
+        @if ($mesa->fog_ativo)
+            {{-- {{ }} (escapado) de propósito, não {!! !!} -- json_encode() gera aspas
+                 duplas literais, que fechariam esse atributo x-for="..." (também
+                 delimitado por aspas duplas) no meio. O Blade escapa pra &quot; e o
+                 navegador decodifica de volta antes do Alpine ler o atributo. --}}
+            <template x-for="celula in celulasFogOcultas({{ json_encode($fogRevelado) }})" :key="celula.x + '_' + celula.y">
+                <div :style="estiloCelulaFog(celula.x, celula.y)"
+                    class="pointer-events-none absolute z-[5] -translate-x-1/2 -translate-y-1/2 {{ $papel === 'mestre' ? 'border border-ember/20 bg-ember/25' : 'bg-black' }}"
+                ></div>
+            </template>
+        @endif
+
+        @if ($papel === 'mestre')
+            {{-- destaque da área sendo marcada com o pincel "Selecionar área" --
+                 puramente local (celulasSelecionadas nunca vai pro servidor até
+                 o mestre salvar como grupo), por isso não precisa de nenhum
+                 dado vindo do Blade aqui. --}}
+            <template x-for="celula in celulasSelecionadas" :key="'sel-' + celula.x + '_' + celula.y">
+                <div :style="estiloCelulaFog(celula.x, celula.y)"
+                    class="pointer-events-none absolute z-[6] -translate-x-1/2 -translate-y-1/2 border-2 border-accent bg-accent/30"
+                ></div>
+            </template>
+        @endif
+    </div>
+
+    <p class="mt-3 text-[.78rem] italic text-parchment/25">
+        Arraste um token pra mover, clique nele pra ver/editar, arraste o fundo pra mover a câmera e use a roda do mouse (ou os botões) pra dar zoom.
+        {{ $papel === 'mestre' ? 'Você move e edita qualquer token; jogadores só os deles.' : '' }}
+        @if ($mesa->grid_tipo !== 'sem_grid')
+            O token encaixa na célula {{ $mesa->grid_tipo === 'hexagonal' ? 'hexagonal' : 'quadrada' }} mais próxima ao soltar.
+        @endif
+    </p>
+    </div>
+
+    <div class="flex w-full shrink-0 flex-col gap-4 lg:w-auto lg:flex-row lg:items-start">
+
+    @if ($tokenSelecionado)
+        <div wire:key="painel-token-{{ $tokenSelecionado->id }}"
+            class="order-first max-h-[85vh] w-full overflow-y-auto rounded border border-accent/30 bg-[#14141c] p-6 shadow-2xl lg:w-80">
+                <div class="mb-4 flex items-center justify-between gap-3">
+                    <h2 class="font-heading text-lg text-parchment">
+                        {{ $tokenSelecionado->ehCriatura() ? 'Criatura' : 'Token' }}
+                    </h2>
+                    <button type="button" wire:click="fecharToken" class="text-parchment/40 hover:text-parchment">
+                        <svg class="h-4 w-4" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+                    </button>
+                </div>
+
+                @if ($tokenSelecionado->ehCriatura())
+                    <p class="mb-4 text-[.78rem] italic text-parchment/35">
+                        Vem de "{{ $tokenSelecionado->moduloConteudo->nome ?? '?' }}" no catálogo -- editar aqui muda só esse token, não o item original.
+                    </p>
+                @endif
+
+                <div class="flex flex-col gap-3">
+                    <div>
+                        <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Nome</label>
+                        <input type="text" wire:model="tokenEditNome"
+                            class="w-full rounded border border-accent/25 bg-white/[.04] px-3 py-2 text-[.9rem] text-parchment focus:border-accent/50 focus:outline-none">
+                    </div>
+
+                    <div class="flex items-end gap-3">
+                        <div>
+                            <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Cor</label>
+                            <input type="color" wire:model="tokenEditCor" class="h-9 w-16 cursor-pointer rounded border border-accent/25 bg-transparent">
+                        </div>
+
+                        <div class="flex-1">
+                            <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Tamanho</label>
+                            <select wire:model="tokenEditTamanho"
+                                class="w-full rounded border border-accent/25 bg-white/[.04] px-3 py-2 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                                <option value="1" class="bg-ink">Normal (1x1)</option>
+                                <option value="2" class="bg-ink">Grande (2x2)</option>
+                                <option value="3" class="bg-ink">Enorme (3x3)</option>
+                                <option value="4" class="bg-ink">Descomunal (4x4)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="border-t border-white/10 pt-3">
+                        <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Imagem do token</label>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <input type="file" wire:model="tokenEditImagem" accept="image/*"
+                                class="max-w-full text-[.78rem] text-parchment/70 file:mr-2 file:rounded file:border file:border-accent/25 file:bg-white/[.04] file:px-2.5 file:py-1.5 file:text-parchment/70 file:text-[.72rem] file:uppercase">
+                            <button type="button" wire:click="enviarImagemToken"
+                                wire:loading.attr="disabled" wire:target="tokenEditImagem,enviarImagemToken"
+                                class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110 disabled:opacity-50">
+                                Enviar
+                            </button>
+                            @if ($tokenSelecionado->imagem)
+                                <button type="button" wire:click="removerImagemToken" wire:confirm="Remover a imagem desse token?"
+                                    class="rounded border border-ember/40 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-ember transition-colors hover:bg-ember/10">
+                                    Remover
+                                </button>
+                            @endif
+                        </div>
+                        @error('tokenEditImagem')
+                            <p class="mt-1 text-[.75rem] text-ember">{{ $message }}</p>
+                        @enderror
+                        <p class="mt-1 text-[.72rem] italic text-parchment/30">Sem imagem, o token mostra as iniciais do nome numa bolinha colorida.</p>
+                    </div>
+
+                    @if ($tokenSelecionado->ehCriatura())
+                        @php $campos = $tokenSelecionado->moduloConteudo?->modulo?->campos ?? collect(); @endphp
+
+                        @if ($campos->isNotEmpty())
+                            <div class="mt-2 border-t border-white/10 pt-3">
+                                <div class="mb-2 flex items-center justify-between">
+                                    <span class="font-heading text-[.7rem] uppercase tracking-[.15em] text-accent/50">Atributos</span>
+                                    <button type="button" wire:click="resetarAtributosToken"
+                                        class="text-[.7rem] text-parchment/35 underline decoration-dotted hover:text-parchment/65">
+                                        restaurar do catálogo
+                                    </button>
+                                </div>
+
+                                <div class="flex flex-col gap-2.5">
+                                    @foreach ($campos as $campo)
+                                        <div>
+                                            <label class="mb-1 block text-[.72rem] uppercase tracking-wider text-parchment/40">{{ $campo->nome }}</label>
+
+                                            @if ($campo->tipo === 'booleano')
+                                                <label class="flex w-fit cursor-pointer items-center gap-3">
+                                                    <span class="relative">
+                                                        <input type="checkbox" wire:model="tokenEditAtributos.{{ $campo->id }}" class="peer sr-only">
+                                                        <span class="block h-6 w-11 rounded-full bg-white/10 transition-colors peer-checked:bg-accent/60"></span>
+                                                        <span class="absolute left-1 top-1 h-4 w-4 rounded-full bg-parchment/70 transition-transform peer-checked:translate-x-5"></span>
+                                                    </span>
+                                                </label>
+                                            @elseif ($campo->tipo === 'lista')
+                                                <select wire:model="tokenEditAtributos.{{ $campo->id }}"
+                                                    class="w-full rounded border border-accent/25 bg-white/[.04] px-3 py-2 text-[.88rem] text-parchment focus:border-accent/50 focus:outline-none">
+                                                    <option value="" class="bg-ink">--</option>
+                                                    @foreach (($campo->opcoes_json ?? []) as $opcao)
+                                                        <option value="{{ $opcao }}" class="bg-ink">{{ $opcao }}</option>
+                                                    @endforeach
+                                                </select>
+                                            @elseif ($campo->tipo === 'numero')
+                                                <input type="number" step="any" wire:model="tokenEditAtributos.{{ $campo->id }}"
+                                                    class="w-full rounded border border-accent/25 bg-white/[.04] px-3 py-2 text-[.88rem] text-parchment focus:border-accent/50 focus:outline-none">
+                                            @else
+                                                <input type="text" wire:model="tokenEditAtributos.{{ $campo->id }}"
+                                                    class="w-full rounded border border-accent/25 bg-white/[.04] px-3 py-2 text-[.88rem] text-parchment focus:border-accent/50 focus:outline-none">
+                                            @endif
+                                        </div>
+                                    @endforeach
+                                </div>
+                            </div>
+                        @endif
+                    @endif
+                </div>
+
+                <div class="mt-6 flex items-center justify-between gap-2">
+                    @if ($papel === 'mestre')
+                        <button type="button" wire:click="removerToken({{ $tokenSelecionado->id }})" wire:confirm="Excluir esse token?"
+                            class="rounded border border-ember/40 px-4 py-2 font-heading text-[.68rem] uppercase tracking-wider text-ember transition-colors hover:bg-ember/10">
+                            Excluir
+                        </button>
+                    @else
+                        <span></span>
+                    @endif
+
+                    <button type="button" wire:click="salvarToken"
+                        class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-5 py-2 font-heading text-[.68rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
+                        Salvar
+                    </button>
+                </div>
+        </div>
+    @endif
+
+    <div
+        x-data="{
+            chatAberto: (localStorage.getItem('mesa-chat-aberto') ?? '1') === '1',
+            chatGrande: (localStorage.getItem('mesa-chat-grande') ?? '0') === '1',
+        }"
+        class="flex w-full flex-col rounded border border-accent/30 bg-[#14141c] p-4 lg:w-80"
+    >
+        <div class="flex items-center justify-between gap-2" :class="chatAberto ? 'mb-3' : ''">
+            <button type="button"
+                @click="chatAberto = !chatAberto; localStorage.setItem('mesa-chat-aberto', chatAberto ? '1' : '0')"
+                class="flex-1 text-left font-heading text-[.8rem] uppercase tracking-wider text-parchment/70"
+            >
+                Chat &amp; Dados
+            </button>
+
+            <div class="flex items-center gap-1.5">
+                <button type="button" x-show="chatAberto" x-cloak
+                    @click="chatGrande = !chatGrande; localStorage.setItem('mesa-chat-grande', chatGrande ? '1' : '0')"
+                    title="Aumentar ou diminuir a área do chat"
+                    class="flex h-6 w-6 items-center justify-center rounded border border-white/10 text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80"
+                >
+                    <svg x-show="!chatGrande" class="h-3 w-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3">
+                        <path d="M1 4V1h3M8 1h3v3M11 8v3H8M4 11H1V8"/>
+                    </svg>
+                    <svg x-show="chatGrande" x-cloak class="h-3 w-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3">
+                        <path d="M4 1v3H1M8 1v3h3M8 11V8h3M4 11V8H1"/>
+                    </svg>
+                </button>
+
+                <button type="button"
+                    @click="chatAberto = !chatAberto; localStorage.setItem('mesa-chat-aberto', chatAberto ? '1' : '0')"
+                    class="flex h-6 w-6 items-center justify-center text-parchment/50 hover:text-parchment/80"
+                >
+                    <svg class="h-3.5 w-3.5 shrink-0 transition-transform" :class="chatAberto ? '' : '-rotate-90'"
+                        viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M2 4l4 4 4-4"/>
+                    </svg>
+                </button>
+            </div>
+        </div>
+
+        <div x-show="chatAberto" x-cloak>
+            <div
+                wire:key="chat-lista-{{ $mensagens->count() }}"
+                x-init="$nextTick(() => { $el.scrollTop = $el.scrollHeight })"
+                class="mb-3 flex flex-col gap-2 overflow-y-auto rounded border border-white/10 bg-black/25 p-2.5"
+                :class="chatGrande ? 'h-[34rem]' : 'h-72'"
+            >
+                @forelse ($mensagens as $msg)
+                    <div class="text-[.82rem] leading-snug" wire:key="msg-{{ $msg->id }}">
+                        <span class="font-heading text-[.68rem] uppercase tracking-wider {{ $msg->autor_tipo === 'mestre' ? 'text-ember' : 'text-accent' }}">
+                            {{ $msg->autor_nome }}
+                        </span>
+                        @if ($msg->ehRolagem())
+                            <span class="italic text-parchment/70">rolou 🎲 {{ $msg->texto }}</span>
+                        @else
+                            <span class="text-parchment/80">: {{ $msg->texto }}</span>
+                        @endif
+                    </div>
+                @empty
+                    <p class="text-[.8rem] italic text-parchment/30">Nenhuma mensagem ainda -- diga oi ou role um dado.</p>
+                @endforelse
+            </div>
+
+            <form wire:submit.prevent="enviarMensagem" class="mb-2 flex gap-2">
+                <input type="text" wire:model="novaMensagem" maxlength="1000" placeholder="Mensagem..."
+                    class="min-w-0 flex-1 rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+                <button type="submit"
+                    class="shrink-0 rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
+                    Enviar
+                </button>
+            </form>
+
+            <form wire:submit.prevent="rolarDados" class="flex gap-2">
+                <input type="text" wire:model="novaRolagem" placeholder="ex: 1d20+5"
+                    class="min-w-0 flex-1 rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+                <button type="submit"
+                    class="shrink-0 rounded border border-ember/40 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-ember transition-colors hover:bg-ember/10">
+                    🎲 Rolar
+                </button>
+            </form>
+            @error('novaRolagem')
+                <p class="mt-1 text-[.72rem] text-ember">{{ $message }}</p>
+            @enderror
+        </div>
+    </div>
+
+    </div>
+    </div>
+</div>

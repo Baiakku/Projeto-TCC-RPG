@@ -5,9 +5,12 @@ use App\Http\Controllers\VisaoController;
 use App\Http\Controllers\Mestre\MestrePainelController;
 use App\Http\Controllers\Mestre\CampanhaController;
 use App\Http\Controllers\Mestre\NotaController;
+use App\Http\Controllers\Mestre\MesaController as MestreMesaController;
+use App\Http\Controllers\Mestre\LayoutController;
 use App\Http\Controllers\Jogador\JogadorPainelController;
 use App\Http\Controllers\Jogador\NotaController as JogadorNotaController;
 use App\Http\Controllers\Jogador\CampanhaController as JogadorCampanhaController;
+use App\Http\Controllers\Jogador\MesaController as JogadorMesaController;
 use App\Http\Controllers\Criador\CriadorPainelController;
 use App\Http\Controllers\Criador\SistemaController;
 use App\Http\Controllers\Criador\ModuloController;
@@ -38,7 +41,18 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::prefix('mestre')->name('mestre.')->group(function () {
         Route::get('/', MestrePainelController::class)->name('painel');
         Route::resource('campanhas', CampanhaController::class);
+        Route::get('campanhas/{campanha}/sessoes/{sessao}/mesa', MestreMesaController::class)->name('campanhas.sessoes.mesa');
         Route::get('notas', [NotaController::class, 'index'])->name('notas');
+
+        // Layouts de mesa reutilizáveis -- soltos, sem precisar de campanha
+        // nem sessão (o mestre monta e salva pra usar depois, ou pra
+        // comunidade usar).
+        Route::get('layouts', [LayoutController::class, 'index'])->name('layouts.index');
+        Route::get('layouts-explorar', [LayoutController::class, 'explorar'])->name('layouts.explorar');
+        Route::get('layouts/novo', [LayoutController::class, 'create'])->name('layouts.create');
+        Route::post('layouts', [LayoutController::class, 'store'])->name('layouts.store');
+        Route::get('layouts/{layout}/editar', [LayoutController::class, 'edit'])->name('layouts.edit');
+        Route::delete('layouts/{layout}', [LayoutController::class, 'destroy'])->name('layouts.destroy');
         // Adicione aqui quando criar o controller:
         // Route::get('bestiario', [BestiarioController::class, 'index'])->name('bestiario');
     });
@@ -51,6 +65,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::get('campanhas', [JogadorCampanhaController::class, 'index'])->name('campanhas.index');
         Route::get('campanhas/{campanha}', [JogadorCampanhaController::class, 'show'])->name('campanhas.show');
         Route::delete('campanhas/{campanha}/sair', [JogadorCampanhaController::class, 'sair'])->name('campanhas.sair');
+        Route::get('campanhas/{campanha}/sessoes/{sessao}/mesa', JogadorMesaController::class)->name('campanhas.sessoes.mesa');
 
         // Adicione aqui quando criar o controller (FichaController ainda não existe):
         // Route::resource('personagens', FichaController::class);

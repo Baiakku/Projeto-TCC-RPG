@@ -31,3 +31,17 @@
     </x-slot:icon>
     Notas
 </x-nav-item>
+
+<x-nav-section>Mesa Virtual</x-nav-section>
+<x-nav-item route="mestre.layouts.index" route-pattern="mestre.layouts.index,mestre.layouts.create,mestre.layouts.edit">
+    <x-slot:icon>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="1.5" width="13" height="13" rx="1"/><path d="M1.5 6h13M6 6v8.5"/></svg>
+    </x-slot:icon>
+    Meus Layouts
+</x-nav-item>
+<x-nav-item route="mestre.layouts.explorar">
+    <x-slot:icon>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="5"/><path d="M10.8 10.8L14 14"/></svg>
+    </x-slot:icon>
+    Explorar Layouts
+</x-nav-item>

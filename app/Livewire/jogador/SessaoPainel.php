@@ -3,9 +3,7 @@
 namespace App\Livewire\Jogador;
 
 use App\Models\Campanha;
-use App\Models\CampanhaJogador;
 use App\Models\Sessao;
-use App\Models\SessaoJogador;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Component;
 
@@ -30,38 +28,12 @@ class SessaoPainel extends Component
         );
     }
 
-    /**
-     * Confirma presença na sessão aberta -- usa a ficha já vinculada à
-     * campanha (se houver; criação de fichas ainda não existe no app).
-     * Clicar de novo não duplica (firstOrCreate na chave sessão+jogador).
-     */
-    public function entrarNaSessao(int $sessaoId): void
-    {
-        $this->autorizarParticipante($this->campanha);
-
-        $jogador = Auth::user()->jogador;
-
-        $sessao = $this->campanha->sessoes()->abertas()->findOrFail($sessaoId);
-
-        $vinculo = CampanhaJogador::where('campanha_id', $this->campanha->id)
-            ->where('jogador_id', $jogador->id)
-            ->first();
-
-        SessaoJogador::firstOrCreate(
-            ['sessao_id' => $sessao->id, 'jogador_id' => $jogador->id],
-            ['ficha_id' => $vinculo?->ficha_id, 'presente' => true]
-        );
-    }
-
     public function render()
     {
-        $jogador = Auth::user()->jogador;
-
+        // preparando fica de fora de propósito -- o jogador nem sabe que
+        // existe até o mestre abrir. A presença é confirmada automaticamente
+        // ao entrar na mesa (ver MesaVirtualBoard::confirmarPresenca()).
         $sessaoAberta = $this->campanha->sessoes()->abertas()->latest()->first();
-
-        $jaConfirmou = $sessaoAberta
-            ? SessaoJogador::where('sessao_id', $sessaoAberta->id)->where('jogador_id', $jogador->id)->exists()
-            : false;
 
         $historico = $this->campanha->sessoes()
             ->where('status', Sessao::STATUS_ENCERRADO)
@@ -69,6 +41,6 @@ class SessaoPainel extends Component
             ->take(5)
             ->get();
 
-        return view('livewire.jogador.sessao-painel', compact('sessaoAberta', 'jaConfirmou', 'historico'));
+        return view('livewire.jogador.sessao-painel', compact('sessaoAberta', 'historico'));
     }
 }

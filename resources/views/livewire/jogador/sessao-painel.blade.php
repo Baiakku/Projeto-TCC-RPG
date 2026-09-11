@@ -8,14 +8,10 @@
                 <x-status-badge :status="$sessaoAberta->status" />
             </div>
 
-            @if ($jaConfirmou)
-                <p class="mt-2 text-[.8rem] text-emerald-300">✓ Presença confirmada</p>
-            @else
-                <button type="button" wire:click="entrarNaSessao({{ $sessaoAberta->id }})"
-                    class="mt-3 w-full rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-4 py-2 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
-                    Entrar na Sessão
-                </button>
-            @endif
+            <a href="{{ route('jogador.campanhas.sessoes.mesa', [$campanha, $sessaoAberta]) }}"
+                class="mt-3 block w-full rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-4 py-2 text-center font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] no-underline transition-all hover:brightness-110">
+                Ir para a Mesa
+            </a>
         </div>
     @else
         <p class="mb-4 text-[.85rem] italic text-parchment/30">O mestre ainda não abriu nenhuma sessão.</p>

@@ -1,0 +1,1110 @@
+<?php
+
+namespace App\Livewire;
+
+use App\Events\CombateAtualizado;
+use App\Events\FogAtualizada;
+use App\Events\MensagemEnviada;
+use App\Events\ParedeAtualizada;
+use App\Events\TokenMovido;
+use App\Models\ChatMensagem;
+use App\Models\CampanhaJogador;
+use App\Models\MesaFogCelula;
+use App\Models\MesaFogGrupo;
+use App\Models\MesaFogGrupoCelula;
+use App\Models\MesaLayout;
+use App\Models\MesaParede;
+use App\Models\MesaToken;
+use App\Models\MesaVirtual;
+use App\Models\ModuloConteudo;
+use App\Models\Sessao;
+use App\Models\SessaoJogador;
+use App\Support\RolagemDados;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Storage;
+use Livewire\Attributes\On;
+use Livewire\Component;
+use Livewire\WithFileUploads;
+
+class MesaVirtualBoard extends Component
+{
+    use WithFileUploads;
+
+    public Sessao $sessao;
+    public string $papel; // 'mestre' | 'jogador'
+
+    public bool $criandoToken = false;
+    public string $novoTokenNome = '';
+    public string $novoTokenCor = '#C9A84C';
+    public string $novoTokenTipo = 'livre'; // 'livre' | 'criatura'
+    public ?int $novoTokenConteudoId = null;
+
+    public ?int $tokenSelecionadoId = null;
+    public string $tokenEditNome = '';
+    public string $tokenEditCor = '#C9A84C';
+    public int $tokenEditTamanho = 1;
+    public array $tokenEditAtributos = [];
+    public $tokenEditImagem = null;
+
+    public bool $editandoLayout = false;
+    public string $layoutTipo = MesaVirtual::GRID_SEM_GRID;
+
+    public bool $editandoIniciativa = false;
+
+    public bool $editandoFog = false;
+    public string $fogPincel = 'revelar'; // 'revelar' | 'ocultar' | 'selecionar'
+
+    public bool $editandoParedes = false;
+
+    // "Layout" (acima) já significa a config de grid/fundo desta mesa;
+    // "layout salvo" é um App\Models\MesaLayout -- um mapa pronto guardado
+    // fora de qualquer sessão que pode ser carregado aqui.
+    public bool $carregandoLayoutSalvo = false;
+
+    public $novaImagemFundo = null;
+
+    public string $novaMensagem = '';
+    public string $novaRolagem = '';
+
+    public function mount(Sessao $sessao, string $papel): void
+    {
+        $this->autorizar($sessao, $papel);
+
+        $this->sessao = $sessao;
+        $this->papel = $papel;
+
+        $this->layoutTipo = $this->mesa()->grid_tipo;
+
+        if ($papel === 'jogador') {
+            $this->confirmarPresenca();
+        }
+    }
+
+    /**
+     * Busca a mesa da sessão direto do banco (nunca confia numa relação
+     * carregada em mount() e guardada entre requisições -- entre uma ação
+     * Livewire e outra é sempre uma requisição HTTP nova, então é mais
+     * seguro reconsultar do que assumir que o estado ficou do jeito que foi
+     * deixado). Cria a mesa se ainda não existir (firstOrCreate evita duas
+     * abas abrindo a sessão ao mesmo tempo criarem duas mesas -- olhe a
+     * constraint unique em mesas_virtuais.sessao_id).
+     */
+    protected function mesa(): MesaVirtual
+    {
+        return MesaVirtual::firstOrCreate(
+            ['sessao_id' => $this->sessao->id],
+            ['nome' => $this->sessao->nome, 'grid_tipo' => MesaVirtual::GRID_QUADRADO]
+        );
+    }
+
+    protected function autorizar(Sessao $sessao, string $papel): void
+    {
+        $user = Auth::user();
+
+        if ($papel === 'mestre') {
+            abort_if($sessao->campanha->mestre_id !== $user->mestre?->id, 403);
+
+            return;
+        }
+
+        abort_unless(
+            $user->jogador && $user->jogador->campanhas()->where('campanhas.id', $sessao->campanha_id)->exists(),
+            403
+        );
+
+        // preparando é o modo privado do mestre -- jogador nem deve saber que existe.
+        abort_if($sessao->estaPreparando(), 404);
+    }
+
+    protected function confirmarPresenca(): void
+    {
+        $jogador = Auth::user()->jogador;
+
+        $vinculo = CampanhaJogador::where('campanha_id', $this->sessao->campanha_id)
+            ->where('jogador_id', $jogador->id)
+            ->first();
+
+        SessaoJogador::firstOrCreate(
+            ['sessao_id' => $this->sessao->id, 'jogador_id' => $jogador->id],
+            ['ficha_id' => $vinculo?->ficha_id, 'presente' => true]
+        );
+    }
+
+    // ── controle de status (só mestre) ──────────────────────────────────────
+
+    public function abrirParaJogadores(): void
+    {
+        $this->autorizarMestre();
+
+        if ($this->sessao->status !== Sessao::STATUS_PREPARANDO) {
+            return;
+        }
+
+        $this->sessao->update(['status' => Sessao::STATUS_AGUARDANDO]);
+    }
+
+    public function iniciarSessao(): void
+    {
+        $this->autorizarMestre();
+
+        if ($this->sessao->status !== Sessao::STATUS_AGUARDANDO) {
+            return;
+        }
+
+        $this->sessao->update([
+            'status'     => Sessao::STATUS_EM_ANDAMENTO,
+            'comecou_em' => now(),
+        ]);
+    }
+
+    public function encerrarSessao(): void
+    {
+        $this->autorizarMestre();
+
+        $this->sessao->update(['status' => Sessao::STATUS_ENCERRADO]);
+    }
+
+    protected function autorizarMestre(): void
+    {
+        abort_if($this->papel !== 'mestre', 403);
+    }
+
+    // ── layout da mesa (grade quadrada, hexagonal ou livre) ─────────────────
+
+    public function iniciarEdicaoLayout(): void
+    {
+        $this->autorizarMestre();
+        $this->editandoLayout = true;
+    }
+
+    public function salvarLayout(): void
+    {
+        $this->autorizarMestre();
+
+        abort_unless(in_array($this->layoutTipo, [
+            MesaVirtual::GRID_SEM_GRID, MesaVirtual::GRID_QUADRADO, MesaVirtual::GRID_HEXAGONAL,
+        ], true), 422);
+
+        $mesa = $this->mesa();
+
+        $mesa->update(['grid_tipo' => $this->layoutTipo]);
+
+        // reencaixa os tokens que já existem na grade nova, senão eles
+        // ficam soltos numa posição que não corresponde a nenhuma célula.
+        $mesa->refresh();
+
+        foreach ($mesa->tokens as $token) {
+            $celula = $mesa->celulaMaisProxima((float) $token->pos_x, (float) $token->pos_y, $token->tamanho);
+            $token->update(['pos_x' => $celula['x'], 'pos_y' => $celula['y']]);
+        }
+
+        $this->editandoLayout = false;
+    }
+
+    public function salvarImagemFundo(): void
+    {
+        $this->autorizarMestre();
+
+        $this->validate([
+            'novaImagemFundo' => 'required|image|max:5120',
+        ]);
+
+        $mesa = $this->mesa();
+
+        // apaga a imagem antiga do disco pra não acumular arquivo órfão
+        // toda vez que o mestre troca o mapa da mesa.
+        if ($mesa->imagem_fundo) {
+            Storage::disk('public')->delete($mesa->imagem_fundo);
+        }
+
+        $mesa->update([
+            'imagem_fundo' => $this->novaImagemFundo->store('mesas-fundos', 'public'),
+        ]);
+
+        $this->novaImagemFundo = null;
+    }
+
+    public function removerImagemFundo(): void
+    {
+        $this->autorizarMestre();
+
+        $mesa = $this->mesa();
+
+        if ($mesa->imagem_fundo) {
+            Storage::disk('public')->delete($mesa->imagem_fundo);
+            $mesa->update(['imagem_fundo' => null]);
+        }
+    }
+
+    // ── tokens ───────────────────────────────────────────────────────────────
+
+    public function iniciarCriacaoToken(): void
+    {
+        $this->autorizarMestre();
+        $this->criandoToken = true;
+    }
+
+    /**
+     * Conteúdos do catálogo do sistema da campanha que podem virar token
+     * "criatura" -- só público/campanha (não expõe rascunhos privados de
+     * outros criadores). Usado só pra montar o seletor do mestre.
+     */
+    protected function conteudosDisponiveis()
+    {
+        $sistema = $this->sessao->campanha->sistema;
+
+        return $sistema->conteudos()
+            ->whereIn('visibilidade', [ModuloConteudo::VISIBILIDADE_PUBLICO, ModuloConteudo::VISIBILIDADE_CAMPANHA])
+            ->with('modulo')
+            ->orderBy('nome')
+            ->get()
+            ->groupBy(fn (ModuloConteudo $c) => $c->modulo->nome);
+    }
+
+    /**
+     * $x/$y vêm do centro da câmera do navegador de quem está criando --
+     * assim o token novo aparece bem no meio do que a pessoa está vendo, em
+     * vez de sempre no mesmo ponto fixo do mundo (que podia estar longe da
+     * área que ela está olhando numa mesa sem limite).
+     *
+     * Quando novoTokenTipo é "criatura", o token guarda uma CÓPIA do
+     * data_json do item do catálogo (atributos_json) -- editar essa cópia
+     * depois (ex: tirar vida na luta) nunca muda o item original.
+     */
+    public function criarToken(float $x = 0, float $y = 0): void
+    {
+        $this->autorizarMestre();
+
+        $nome = trim($this->novoTokenNome);
+        $moduloConteudo = null;
+
+        if ($this->novoTokenTipo === 'criatura') {
+            abort_unless($this->novoTokenConteudoId, 422);
+
+            $sistema = $this->sessao->campanha->sistema;
+            $moduloConteudo = ModuloConteudo::whereIn('visibilidade', [
+                ModuloConteudo::VISIBILIDADE_PUBLICO, ModuloConteudo::VISIBILIDADE_CAMPANHA,
+            ])
+                ->whereHas('modulo', fn ($q) => $q->where('sistema_id', $sistema->id))
+                ->findOrFail($this->novoTokenConteudoId);
+
+            if ($nome === '') {
+                $nome = $moduloConteudo->nome;
+            }
+        }
+
+        if ($nome === '') {
+            return;
+        }
+
+        $mesa = $this->mesa();
+        $celula = $mesa->celulaMaisProxima($x, $y);
+
+        $mesa->tokens()->create([
+            'nome' => $nome,
+            'cor'  => $this->novoTokenCor,
+            'pos_x' => $celula['x'],
+            'pos_y' => $celula['y'],
+            'modulo_conteudo_id' => $moduloConteudo?->id,
+            'atributos_json' => $moduloConteudo?->data_json,
+        ]);
+
+        $this->novoTokenNome = '';
+        $this->novoTokenTipo = 'livre';
+        $this->novoTokenConteudoId = null;
+        $this->criandoToken = false;
+    }
+
+    public function removerToken(int $tokenId): void
+    {
+        $this->autorizarMestre();
+
+        $mesa = $this->mesa();
+        $token = $mesa->tokens()->where('id', $tokenId)->first();
+
+        if ($token) {
+            // se for quem está no turno agora, passa a vez antes de apagar
+            // (senão o turno simplesmente sumiria no meio do combate).
+            if ($mesa->combate_ativo && $mesa->combate_turno_token_id === $token->id) {
+                $this->moverTurno($mesa, 1);
+            }
+
+            if ($token->imagem) {
+                Storage::disk('public')->delete($token->imagem);
+            }
+
+            $token->delete();
+        }
+
+        if ($this->tokenSelecionadoId === $tokenId) {
+            $this->fecharToken();
+        }
+    }
+
+    /**
+     * Abre o painel de detalhes/edição -- o mestre pode abrir qualquer
+     * token, o jogador só os que ele controla (mesma regra de quem pode
+     * mover). Clicar (sem arrastar) num token chama isso a partir do blade.
+     */
+    public function abrirToken(int $tokenId): void
+    {
+        $mesa = $this->mesa();
+        $token = MesaToken::where('mesa_id', $mesa->id)->findOrFail($tokenId);
+
+        abort_unless($token->podeSerMovidoPor(Auth::user()), 403);
+
+        $this->tokenSelecionadoId = $token->id;
+        $this->tokenEditNome = $token->nome;
+        $this->tokenEditCor = $token->cor;
+        $this->tokenEditTamanho = $token->tamanho;
+        $this->tokenEditAtributos = $token->atributos_json ?? [];
+        $this->tokenEditImagem = null;
+    }
+
+    public function fecharToken(): void
+    {
+        $this->tokenSelecionadoId = null;
+        $this->tokenEditAtributos = [];
+        $this->tokenEditImagem = null;
+    }
+
+    /**
+     * Salva nome/cor/tamanho sempre; se for token "criatura", também salva
+     * os atributos (coagindo o tipo de cada um pelo Campo do módulo, igual
+     * o Criador faz ao editar um item do catálogo).
+     */
+    public function salvarToken(): void
+    {
+        abort_unless($this->tokenSelecionadoId, 422);
+
+        $mesa = $this->mesa();
+        $token = MesaToken::where('mesa_id', $mesa->id)->findOrFail($this->tokenSelecionadoId);
+
+        abort_unless($token->podeSerMovidoPor(Auth::user()), 403);
+
+        $nome = trim($this->tokenEditNome);
+        $tamanho = max(1, min(4, $this->tokenEditTamanho));
+        $dados = [
+            'nome'    => $nome !== '' ? $nome : $token->nome,
+            'cor'     => $this->tokenEditCor,
+            'tamanho' => $tamanho,
+        ];
+
+        // ímpar (1x1, 3x3) encaixa no centro de uma célula; par (2x2, 4x4)
+        // encaixa numa interseção da grade -- se o tamanho mudou de um pro
+        // outro, reencaixa a posição, senão o token fica meio quadro
+        // deslocado da grade.
+        if ($tamanho !== $token->tamanho) {
+            $celula = $mesa->celulaMaisProxima((float) $token->pos_x, (float) $token->pos_y, $tamanho);
+            $dados['pos_x'] = $celula['x'];
+            $dados['pos_y'] = $celula['y'];
+        }
+
+        if ($token->ehCriatura()) {
+            $campos = $token->moduloConteudo?->modulo?->campos ?? collect();
+            $atributos = [];
+
+            foreach ($campos as $campo) {
+                $valor = $this->tokenEditAtributos[$campo->id] ?? null;
+
+                $atributos[$campo->id] = match ($campo->tipo) {
+                    'booleano' => (bool) $valor,
+                    'numero'   => ($valor !== null && $valor !== '') ? (float) $valor : null,
+                    default    => $valor !== null ? (string) $valor : null,
+                };
+            }
+
+            $dados['atributos_json'] = $atributos;
+        }
+
+        $token->update($dados);
+
+        $this->fecharToken();
+    }
+
+    /**
+     * Descarta os valores editados (ainda não salvos) e volta a mostrar os
+     * atributos originais do item do catálogo -- útil se a ficha bagunçou
+     * durante o combate e o mestre quer recomeçar do padrão.
+     */
+    public function resetarAtributosToken(): void
+    {
+        abort_unless($this->tokenSelecionadoId, 422);
+
+        $mesa = $this->mesa();
+        $token = MesaToken::where('mesa_id', $mesa->id)->findOrFail($this->tokenSelecionadoId);
+
+        abort_unless($token->podeSerMovidoPor(Auth::user()), 403);
+        abort_unless($token->ehCriatura(), 422);
+
+        $this->tokenEditAtributos = $token->moduloConteudo?->data_json ?? [];
+    }
+
+    public function enviarImagemToken(): void
+    {
+        abort_unless($this->tokenSelecionadoId, 422);
+
+        $mesa = $this->mesa();
+        $token = MesaToken::where('mesa_id', $mesa->id)->findOrFail($this->tokenSelecionadoId);
+
+        abort_unless($token->podeSerMovidoPor(Auth::user()), 403);
+
+        $this->validate(['tokenEditImagem' => 'required|image|max:5120']);
+
+        // apaga a imagem antiga do disco pra não acumular arquivo órfão
+        // toda vez que troca a imagem do token.
+        if ($token->imagem) {
+            Storage::disk('public')->delete($token->imagem);
+        }
+
+        $token->update(['imagem' => $this->tokenEditImagem->store('mesas-tokens', 'public')]);
+
+        $this->tokenEditImagem = null;
+    }
+
+    public function removerImagemToken(): void
+    {
+        abort_unless($this->tokenSelecionadoId, 422);
+
+        $mesa = $this->mesa();
+        $token = MesaToken::where('mesa_id', $mesa->id)->findOrFail($this->tokenSelecionadoId);
+
+        abort_unless($token->podeSerMovidoPor(Auth::user()), 403);
+
+        if ($token->imagem) {
+            Storage::disk('public')->delete($token->imagem);
+            $token->update(['imagem' => null]);
+        }
+    }
+
+    // ── névoa de guerra (fog of war) ─────────────────────────────────────────
+
+    public function iniciarEdicaoFog(): void
+    {
+        $this->autorizarMestre();
+        $this->editandoFog = true;
+        $this->editandoParedes = false;
+    }
+
+    /**
+     * Liga/desliga a névoa pra essa mesa. Desligada, todo mundo vê tudo
+     * normalmente (comportamento de sempre); ligada, os jogadores só veem o
+     * que já foi revelado -- o mestre continua vendo tudo, só que com a
+     * névoa esmaecida por cima pra saber o que ainda tá escondido.
+     */
+    public function alternarFog(): void
+    {
+        $this->autorizarMestre();
+
+        $mesa = $this->mesa();
+        $mesa->update(['fog_ativo' => ! $mesa->fog_ativo]);
+
+        $this->avisarFogAtualizada();
+    }
+
+    /**
+     * Revela ou oculta 1 célula (1 unidade de mundo -- sempre um quadrado
+     * desse tamanho, independente do grid_tipo escolhido pro tabuleiro).
+     * Qual das duas coisas faz depende do pincel atual ($fogPincel) -- o
+     * terceiro modo ("selecionar") nunca chama isso, ele só acumula células
+     * do lado do cliente (ver iniciarPinturaFog()/pintarFogNaPosicao() no
+     * blade) até o mestre salvar como grupo.
+     */
+    public function pintarCelulaFog(int $celX, int $celY): void
+    {
+        $this->autorizarMestre();
+
+        $mesa = $this->mesa();
+
+        if ($this->fogPincel === 'ocultar') {
+            MesaFogCelula::where('mesa_id', $mesa->id)
+                ->where('cel_x', $celX)
+                ->where('cel_y', $celY)
+                ->delete();
+        } else {
+            MesaFogCelula::firstOrCreate(['mesa_id' => $mesa->id, 'cel_x' => $celX, 'cel_y' => $celY]);
+        }
+
+        $this->avisarFogAtualizada();
+    }
+
+    /**
+     * Apaga todas as áreas já reveladas de uma vez -- a mesa é infinita, não
+     * tem como "revelar tudo" (não existe um "tudo" numa grade sem fim), mas
+     * "esconder tudo de novo" é só apagar as células já reveladas.
+     */
+    public function ocultarTudoFog(): void
+    {
+        $this->autorizarMestre();
+
+        MesaFogCelula::where('mesa_id', $this->mesa()->id)->delete();
+
+        $this->avisarFogAtualizada();
+    }
+
+    /**
+     * Salva a seleção atual (montada do lado do cliente, célula por célula,
+     * enquanto o pincel "selecionar" está ativo) como um grupo nomeado --
+     * ex: "Casa", "Sala de estar". Não mexe no estado revelado/oculto de
+     * nenhuma célula, só guarda a FORMA pra poder revelar/ocultar tudo de
+     * uma vez depois (ver alternarGrupoFog()).
+     *
+     * $celulas chega do JS como uma lista de pares [x, y].
+     */
+    public function criarGrupoFog(string $nome, array $celulas): void
+    {
+        $this->autorizarMestre();
+
+        $nome = trim($nome);
+
+        if ($nome === '' || empty($celulas)) {
+            return;
+        }
+
+        $grupo = MesaFogGrupo::create([
+            'mesa_id' => $this->mesa()->id,
+            'nome' => mb_substr($nome, 0, 80),
+        ]);
+
+        $linhas = [];
+        foreach ($celulas as $par) {
+            if (! is_array($par) || count($par) !== 2) {
+                continue;
+            }
+
+            $linhas[] = [
+                'grupo_id' => $grupo->id,
+                'cel_x' => (int) $par[0],
+                'cel_y' => (int) $par[1],
+                'created_at' => now(),
+                'updated_at' => now(),
+            ];
+        }
+
+        if ($linhas !== []) {
+            MesaFogGrupoCelula::insert($linhas);
+        }
+    }
+
+    /**
+     * Revela ($revelar = true) ou oculta ($revelar = false) TODAS as
+     * células de um grupo salvo de uma vez -- é o "revelar o cômodo inteiro
+     * com um clique" que o mestre pediu, em vez de pintar célula por
+     * célula toda sessão.
+     */
+    public function alternarGrupoFog(int $grupoId, bool $revelar): void
+    {
+        $this->autorizarMestre();
+
+        $mesa = $this->mesa();
+        $grupo = MesaFogGrupo::where('mesa_id', $mesa->id)->findOrFail($grupoId);
+
+        foreach ($grupo->celulas as $celula) {
+            if ($revelar) {
+                MesaFogCelula::firstOrCreate([
+                    'mesa_id' => $mesa->id, 'cel_x' => $celula->cel_x, 'cel_y' => $celula->cel_y,
+                ]);
+            } else {
+                MesaFogCelula::where('mesa_id', $mesa->id)
+                    ->where('cel_x', $celula->cel_x)
+                    ->where('cel_y', $celula->cel_y)
+                    ->delete();
+            }
+        }
+
+        $this->avisarFogAtualizada();
+    }
+
+    /**
+     * Apaga só o atalho nomeado -- as células continuam com o estado atual
+     * (reveladas ou não), isso aqui não esconde nem revela nada, só some
+     * com o grupo da lista.
+     */
+    public function excluirGrupoFog(int $grupoId): void
+    {
+        $this->autorizarMestre();
+
+        MesaFogGrupo::where('mesa_id', $this->mesa()->id)->where('id', $grupoId)->delete();
+    }
+
+    protected function avisarFogAtualizada(): void
+    {
+        try {
+            FogAtualizada::dispatch($this->sessao->id);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
+
+    #[On('echo-private:mesa.{sessao.id},FogAtualizada')]
+    public function onFogAtualizada(): void
+    {
+        // mesma ideia do onTokenMovido() -- só precisa disparar um novo
+        // render(), que busca o estado da névoa de novo direto do banco.
+    }
+
+    // ── paredes ───────────────────────────────────────────────────────────────
+
+    public function iniciarEdicaoParedes(): void
+    {
+        $this->autorizarMestre();
+        $this->editandoParedes = true;
+        $this->editandoFog = false;
+    }
+
+    /**
+     * Cria 1 segmento de parede (x1,y1)-(x2,y2), em unidades de mundo -- o
+     * blade já encaixa as duas pontas no canto da grade mais próximo antes
+     * de mandar pra cá (ver iniciarDesenhoParede()/finalizarDesenhoParede()
+     * no Alpine). Ignora clique sem arrastar (as duas pontas iguais viram
+     * uma "parede" de comprimento zero, inútil).
+     */
+    public function criarParede(float $x1, float $y1, float $x2, float $y2): void
+    {
+        $this->autorizarMestre();
+
+        if (abs($x1 - $x2) < 0.01 && abs($y1 - $y2) < 0.01) {
+            return;
+        }
+
+        $this->mesa()->paredes()->create(compact('x1', 'y1', 'x2', 'y2'));
+
+        $this->avisarParedeAtualizada();
+    }
+
+    public function removerParede(int $paredeId): void
+    {
+        $this->autorizarMestre();
+
+        $this->mesa()->paredes()->where('id', $paredeId)->delete();
+
+        $this->avisarParedeAtualizada();
+    }
+
+    public function limparParedes(): void
+    {
+        $this->autorizarMestre();
+
+        $this->mesa()->paredes()->delete();
+
+        $this->avisarParedeAtualizada();
+    }
+
+    protected function avisarParedeAtualizada(): void
+    {
+        try {
+            ParedeAtualizada::dispatch($this->sessao->id);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
+
+    #[On('echo-private:mesa.{sessao.id},ParedeAtualizada')]
+    public function onParedeAtualizada(): void
+    {
+        // mesma ideia do onTokenMovido() -- só precisa disparar um novo
+        // render(), que busca as paredes de novo direto do banco.
+    }
+
+    // ── rastreador de iniciativa / rodadas ──────────────────────────────────
+
+    public function iniciarEdicaoIniciativa(): void
+    {
+        $this->autorizarMestre();
+        $this->editandoIniciativa = true;
+    }
+
+    /**
+     * Define (ou apaga, passando null/vazio) a iniciativa de um token --
+     * quem não tem iniciativa definida fica de fora do rastreador. Se for
+     * a iniciativa de quem está no turno agora e ela for apagada, passa a
+     * vez sozinho pro próximo, pra não deixar o combate "travado" nele.
+     */
+    public function definirIniciativa(int $tokenId, $valor): void
+    {
+        $this->autorizarMestre();
+
+        $mesa = $this->mesa();
+        $token = MesaToken::where('mesa_id', $mesa->id)->findOrFail($tokenId);
+
+        $iniciativa = ($valor === null || $valor === '') ? null : max(-999, min(999, (int) $valor));
+        $token->update(['iniciativa' => $iniciativa]);
+
+        if ($iniciativa === null && $mesa->combate_ativo && $mesa->combate_turno_token_id === $token->id) {
+            $this->moverTurno($mesa, 1);
+        }
+
+        $this->avisarCombateAtualizado();
+    }
+
+    public function iniciarCombate(): void
+    {
+        $this->autorizarMestre();
+
+        $mesa = $this->mesa();
+        $ordem = $mesa->ordemIniciativa();
+
+        if ($ordem->isEmpty()) {
+            return;
+        }
+
+        $mesa->update([
+            'combate_ativo' => true,
+            'combate_rodada' => 1,
+            'combate_turno_token_id' => $ordem->first()->id,
+        ]);
+
+        $this->avisarCombateAtualizado();
+    }
+
+    public function encerrarCombate(): void
+    {
+        $this->autorizarMestre();
+
+        $this->mesa()->update([
+            'combate_ativo' => false,
+            'combate_rodada' => 1,
+            'combate_turno_token_id' => null,
+        ]);
+
+        $this->avisarCombateAtualizado();
+    }
+
+    public function avancarTurno(): void
+    {
+        $this->autorizarMestre();
+
+        $mesa = $this->mesa();
+        abort_unless($mesa->combate_ativo, 422);
+
+        $this->moverTurno($mesa, 1);
+        $this->avisarCombateAtualizado();
+    }
+
+    public function voltarTurno(): void
+    {
+        $this->autorizarMestre();
+
+        $mesa = $this->mesa();
+        abort_unless($mesa->combate_ativo, 422);
+
+        $this->moverTurno($mesa, -1);
+        $this->avisarCombateAtualizado();
+    }
+
+    /**
+     * Anda $direcao posições (1 = próximo, -1 = anterior) na ordem de
+     * iniciativa atual. Passar do fim pro começo soma uma rodada; voltar do
+     * começo pro fim tira uma (nunca deixa a rodada ficar menor que 1). A
+     * ordem é sempre reconsultada na hora -- se o mestre mudar uma
+     * iniciativa no meio do combate, o "quem está no turno" continua sendo
+     * o mesmo token (âncora por id, não por posição na lista).
+     */
+    protected function moverTurno(MesaVirtual $mesa, int $direcao): void
+    {
+        $ordem = $mesa->ordemIniciativa();
+
+        if ($ordem->isEmpty()) {
+            $mesa->update(['combate_turno_token_id' => null]);
+
+            return;
+        }
+
+        $indiceAtual = $ordem->search(fn (MesaToken $t) => $t->id === $mesa->combate_turno_token_id);
+        $indiceAtual = $indiceAtual === false ? 0 : $indiceAtual;
+
+        $total = $ordem->count();
+        $novoIndice = $indiceAtual + $direcao;
+        $rodada = $mesa->combate_rodada;
+
+        if ($novoIndice >= $total) {
+            $novoIndice = 0;
+            $rodada++;
+        } elseif ($novoIndice < 0) {
+            $novoIndice = $total - 1;
+            $rodada = max(1, $rodada - 1);
+        }
+
+        $mesa->update([
+            'combate_turno_token_id' => $ordem[$novoIndice]->id,
+            'combate_rodada' => $rodada,
+        ]);
+    }
+
+    protected function avisarCombateAtualizado(): void
+    {
+        try {
+            CombateAtualizado::dispatch($this->sessao->id);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
+
+    #[On('echo-private:mesa.{sessao.id},CombateAtualizado')]
+    public function onCombateAtualizado(): void
+    {
+        // mesma ideia do onTokenMovido() -- só precisa disparar um novo
+        // render(), que busca o estado do combate de novo direto do banco.
+    }
+
+    /**
+     * Move um token e avisa todo mundo conectado na mesa via WebSocket. Quem
+     * está arrastando já vê o token na posição nova localmente (otimista, via
+     * Alpine) antes desse round-trip terminar -- esse broadcast é pra
+     * atualizar os OUTROS navegadores conectados na mesma sessão.
+     *
+     * $x/$y são coordenadas de mundo (não há limite -- a mesa é infinita);
+     * a posição final é travada na célula mais próxima quando o layout é
+     * quadrado ou hexagonal, e fica exatamente onde soltou no layout livre.
+     */
+    public function moverToken(int $tokenId, float $x, float $y): void
+    {
+        $mesa = $this->mesa();
+        $token = MesaToken::where('mesa_id', $mesa->id)->findOrFail($tokenId);
+
+        abort_unless($token->podeSerMovidoPor(Auth::user()), 403);
+
+        $celula = $mesa->celulaMaisProxima($x, $y, $token->tamanho);
+
+        $token->update(['pos_x' => $celula['x'], 'pos_y' => $celula['y']]);
+
+        // O broadcast é só pra atualizar os OUTROS navegadores em tempo real --
+        // se o Reverb estiver fora do ar (ou a conexão falhar por qualquer
+        // motivo), isso não pode derrubar a requisição inteira e fazer o
+        // token voltar pra posição antiga na tela de quem acabou de arrastar
+        // (a posição já foi salva no banco pela linha acima).
+        try {
+            TokenMovido::dispatch($this->sessao->id, $token->id, $celula['x'], $celula['y']);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
+
+    #[On('echo-private:mesa.{sessao.id},TokenMovido')]
+    public function onTokenMovido(): void
+    {
+        // não precisa fazer nada aqui -- qualquer método público sendo
+        // chamado já dispara um novo render(), que busca os tokens de novo
+        // direto do banco (já com a posição que o outro usuário salvou).
+    }
+
+    // ── chat e rolagem de dados ─────────────────────────────────────────────
+
+    protected function autorEChat(): array
+    {
+        $user = Auth::user();
+
+        return [
+            'autor_user_id' => $user->id,
+            'autor_nome' => $user->name,
+            'autor_tipo' => $this->papel,
+        ];
+    }
+
+    public function enviarMensagem(): void
+    {
+        $texto = trim($this->novaMensagem);
+
+        if ($texto === '') {
+            return;
+        }
+
+        $mensagem = ChatMensagem::create([
+            ...$this->autorEChat(),
+            'sessao_id' => $this->sessao->id,
+            'tipo' => ChatMensagem::TIPO_MENSAGEM,
+            'texto' => mb_substr($texto, 0, 1000),
+        ]);
+
+        $this->novaMensagem = '';
+
+        $this->avisarNovaMensagem($mensagem);
+    }
+
+    /**
+     * Interpreta a notação (ex: "1d20+5") e rola de verdade no servidor --
+     * nunca confia num resultado calculado no navegador, senão dava pra
+     * forjar rolagem só editando o JS.
+     */
+    public function rolarDados(): void
+    {
+        $expressao = trim($this->novaRolagem);
+
+        if ($expressao === '') {
+            return;
+        }
+
+        try {
+            $resultado = RolagemDados::rolar($expressao);
+        } catch (\InvalidArgumentException $e) {
+            $this->addError('novaRolagem', $e->getMessage());
+
+            return;
+        }
+
+        $mensagem = ChatMensagem::create([
+            ...$this->autorEChat(),
+            'sessao_id' => $this->sessao->id,
+            'tipo' => ChatMensagem::TIPO_ROLAGEM,
+            'texto' => $resultado['formatado'],
+            'rolagem_total' => $resultado['total'],
+        ]);
+
+        $this->novaRolagem = '';
+        $this->resetErrorBag('novaRolagem');
+
+        $this->avisarNovaMensagem($mensagem);
+    }
+
+    protected function avisarNovaMensagem(ChatMensagem $mensagem): void
+    {
+        try {
+            MensagemEnviada::dispatch($this->sessao->id, $mensagem->id);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
+
+    #[On('echo-private:mesa.{sessao.id},MensagemEnviada')]
+    public function onMensagemEnviada(): void
+    {
+        // mesma ideia do onTokenMovido() -- só precisa disparar um novo
+        // render(), que busca as mensagens de novo direto do banco.
+    }
+
+    // ── carregar layout salvo (App\Models\MesaLayout) ────────────────────────
+
+    public function iniciarCarregarLayoutSalvo(): void
+    {
+        $this->autorizarMestre();
+        $this->carregandoLayoutSalvo = true;
+    }
+
+    /**
+     * Aplica um MesaLayout (mapa salvo fora de qualquer sessão, do próprio
+     * mestre ou público da comunidade) na mesa desta sessão: troca
+     * grid/fundo, e SUBSTITUI paredes e grupos de névoa pelos do layout.
+     * Nunca mexe em token, fog_ativo/fog_celulas (o que já foi revelado
+     * pros jogadores), combate ou chat -- isso é estado de jogo em
+     * andamento, não faz parte do "mapa" que o layout representa.
+     */
+    public function carregarLayoutSalvo(int $layoutId): void
+    {
+        $this->autorizarMestre();
+
+        $mestreId = Auth::user()->mestre->id;
+
+        $layout = MesaLayout::where(function ($query) use ($mestreId) {
+            $query->where('mestre_id', $mestreId)->orWhere('publico', true);
+        })->findOrFail($layoutId);
+
+        $mesa = $this->mesa();
+
+        $mesa->update([
+            'grid_tipo' => $layout->grid_tipo,
+            'imagem_fundo' => $layout->imagem_fundo,
+            'config_json' => $layout->config_json,
+        ]);
+
+        $mesa->paredes()->delete();
+        foreach ($layout->paredes as $paredeOrigem) {
+            $mesa->paredes()->create([
+                'x1' => $paredeOrigem->x1, 'y1' => $paredeOrigem->y1,
+                'x2' => $paredeOrigem->x2, 'y2' => $paredeOrigem->y2,
+            ]);
+        }
+
+        $mesa->fogGrupos()->delete(); // cascade já limpa mesa_fog_grupo_celulas
+        foreach ($layout->grupos as $grupoOrigem) {
+            $novoGrupo = $mesa->fogGrupos()->create(['nome' => $grupoOrigem->nome]);
+
+            $linhas = $grupoOrigem->celulas->map(fn ($c) => [
+                'grupo_id' => $novoGrupo->id, 'cel_x' => $c->cel_x, 'cel_y' => $c->cel_y,
+                'created_at' => now(), 'updated_at' => now(),
+            ])->all();
+
+            if ($linhas !== []) {
+                MesaFogGrupoCelula::insert($linhas);
+            }
+        }
+
+        // reencaixa os tokens que já existem na mesa pro grid novo -- mesma
+        // lógica do salvarLayout() (troca manual de grid).
+        $mesa->refresh();
+        foreach ($mesa->tokens as $token) {
+            $celula = $mesa->celulaMaisProxima((float) $token->pos_x, (float) $token->pos_y, $token->tamanho);
+            $token->update(['pos_x' => $celula['x'], 'pos_y' => $celula['y']]);
+        }
+
+        $this->carregandoLayoutSalvo = false;
+
+        $this->avisarFogAtualizada();
+        $this->avisarParedeAtualizada();
+    }
+
+    public function render()
+    {
+        $mesa = $this->mesa();
+        $tokens = $mesa->tokens()->with(['controladoPor.user:id,name', 'moduloConteudo.modulo.campos'])->get();
+
+        $mensagens = ChatMensagem::where('sessao_id', $this->sessao->id)
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->limit(200)
+            ->get();
+
+        // só busca as células reveladas se a névoa estiver ligada -- sem
+        // isso ativo não tem por que gastar uma query à toa.
+        $fogRevelado = $mesa->fog_ativo
+            ? $mesa->fogCelulas()->get(['cel_x', 'cel_y'])->map(fn (MesaFogCelula $c) => "{$c->cel_x}_{$c->cel_y}")->all()
+            : [];
+
+        // lista de grupos só interessa pro mestre gerenciar -- jogador nem
+        // vê esse painel.
+        $fogGrupos = $this->papel === 'mestre'
+            ? $mesa->fogGrupos()->withCount('celulas')->orderBy('nome')->get()
+            : collect();
+
+        // paredes sempre trafegam pros dois papéis -- quem esconde uma
+        // parede de jogador da célula ainda não revelada é a ordem das
+        // camadas no blade (parede fica debaixo da névoa), não um filtro
+        // aqui; ver App\Models\MesaParede.
+        $paredesJson = $mesa->paredes->map(fn (MesaParede $p) => [$p->id, $p->x1, $p->y1, $p->x2, $p->y2])->values()->all();
+
+        // só busca layouts salvos enquanto o painel "Carregar Mapa" está
+        // aberto -- não faz sentido gastar query nenhuma a cada render se o
+        // mestre nem abriu esse painel.
+        $meusLayouts = collect();
+        $layoutsComunidade = collect();
+
+        if ($this->papel === 'mestre' && $this->carregandoLayoutSalvo) {
+            $mestreId = Auth::user()->mestre->id;
+
+            $meusLayouts = MesaLayout::where('mestre_id', $mestreId)
+                ->withCount(['paredes', 'grupos'])
+                ->orderByDesc('updated_at')
+                ->get();
+
+            $layoutsComunidade = MesaLayout::publicos()
+                ->where('mestre_id', '!=', $mestreId)
+                ->with('mestre.user:id,name')
+                ->withCount(['paredes', 'grupos'])
+                ->orderByDesc('created_at')
+                ->get();
+        }
+
+        return view('livewire.mesa-virtual-board', [
+            'tokens' => $tokens,
+            'mesa'   => $mesa,
+            'conteudosDisponiveis' => $this->papel === 'mestre' ? $this->conteudosDisponiveis() : collect(),
+            'tokenSelecionado' => $this->tokenSelecionadoId ? $tokens->firstWhere('id', $this->tokenSelecionadoId) : null,
+            'mensagens' => $mensagens,
+            'ordemIniciativa' => $mesa->ordemIniciativa(),
+            'fogRevelado' => $fogRevelado,
+            'fogGrupos' => $fogGrupos,
+            'paredesJson' => $paredesJson,
+            'meusLayouts' => $meusLayouts,
+            'layoutsComunidade' => $layoutsComunidade,
+        ]);
+    }
+}

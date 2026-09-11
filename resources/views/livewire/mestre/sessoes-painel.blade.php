@@ -2,12 +2,17 @@
     <div class="mb-4 flex items-center justify-between">
         <span class="font-heading text-[.75rem] uppercase tracking-wider text-gold/60">Sessões</span>
 
-        @unless ($temSessaoAberta)
-            <button type="button" wire:click="abrirSessao"
+        @if ($sessaoAtiva)
+            <a href="{{ route('mestre.campanhas.sessoes.mesa', [$campanha, $sessaoAtiva]) }}"
+                class="rounded border border-accent/40 px-3 py-1.5 font-heading text-[.62rem] uppercase tracking-wider text-accent no-underline transition-colors hover:bg-accent/10">
+                Ir para a Mesa
+            </a>
+        @else
+            <button type="button" wire:click="prepararSessao"
                 class="rounded border border-accent/40 px-3 py-1.5 font-heading text-[.62rem] uppercase tracking-wider text-accent transition-colors hover:bg-accent/10">
-                + Abrir Sessão
+                + Preparar Sessão
             </button>
-        @endunless
+        @endif
     </div>
 
     @forelse ($sessoes as $sessao)
@@ -33,30 +38,6 @@
                             {{ $participante->jogador->user->name ?? 'Jogador' }}
                         </span>
                     @endforeach
-                </div>
-            @elseif ($sessao->status !== \App\Models\Sessao::STATUS_ENCERRADO)
-                <p class="mt-2 text-[.75rem] italic text-parchment/25">Ninguém confirmou presença ainda.</p>
-            @endif
-
-            @if ($sessao->status === \App\Models\Sessao::STATUS_AGUARDANDO)
-                <div class="mt-2.5 flex gap-2">
-                    <button type="button" wire:click="iniciarSessao({{ $sessao->id }})"
-                        class="rounded border border-emerald-600/40 px-3 py-1.5 font-heading text-[.62rem] uppercase tracking-wider text-emerald-300 transition-colors hover:bg-emerald-600/10">
-                        Iniciar
-                    </button>
-                    <button type="button" wire:click="encerrarSessao({{ $sessao->id }})"
-                        wire:confirm="Cancelar essa sessão?"
-                        class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.62rem] uppercase tracking-wider text-parchment/40 transition-colors hover:text-parchment/70">
-                        Cancelar
-                    </button>
-                </div>
-            @elseif ($sessao->status === \App\Models\Sessao::STATUS_EM_ANDAMENTO)
-                <div class="mt-2.5">
-                    <button type="button" wire:click="encerrarSessao({{ $sessao->id }})"
-                        wire:confirm="Encerrar essa sessão?"
-                        class="rounded border border-ember/40 px-3 py-1.5 font-heading text-[.62rem] uppercase tracking-wider text-ember transition-colors hover:bg-ember/10">
-                        Encerrar Sessão
-                    </button>
                 </div>
             @endif
         </div>

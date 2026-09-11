@@ -24,45 +24,28 @@ class SessoesPainel extends Component
     }
 
     /**
-     * Abre uma sessão nova, no estado "aguardando" -- os jogadores já
-     * conseguem ver e confirmar presença antes do mestre efetivamente
-     * começar a jogar. Só uma sessão aberta por vez por campanha.
+     * Cria a sessão já em "preparando" -- os jogadores não veem nem sabem
+     * que ela existe até o mestre clicar em "Abrir para Jogadores" lá na
+     * mesa. Só uma sessão ativa (preparando/aguardando/em_andamento) por vez.
+     * Manda o mestre direto pra mesa, já que é lá que se prepara/gerencia
+     * a sessão -- esse painel só lista o histórico.
      */
-    public function abrirSessao(): void
+    public function prepararSessao()
     {
         $this->autorizarMestre($this->campanha);
 
-        if ($this->campanha->sessoes()->abertas()->exists()) {
+        if ($this->campanha->sessoes()->ativasParaMestre()->exists()) {
             return;
         }
 
         $numero = $this->campanha->sessoes()->count() + 1;
 
-        $this->campanha->sessoes()->create([
+        $sessao = $this->campanha->sessoes()->create([
             'nome'   => "Sessão {$numero}",
-            'status' => Sessao::STATUS_AGUARDANDO,
+            'status' => Sessao::STATUS_PREPARANDO,
         ]);
-    }
 
-    public function iniciarSessao(int $id): void
-    {
-        $this->autorizarMestre($this->campanha);
-
-        $sessao = $this->campanha->sessoes()->where('status', Sessao::STATUS_AGUARDANDO)->findOrFail($id);
-
-        $sessao->update([
-            'status'     => Sessao::STATUS_EM_ANDAMENTO,
-            'comecou_em' => now(),
-        ]);
-    }
-
-    public function encerrarSessao(int $id): void
-    {
-        $this->autorizarMestre($this->campanha);
-
-        $sessao = $this->campanha->sessoes()->abertas()->findOrFail($id);
-
-        $sessao->update(['status' => Sessao::STATUS_ENCERRADO]);
+        return redirect()->route('mestre.campanhas.sessoes.mesa', [$this->campanha, $sessao]);
     }
 
     public function render()
@@ -75,7 +58,7 @@ class SessoesPainel extends Component
 
         return view('livewire.mestre.sessoes-painel', [
             'sessoes' => $sessoes,
-            'temSessaoAberta' => $this->campanha->sessoes()->abertas()->exists(),
+            'sessaoAtiva' => $sessoes->first(fn ($s) => $s->status !== Sessao::STATUS_ENCERRADO),
         ]);
     }
 }

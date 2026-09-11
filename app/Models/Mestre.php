@@ -25,4 +25,9 @@ class Mestre extends Model
     {
         return $this->hasMany(Campanha::class,'mestre_id');
     }
+
+    public function mesaLayouts()
+    {
+        return $this->hasMany(MesaLayout::class, 'mestre_id');
+    }
 }

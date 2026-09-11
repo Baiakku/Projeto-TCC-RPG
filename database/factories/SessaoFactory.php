@@ -19,7 +19,7 @@ class SessaoFactory extends Factory
 {
     return [
         'nome' => fake()->word(),
-        'status' => 'encerrada',
+        'status' => Sessao::STATUS_ENCERRADO,
         'codigo_acesso' => fake()->numerify('###'),
     ];
 }

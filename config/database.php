@@ -38,9 +38,15 @@ return [
             'database' => env('DB_DATABASE', database_path('database.sqlite')),
             'prefix' => '',
             'foreign_key_constraints' => env('DB_FOREIGN_KEYS', true),
-            'busy_timeout' => null,
-            'journal_mode' => null,
-            'synchronous' => null,
+            // WAL + busy_timeout: sem isso, duas escritas ao mesmo tempo (ex:
+            // mover um token enquanto o broadcast da jogada anterior ainda
+            // está em andamento) dão "database is locked" na hora em vez de
+            // esperar. Com WAL, leituras não bloqueiam escritas, e o
+            // busy_timeout faz uma escrita concorrente esperar até 5s em
+            // vez de falhar de imediato.
+            'busy_timeout' => 5000,
+            'journal_mode' => 'WAL',
+            'synchronous' => 'NORMAL',
             'transaction_mode' => 'DEFERRED',
         ],
 

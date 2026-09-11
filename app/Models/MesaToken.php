@@ -1,0 +1,76 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+class MesaToken extends Model
+{
+    protected $table = 'mesa_tokens';
+
+    protected $fillable = [
+        'mesa_id',
+        'nome',
+        'cor',
+        'tamanho',
+        'iniciativa',
+        'imagem',
+        'ficha_id',
+        'modulo_conteudo_id',
+        'atributos_json',
+        'controlado_por_jogador_id',
+        'pos_x',
+        'pos_y',
+        'visivel',
+        'ordem',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'pos_x'          => 'float',
+            'pos_y'          => 'float',
+            'visivel'        => 'boolean',
+            'iniciativa'     => 'integer',
+            'atributos_json' => 'array',
+        ];
+    }
+
+    public function mesa()
+    {
+        return $this->belongsTo(MesaVirtual::class, 'mesa_id');
+    }
+
+    public function ficha()
+    {
+        return $this->belongsTo(Ficha::class, 'ficha_id');
+    }
+
+    public function moduloConteudo()
+    {
+        return $this->belongsTo(ModuloConteudo::class, 'modulo_conteudo_id');
+    }
+
+    public function controladoPor()
+    {
+        return $this->belongsTo(Jogador::class, 'controlado_por_jogador_id');
+    }
+
+    /**
+     * Token "criatura" referencia um item do catálogo -- atributos_json é a
+     * cópia editável desse token, independente do item original.
+     */
+    public function ehCriatura(): bool
+    {
+        return $this->modulo_conteudo_id !== null;
+    }
+
+    public function podeSerMovidoPor(User $user): bool
+    {
+        if ($user->mestre && $this->mesa->sessao->campanha->mestre_id === $user->mestre->id) {
+            return true;
+        }
+
+        return $user->jogador && $this->controlado_por_jogador_id === $user->jogador->id;
+    }
+}
