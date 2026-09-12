@@ -68,11 +68,20 @@ class Ficha extends Model
     }
 
     /**
-     * Nível é o pivot "level" do conteúdo de classe (fichas_conteudos.level) --
-     * mesma coluna usada pra multiclasse, só que aqui olhamos a classe principal.
+     * Nível TOTAL do personagem -- soma o pivot "level" (fichas_conteudos.level)
+     * de TODAS as classes escolhidas, não só a primeira (classeAtual() pega só
+     * uma, por isso não dá pra reusar aqui: um Guerreiro 3 / Mago 2 precisa
+     * somar 5, não travar em 3). Sem nenhuma classe escolhida, mantém o
+     * default de 1 (personagem recém-criado ainda "existe" no nível 1).
      */
     public function nivel(): int
     {
-        return $this->classeAtual()?->pivot->level ?? 1;
+        $classes = $this->conteudos->where('modulo.nome', 'classes');
+
+        if ($classes->isEmpty()) {
+            return 1;
+        }
+
+        return (int) $classes->sum(fn (ModuloConteudo $c) => $c->pivot->level ?? 1);
     }
 }

@@ -107,7 +107,14 @@ class FichaEditor extends Component
             $valoresBrutosPorNome[$campo->nome] = $this->valoresCampos[$campo->id] ?? null;
         }
 
-        return ResolvedorFormulaCampos::resolver($todosCampos, $valoresBrutosPorNome);
+        // Necessário pra Ficha::nivel() enxergar as classes escolhidas sem
+        // rodar uma query nova a cada avaliação de fórmula (Collection já
+        // carregada, loadMissing não repete se já tiver sido carregada).
+        $this->ficha->loadMissing('conteudos.modulo');
+
+        return ResolvedorFormulaCampos::resolver($todosCampos, $valoresBrutosPorNome, [
+            'nivel' => (float) $this->ficha->nivel(),
+        ]);
     }
 
     protected function modulosFicha()

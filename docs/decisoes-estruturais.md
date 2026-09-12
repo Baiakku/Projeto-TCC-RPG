@@ -406,14 +406,90 @@ CALCULADO, orçamento resolve valor RESTRITO por uma regra de gasto.
 
 ---
 
+## 2026-09-12 -- Fórmula ganha comparação/`se()` + `nivel` embutido (suporte a D&D)
+
+**O que mudou:** `App\Support\FormulaCampo` ganhou uma camada de gramática
+acima da aritmética que já existia: `comparacao := expressao (('=='|'!='|
+'<'|'<='|'>'|'>=') expressao)?` (sem encadeamento, `1 < 2 < 3` não tem
+significado definido, igual C) e a função `se(condicao, seVerdadeiro,
+seFalso)` (exige exatamente 3 argumentos). Resultado de uma comparação é
+`1.0`/`0.0` -- mesma convenção de verdadeiro/falso que campo booleano já
+usa. **`se()` avalia os DOIS ramos sempre** (não é short-circuit de
+verdade) -- mesmo comportamento que `min`/`max` já tinham (avaliam todos
+os argumentos antes de escolher); fazer `se()` preguiçoso de verdade
+exigiria reescrever o avaliador pra duas fases (analisar tudo primeiro,
+avaliar depois) em vez do parse-e-avalia-junto atual, desproporcional pro
+pedido. Coberto por teste (`FormulaCampoTest`: `se(1, 1, 10/0)` ainda
+lança divisão por zero), não só comentário, pra não virar um "conserto"
+acidental que muda esse comportamento sem ninguém perceber.
+
+`App\Support\ResolvedorFormulaCampos::resolver()` ganhou um 3º parâmetro
+`array $variaveisEspeciais = []` (nome já normalizado => valor -- hoje só
+`['nivel' => ...]`, default `[]` não muda nada pra quem já chamava sem
+ele, como `ConteudoController::calcularCamposFormula()`). O universo de
+campos resolvíveis deixou de ser só `tipo=numero`, passou a incluir
+`tipo=booleano` também -- não pra SER fórmula (isso continua exclusivo de
+`tipo=numero`, ver `CamposManager::validarModoFormula()`), mas pra ser
+**referenciado** por uma (`se(treinado_em_furtividade, 5, 0)`).
+
+**Precedência: um Campo de verdade sempre vence o embutido.** Dentro do
+resolvedor de nome, só cai pra `$variaveisEspeciais` quando o nome NÃO
+existe em nenhum Campo do escopo (nem como Campo real, nem como nome
+ambíguo). Ou seja: achou Campo → usa Campo; dois Campos com o mesmo nome
+(ambíguo) → erro de ambiguidade, NUNCA cai pro embutido como saída de
+emergência; não achou Campo nenhum → tenta o embutido → não achou lá
+também → erro de "campo desconhecido". Isso é o que deixa um Criador
+"sobrescrever" o `nivel` embutido criando um Campo de verdade chamado
+"Nível" se algum dia precisar de uma definição própria, sem ambiguidade
+silenciosa. Um teste que já existia de antes desta mudança (`formula pode
+referenciar campo de outro modulo... Nível`) virou de graça o guard de
+regressão dessa regra.
+
+`App\Livewire\jogador\FichaEditor::valoresFormula()` passa
+`['nivel' => (float) $this->ficha->nivel()]` como `$variaveisEspeciais`
+(incondicional -- toda ficha tem nível, default 1). `CamposManager::
+escopoFormula()` e a dica de "nomes disponíveis" no Criador passaram a
+listar campo booleano também, mais uma linha fixa avisando que `nivel`
+está sempre disponível num módulo `papel=ficha`.
+
+**Bug real encontrado e corrigido de carona:** `Ficha::nivel()` só lia o
+PRIMEIRO conteúdo de classe (via `classeAtual()`, um `firstWhere`) --
+personagem com duas classes (multiclasse, ex: Guerreiro 3 / Mago 2) tinha
+a segunda silenciosamente ignorada, nível ficava travado em 3 em vez de
+5. Corrigido somando o `level` de TODAS as entradas cujo módulo se chama
+`'classes'`, mantendo o default de 1 sem nenhuma classe escolhida.
+
+**Por quê:** avaliação de "o sistema suporta D&D 5e?" encontrou 3 lacunas
+concretas; esta entrada resolve duas delas -- nível não era acessível por
+fórmula (`fichas_conteudos.level` é uma coluna de pivot, fora do universo
+que `ResolvedorFormulaCampos` enxerga) e não existia jeito de expressar
+"só soma bônus SE for treinado", a regra condicional mais comum de D&D
+(perícia/salvaguarda com treino, CA com escudo, etc.). Cobre a maioria do
+dia a dia de D&D (modificador de atributo, bônus de proficiência
+`teto(nivel / 4) + 1`, perícia condicional a treino, CA com `min`/`max`
+que já existia).
+
+**Gap que esta mudança NÃO resolve (de propósito, fica pra depois):**
+progressão por nível em forma de TABELA (PV por nível, espaços de magia
+por nível/classe) continua sem existir -- multiclasse torna isso mais
+complicado do que parece (PV por nível é por-classe-específica, não pelo
+nível total; espaços de magia de multiclasse seguem uma tabela COMBINADA,
+diferente da de cada classe isolada), é uma peça de dados nova (algo como
+"tabela indexada por nível"), sem nada a ver com o motor de fórmula em
+si. `nivel` já ser resolvível por fórmula agora ajuda uma fórmula futura
+a uma vez essa tabela existir, mas a tabela em si segue como gap.
+
+---
+
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
 Registrado aqui pra não se perder -- são lacunas reais que impedem a
 plataforma de suportar um sistema d20 "de verdade" até serem endereçadas:
 
 1. ~~**Nenhum valor derivado/calculado.**~~ Resolvido em 2026-09-12: valor
-   calculado por `Campo.modo=formula` e gasto de pontos restrito por
-   `Campo.modo=orcamento` (ver as duas entradas acima). Progressão por
+   calculado por `Campo.modo=formula` (com comparação e `se()` desde a
+   entrada mais recente) e gasto de pontos restrito por
+   `Campo.modo=orcamento` (ver as entradas acima). Progressão por
    nível (item 3 abaixo) continua gap -- inclusive o de "orçamento que
    cresce com o nível", que dependeria disso primeiro.
 2. **Conteúdo `visibilidade=campanha` não é considerado na ficha solta** --
@@ -423,7 +499,12 @@ plataforma de suportar um sistema d20 "de verdade" até serem endereçadas:
 3. **Progressão por nível não existe** (vida ganha ao subir de nível,
    features desbloqueadas em certo nível, espaços de magia por nível de
    classe). Isso normalmente vive numa "tabela de progressão" por classe,
-   que não tem representação no modelo hoje.
+   que não tem representação no modelo hoje. Desde 2026-09-12, `nivel`
+   (soma de todas as classes escolhidas, via `Ficha::nivel()`) já é
+   resolvível dentro de uma fórmula -- uma fórmula que dependa só do nível
+   total (ex: bônus de proficiência) já funciona; o que falta é
+   especificamente a TABELA indexada por nível/classe (PV, espaços de
+   magia), não o acesso ao nível em si.
 4. `Ficha::classeAtual()`/`racaAtual()` continuam identificando "qual é a
    classe/raça" só pelo **nome do módulo** (`'classes'`/`'racas'`, uma
    convenção, não uma coluna) -- funciona, mas é frágil (depende do Criador

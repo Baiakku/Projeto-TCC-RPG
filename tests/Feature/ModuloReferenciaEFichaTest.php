@@ -682,3 +682,75 @@ test('salvar item de catalogo com formula invalida falha com mensagem clara em v
 
     expect(ModuloConteudo::where('nome', 'Goblin')->exists())->toBeFalse();
 });
+
+// ── Ficha::nivel() + variável especial "nivel" na fórmula ───────────────────
+
+test('Ficha::nivel() soma o level de todas as classes escolhidas (multiclasse)', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    // nome EXATO 'classes' (minúsculo) -- mesma convenção já usada por
+    // classeAtual()/racaAtual(), não é o mesmo "Classes" capitalizado que
+    // outros testes deste arquivo usam pra um módulo qualquer de catálogo.
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $guerreiro = ModuloConteudo::create(['modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Guerreiro', 'visibilidade' => 'publico']);
+    $mago = ModuloConteudo::create(['modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Mago', 'visibilidade' => 'publico']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach([$guerreiro->id => ['level' => 3], $mago->id => ['level' => 2]]);
+    $ficha->load('conteudos.modulo');
+
+    expect($ficha->nivel())->toBe(5);
+});
+
+test('Ficha::nivel() sem nenhuma classe escolhida continua 1', function () {
+    [, $sistema] = criarSistemaComCriador();
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->load('conteudos.modulo');
+
+    expect($ficha->nivel())->toBe(1);
+});
+
+test('formula usa a variavel embutida "nivel" (sem nenhum Campo chamado Nível no sistema)', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $bonus = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Bônus de Proficiência', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'formula', 'formula' => 'teto(nivel / 4) + 1', 'formula_travada' => true,
+    ]);
+    $guerreiro = ModuloConteudo::create(['modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Guerreiro', 'visibilidade' => 'publico']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($guerreiro->id, ['level' => 5]);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha]);
+
+    expect($editor->viewData('valoresFormulaCalculados')[$bonus->id])->toBe(3.0);
+});
+
+test('formula combina campo booleano + nivel embutido + se() -- bonus de pericia condicional a treino', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $treinado = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Treinado em Furtividade', 'tipo' => 'booleano', 'ordem' => 1]);
+    $furtividade = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Furtividade', 'tipo' => 'numero', 'ordem' => 2,
+        'modo' => 'formula', 'formula' => 'se(treinado_em_furtividade, teto(nivel / 4) + 1, 0)', 'formula_travada' => true,
+    ]);
+    $guerreiro = ModuloConteudo::create(['modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Guerreiro', 'visibilidade' => 'publico']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($guerreiro->id, ['level' => 5]);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$treinado->id}", true);
+    expect($editor->viewData('valoresFormulaCalculados')[$furtividade->id])->toBe(3.0);
+
+    $editor->set("valoresCampos.{$treinado->id}", false);
+    expect($editor->viewData('valoresFormulaCalculados')[$furtividade->id])->toBe(0.0);
+});

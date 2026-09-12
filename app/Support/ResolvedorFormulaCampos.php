@@ -44,9 +44,9 @@ class ResolvedorFormulaCampos
 
     /**
      * @param  iterable<Campo>  $camposEscopo  campos candidatos a serem
-     *         referenciados numa fórmula (só os tipo=numero entram no mapa
-     *         de resolução -- os outros tipos nunca fazem sentido numa
-     *         conta e são ignorados em silêncio, não é erro)
+     *         referenciados numa fórmula (só tipo=numero e tipo=booleano
+     *         entram no mapa de resolução -- os outros tipos nunca fazem
+     *         sentido numa conta e são ignorados em silêncio, não é erro)
      * @param  array<string, mixed>  $valoresBrutos  Campo->nome ORIGINAL
      *         (não normalizado) => valor bruto já digitado/salvo -- só
      *         precisa cobrir os campos que NÃO são modo=formula+travada
@@ -54,6 +54,14 @@ class ResolvedorFormulaCampos
      *         usa o valor digitado ATUAL pro "efetivo", do mesmo jeito que
      *         qualquer outro campo numero -- mas ainda ganha uma entrada
      *         em "sugestoes" com o que a fórmula dele calcularia)
+     * @param  array<string, float>  $variaveisEspeciais  nome JÁ
+     *         normalizado => valor -- variáveis embutidas que não são
+     *         Campo nenhum (hoje só 'nivel', vindo de Ficha::nivel(), não
+     *         do sistema Campo/FichaCampo). Só é consultado quando o nome
+     *         NÃO existe em $camposEscopo (nem como Campo real, nem como
+     *         ambíguo) -- um Campo de verdade sempre vence o embutido, e
+     *         um nome ambíguo entre Campos nunca cai pro embutido (ver o
+     *         closure $resolverNome dentro de resolverCampo()).
      * @return array{sugestoes: array<int, float>, erros: array<int, string>}
      *         "sugestoes" tem um valor por campo modo=formula (travada ou
      *         não) que calculou sem erro -- é o que a tela deve mostrar.
@@ -62,10 +70,13 @@ class ResolvedorFormulaCampos
      *         Campos modo=livre não aparecem em nenhuma das duas (não têm
      *         nada calculado pra mostrar). NUNCA lança exceção pra fora.
      */
-    public static function resolver(iterable $camposEscopo, array $valoresBrutos): array
+    public static function resolver(iterable $camposEscopo, array $valoresBrutos, array $variaveisEspeciais = []): array
     {
         $campos = is_array($camposEscopo) ? $camposEscopo : iterator_to_array($camposEscopo);
-        $campos = array_values(array_filter($campos, fn (Campo $c) => $c->tipo === Campo::TIPO_NUMERO));
+        $campos = array_values(array_filter(
+            $campos,
+            fn (Campo $c) => in_array($c->tipo, [Campo::TIPO_NUMERO, Campo::TIPO_BOOLEANO], true)
+        ));
 
         $porNome = self::agruparPorNomeNormalizado($campos);
 
@@ -80,7 +91,7 @@ class ResolvedorFormulaCampos
             }
 
             try {
-                self::resolverCampo($campo, $porNome, $valoresBrutos, $efetivos, $sugestoes, $erros, $emProgresso, 0);
+                self::resolverCampo($campo, $porNome, $valoresBrutos, $variaveisEspeciais, $efetivos, $sugestoes, $erros, $emProgresso, 0);
             } catch (InvalidArgumentException $e) {
                 $erros[$campo->id] = $e->getMessage();
             }
@@ -112,6 +123,7 @@ class ResolvedorFormulaCampos
         Campo $campo,
         array $porNome,
         array $valoresBrutos,
+        array $variaveisEspeciais,
         array &$efetivos,
         array &$sugestoes,
         array &$erros,
@@ -138,8 +150,12 @@ class ResolvedorFormulaCampos
 
         $emProgresso[$campo->id] = true;
 
-        $resolverNome = function (string $nome) use ($porNome, $valoresBrutos, &$efetivos, &$sugestoes, &$erros, &$emProgresso, $profundidade) {
+        $resolverNome = function (string $nome) use ($porNome, $valoresBrutos, $variaveisEspeciais, &$efetivos, &$sugestoes, &$erros, &$emProgresso, $profundidade) {
             if (! array_key_exists($nome, $porNome)) {
+                if (array_key_exists($nome, $variaveisEspeciais)) {
+                    return (float) $variaveisEspeciais[$nome];
+                }
+
                 throw new InvalidArgumentException("Fórmula referencia um campo desconhecido: '{$nome}'.");
             }
 
@@ -151,7 +167,7 @@ class ResolvedorFormulaCampos
                 );
             }
 
-            return self::resolverCampo($candidato, $porNome, $valoresBrutos, $efetivos, $sugestoes, $erros, $emProgresso, $profundidade + 1);
+            return self::resolverCampo($candidato, $porNome, $valoresBrutos, $variaveisEspeciais, $efetivos, $sugestoes, $erros, $emProgresso, $profundidade + 1);
         };
 
         $calculado = null;
@@ -188,6 +204,14 @@ class ResolvedorFormulaCampos
     private static function valorBruto(Campo $campo, array $valoresBrutos): float
     {
         $bruto = $valoresBrutos[$campo->nome] ?? null;
+
+        if ($campo->tipo === Campo::TIPO_BOOLEANO) {
+            // Não usa is_numeric() aqui de propósito -- ele aceitaria algo
+            // como '1e3' como se fosse um booleano válido. Só estes 3
+            // formatos concretos (bool nativo do wire:model, ou '1'/1
+            // vindos de FichaCampo já persistido) contam como verdadeiro.
+            return ($bruto === true || $bruto === '1' || $bruto === 1) ? 1.0 : 0.0;
+        }
 
         return is_numeric($bruto) ? (float) $bruto : 0.0;
     }

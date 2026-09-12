@@ -152,3 +152,59 @@ test('fórmula destravada com erro de sintaxe própria não impede o valor efeti
         ->and($resultado['sugestoes'][2])->toBe(11.0)
         ->and($resultado['erros'])->not->toHaveKey(2);
 });
+
+test('campo booleano entra na conta como 1.0/0.0 -- estilo "bônus condicional a treino"', function () {
+    $treinado = campoEmMemoria(1, 'Treinado em Furtividade', tipo: Campo::TIPO_BOOLEANO);
+    $bonus = campoEmMemoria(2, 'Bônus de Furtividade', formula: 'se(treinado_em_furtividade, 5, 0)');
+
+    $comTreino = ResolvedorFormulaCampos::resolver([$treinado, $bonus], ['Treinado em Furtividade' => true]);
+    $semTreino = ResolvedorFormulaCampos::resolver([$treinado, $bonus], ['Treinado em Furtividade' => false]);
+
+    expect($comTreino['sugestoes'][2])->toBe(5.0)
+        ->and($semTreino['sugestoes'][2])->toBe(0.0);
+});
+
+test('variaveisEspeciais resolve um nome que não é Campo nenhum', function () {
+    $bonusProficiencia = campoEmMemoria(1, 'Bônus de Proficiência', formula: 'teto(nivel / 4) + 1');
+
+    $resultado = ResolvedorFormulaCampos::resolver([$bonusProficiencia], [], ['nivel' => 5.0]);
+
+    expect($resultado['sugestoes'][1])->toBe(3.0)
+        ->and($resultado['erros'])->toBe([]);
+});
+
+test('precedência: Campo de verdade chamado "Nível" vence a variável especial embutida', function () {
+    $nivel = campoEmMemoria(1, 'Nível'); // Campo real, valor bruto = 99
+    $bonusProficiencia = campoEmMemoria(2, 'Bônus de Proficiência', formula: 'teto(nivel / 4) + 1');
+
+    $resultado = ResolvedorFormulaCampos::resolver(
+        [$nivel, $bonusProficiencia],
+        ['Nível' => '99'],
+        ['nivel' => 5.0] // se isso vencesse, daria 3.0 em vez de 26.0
+    );
+
+    expect($resultado['sugestoes'][2])->toBe(26.0);
+});
+
+test('precedência + ambiguidade: dois Campos "Nível" continuam erro de ambíguo mesmo com variável especial disponível', function () {
+    $nivel1 = campoEmMemoria(1, 'Nível');
+    $nivel2 = campoEmMemoria(2, 'Nível');
+    $bonusProficiencia = campoEmMemoria(3, 'Bônus de Proficiência', formula: 'teto(nivel / 4) + 1');
+
+    $resultado = ResolvedorFormulaCampos::resolver(
+        [$nivel1, $nivel2, $bonusProficiencia],
+        [],
+        ['nivel' => 5.0] // nunca deve ser usado como saída de emergência do ambíguo
+    );
+
+    expect($resultado['erros'][3])->toContain('ambíguo');
+});
+
+test('fórmula quebrada só dentro do ramo não escolhido de um se() ainda estoura (eager eval também no nível do resolvedor)', function () {
+    $usaSe = campoEmMemoria(1, 'Usa Se', formula: 'se(1, 5, campo_que_nao_existe)');
+
+    $resultado = ResolvedorFormulaCampos::resolver([$usaSe], []);
+
+    expect($resultado['erros'][1])->toContain('desconhecido')
+        ->and($resultado['sugestoes'])->not->toHaveKey(1);
+});

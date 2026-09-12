@@ -55,14 +55,19 @@ class CamposManager extends Component
      */
     protected function escopoFormula()
     {
+        // Além de numero, inclui booleano -- não pode SER fórmula (só
+        // Número pode, ver validarModoFormula() abaixo), mas pode ser
+        // REFERENCIADO por uma (ex.: se(treinado_em_furtividade, ..., ...)).
+        $tipos = [Campo::TIPO_NUMERO, Campo::TIPO_BOOLEANO];
+
         if ($this->modulo->ehFicha()) {
             return Campo::whereIn(
                 'modulo_id',
                 $this->modulo->sistema->modulos()->where('papel', Modulo::PAPEL_FICHA)->pluck('id')
-            )->where('tipo', Campo::TIPO_NUMERO)->get();
+            )->whereIn('tipo', $tipos)->get();
         }
 
-        return $this->modulo->campos()->where('tipo', Campo::TIPO_NUMERO)->get();
+        return $this->modulo->campos()->whereIn('tipo', $tipos)->get();
     }
 
     public function adicionar(): void

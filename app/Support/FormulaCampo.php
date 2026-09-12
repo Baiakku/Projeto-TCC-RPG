@@ -9,11 +9,12 @@ use InvalidArgumentException;
  * Avalia uma fórmula matemática simples sobre nomes de outros campos --
  * usado por Campo::MODO_FORMULA (ver docs/decisoes-estruturais.md). NÃO é
  * eval() nem chama nenhum interpretador de linguagem de verdade: só
- * reconhece números, + - * /, parênteses e um punhado de funções
- * (piso/teto/min/max) -- suficiente pra "modificador de atributo", "soma
- * de bônus", "CA final" e nada além disso, de propósito (mesma filosofia
- * defensiva de App\Support\RolagemDados: limites explícitos, nunca confiar
- * irrestritamente em texto que o Criador escreveu).
+ * reconhece números, + - * /, comparação (== != < <= > >=), parênteses e
+ * um punhado de funções (piso/teto/min/max/se) -- suficiente pra
+ * "modificador de atributo", "soma de bônus", "CA final" e "só soma bônus
+ * de proficiência se for treinado" e nada além disso, de propósito (mesma
+ * filosofia defensiva de App\Support\RolagemDados: limites explícitos,
+ * nunca confiar irrestritamente em texto que o Criador escreveu).
  *
  * Esta classe não sabe de onde vêm os valores das referências -- quem
  * chama passa um resolvedor (callable) que recebe o nome já normalizado e
@@ -27,7 +28,7 @@ class FormulaCampo
 {
     const MAX_EXPRESSAO_LENGTH = 500;
 
-    const FUNCOES = ['piso', 'teto', 'min', 'max'];
+    const FUNCOES = ['piso', 'teto', 'min', 'max', 'se'];
 
     /**
      * Normaliza um nome de Campo pra usar como referência dentro de uma
@@ -91,7 +92,7 @@ class FormulaCampo
 
         $tokens = self::tokenizar($expressao);
         $pos = 0;
-        $resultado = self::parseExpressao($tokens, $pos, $resolverNome);
+        $resultado = self::parseComparacao($tokens, $pos, $resolverNome);
 
         if ($pos !== count($tokens)) {
             $sobrando = $tokens[$pos]['texto'] ?? '?';
@@ -136,7 +137,15 @@ class FormulaCampo
                 continue;
             }
 
-            if (preg_match('/^[+\-*\/(),]/', $resto, $m)) {
+            // operador de 2 caracteres ANTES do de 1 -- senão "==" tokenizaria
+            // como dois "=" soltos (que nem são um token válido sozinho).
+            if (preg_match('/^(==|!=|<=|>=)/', $resto, $m)) {
+                $tokens[] = ['tipo' => $m[0], 'texto' => $m[0]];
+                $offset += strlen($m[0]);
+                continue;
+            }
+
+            if (preg_match('/^[+\-*\/(),<>]/', $resto, $m)) {
                 $tokens[] = ['tipo' => $m[0], 'texto' => $m[0]];
                 $offset += strlen($m[0]);
                 continue;
@@ -146,6 +155,40 @@ class FormulaCampo
         }
 
         return $tokens;
+    }
+
+    /**
+     * comparacao := expressao (('=='|'!='|'<'|'<='|'>'|'>=') expressao)?
+     *
+     * Sem encadeamento -- "1 < 2 < 3" não tem um segundo operador de
+     * comparação válido depois (mesma regra do C), só UMA comparação por
+     * expressão. Resultado é 1.0 (verdadeiro) ou 0.0 (falso) -- mesma
+     * convenção que ResolvedorFormulaCampos já usa pra ler campo booleano,
+     * então o resultado de uma comparação pode ser usado direto como
+     * argumento de se() ou em qualquer conta.
+     */
+    private static function parseComparacao(array $tokens, int &$pos, callable $resolverNome): float
+    {
+        $esquerda = self::parseExpressao($tokens, $pos, $resolverNome);
+
+        if (! isset($tokens[$pos]) || ! in_array($tokens[$pos]['tipo'], ['==', '!=', '<', '<=', '>', '>='], true)) {
+            return $esquerda;
+        }
+
+        $op = $tokens[$pos]['tipo'];
+        $pos++;
+        $direita = self::parseExpressao($tokens, $pos, $resolverNome);
+
+        $verdadeiro = match ($op) {
+            '==' => $esquerda == $direita,
+            '!=' => $esquerda != $direita,
+            '<' => $esquerda < $direita,
+            '<=' => $esquerda <= $direita,
+            '>' => $esquerda > $direita,
+            '>=' => $esquerda >= $direita,
+        };
+
+        return $verdadeiro ? 1.0 : 0.0;
     }
 
     /** expressao := termo (('+'|'-') termo)* */
@@ -204,7 +247,7 @@ class FormulaCampo
 
         if ($token['tipo'] === '(') {
             $pos++;
-            $valor = self::parseExpressao($tokens, $pos, $resolverNome);
+            $valor = self::parseComparacao($tokens, $pos, $resolverNome);
             self::esperar($tokens, $pos, ')');
 
             return $valor;
@@ -233,16 +276,16 @@ class FormulaCampo
     private static function parseFuncao(string $nome, array $tokens, int &$pos, callable $resolverNome): float
     {
         if (! in_array($nome, self::FUNCOES, true)) {
-            throw new InvalidArgumentException("Função desconhecida na fórmula: '{$nome}'. Use piso, teto, min ou max.");
+            throw new InvalidArgumentException("Função desconhecida na fórmula: '{$nome}'. Use piso, teto, min, max ou se.");
         }
 
         self::esperar($tokens, $pos, '(');
 
-        $argumentos = [self::parseExpressao($tokens, $pos, $resolverNome)];
+        $argumentos = [self::parseComparacao($tokens, $pos, $resolverNome)];
 
         while (isset($tokens[$pos]) && $tokens[$pos]['tipo'] === ',') {
             $pos++;
-            $argumentos[] = self::parseExpressao($tokens, $pos, $resolverNome);
+            $argumentos[] = self::parseComparacao($tokens, $pos, $resolverNome);
         }
 
         self::esperar($tokens, $pos, ')');
@@ -251,11 +294,25 @@ class FormulaCampo
             throw new InvalidArgumentException("Função '{$nome}' precisa de pelo menos 2 argumentos.");
         }
 
+        if ($nome === 'se' && count($argumentos) !== 3) {
+            throw new InvalidArgumentException("Função 'se' precisa de exatamente 3 argumentos: se(condição, se_verdadeiro, se_falso).");
+        }
+
+        // 'se': avalia os TRÊS argumentos sempre (igual min/max avaliam
+        // todos os deles) -- não é um "se" preguiçoso que pula o ramo não
+        // escolhido. Ex: se(destreza > 15, 1, algo_que_da_erro) ainda
+        // lança o erro de "algo_que_da_erro", mesmo quando a condição é
+        // verdadeira e esse ramo nunca seria usado no resultado final.
+        // Fazer isso de verdade preguiçoso exigiria separar esta classe em
+        // duas fases (analisar tudo primeiro, avaliar depois) em vez do
+        // parse-e-avalia-junto atual -- desproporcional pro que foi
+        // pedido. Ver o teste que trava esse comportamento de propósito.
         return match ($nome) {
             'piso' => floor($argumentos[0]),
             'teto' => ceil($argumentos[0]),
             'min' => min($argumentos),
             'max' => max($argumentos),
+            'se' => $argumentos[0] != 0.0 ? $argumentos[1] : $argumentos[2],
         };
     }
 

@@ -116,6 +116,11 @@
                                             Nomes disponíveis: {{ $variaveisDisponiveis->pluck('slug')->implode(', ') }}
                                         </p>
                                     @endif
+                                    @if ($modulo->ehFicha())
+                                        <p class="w-full text-[.72rem] text-parchment/30">
+                                            Também disponível: <code>nivel</code> (nível total do personagem, soma de todas as classes)
+                                        </p>
+                                    @endif
                                 @elseif ($editModo === 'orcamento')
                                     <input type="number" min="1" wire:model="editOrcamentoMaximo" placeholder="Máximo de pontos (ex: 7)"
                                         class="w-full rounded border border-accent/30 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
@@ -295,6 +300,11 @@
                     @if ($variaveisDisponiveis->isNotEmpty())
                         <p class="w-full text-[.72rem] text-parchment/30">
                             Nomes disponíveis: {{ $variaveisDisponiveis->pluck('slug')->implode(', ') }}
+                        </p>
+                    @endif
+                    @if ($modulo->ehFicha())
+                        <p class="w-full text-[.72rem] text-parchment/30">
+                            Também disponível: <code>nivel</code> (nível total do personagem, soma de todas as classes)
                         </p>
                     @endif
                 @elseif ($novoModo === 'orcamento')

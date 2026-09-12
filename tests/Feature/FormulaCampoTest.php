@@ -64,3 +64,50 @@ test('fórmula referencia nome com acento e maiúscula como o Criador escreveu',
 
     expect($valor)->toBe(11.0);
 });
+
+test('operadores de comparação retornam 1.0 ou 0.0', function (string $expressao, float $esperado) {
+    expect(FormulaCampo::avaliarComMapa($expressao, ['nivel' => 5.0]))->toBe($esperado);
+})->with([
+    ['3 > 2', 1.0],
+    ['2 > 3', 0.0],
+    ['3 >= 3', 1.0],
+    ['2 >= 3', 0.0],
+    ['2 < 3', 1.0],
+    ['3 < 2', 0.0],
+    ['3 <= 3', 1.0],
+    ['4 <= 3', 0.0],
+    ['3 == 3', 1.0],
+    ['3 == 4', 0.0],
+    ['3 != 4', 1.0],
+    ['3 != 3', 0.0],
+    ['nivel > 4', 1.0],
+    ['nivel > 5', 0.0],
+]);
+
+test('se() escolhe o ramo verdadeiro ou falso conforme a condição', function () {
+    expect(FormulaCampo::avaliarComMapa('se(1, 10, 20)', []))->toBe(10.0);
+    expect(FormulaCampo::avaliarComMapa('se(0, 10, 20)', []))->toBe(20.0);
+    expect(FormulaCampo::avaliarComMapa('se(nivel >= 5, 100, 0)', ['nivel' => 5.0]))->toBe(100.0);
+    expect(FormulaCampo::avaliarComMapa('se(nivel >= 5, 100, 0)', ['nivel' => 4.0]))->toBe(0.0);
+});
+
+test('se() com número de argumentos errado lança erro', function () {
+    FormulaCampo::avaliarComMapa('se(1, 2)', []);
+})->throws(InvalidArgumentException::class, "'se' precisa de exatamente 3 argumentos");
+
+test('se() avalia os dois ramos sempre -- não é short-circuit de verdade', function () {
+    // ramo "falso" tem divisão por zero -- mesmo a condição sendo
+    // verdadeira (usaria o ramo "verdadeiro"), o erro do outro ramo
+    // ainda estoura, porque min/max/se avaliam TODOS os argumentos antes
+    // de escolher. Documentado como comportamento esperado, não bug.
+    FormulaCampo::avaliarComMapa('se(1, 1, 10 / 0)', []);
+})->throws(InvalidArgumentException::class, 'Divisão por zero');
+
+test('se() avalia os dois ramos sempre -- nome desconhecido no ramo não escolhido também estoura', function () {
+    FormulaCampo::avaliarComMapa('se(1, 5, campo_que_nao_existe)', []);
+})->throws(InvalidArgumentException::class, "campo desconhecido: 'campo_que_nao_existe'");
+
+test('comparação dentro de parênteses e como argumento de função', function () {
+    expect(FormulaCampo::avaliarComMapa('(3 > 2) + 1', []))->toBe(2.0);
+    expect(FormulaCampo::avaliarComMapa('max(3 > 2, 0)', []))->toBe(1.0);
+});
