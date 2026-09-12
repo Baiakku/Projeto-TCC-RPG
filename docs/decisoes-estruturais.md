@@ -336,11 +336,73 @@ novas):
   sem string. Suficiente pro pedido atual (modificador, soma de bônus, CA),
   insuficiente pra regra condicional (ex: "custo é 1 se ativa, 2 se
   passiva" precisaria ser digitado à mão em vez de derivado).
-- Orçamento de pontos ("gaste 7 pontos em habilidades/magias", "distribua
-  15 pontos, 3 de fora do antecedente") continua sem solução -- é
-  deliberadamente uma sessão separada (ver conversa que motivou esta
-  entrada); a coluna `modo` já foi pensada pra acomodar um terceiro valor
-  (`'orcamento'`) quando isso for construído.
+- Orçamento de pontos ("gaste 7 pontos em habilidades/magias") era gap
+  nesta entrada -- resolvido logo abaixo, em `Campo.modo=orcamento`.
+
+---
+
+## 2026-09-12 -- `Campo.modo=orcamento` (gastar pontos escolhendo itens de catálogo)
+
+**O que mudou:** mais duas colunas em `campos` -- `orcamento_maximo`
+(inteiro, nullable) e `orcamento_campo_custo_id` (FK pra outro `campos.id`,
+nullable, `restrictOnDelete` -- mesmo raciocínio de `referencia_modulo_id`:
+apagar o campo de custo sem antes desligar o orçamento deixaria a conta
+impossível de fazer, silenciosamente). `Campo::MODO_ORCAMENTO`,
+`ehOrcamento()`, `orcamentoCampoCusto()` (belongsTo) e
+`referenciadoComoCustoPor()` (hasMany, reverso -- só usado pra travar
+exclusão, mesmo padrão de `Modulo::referenciadoPorCampos()`).
+
+`modo=orcamento` só é válido em cima de `tipo=referencia` com
+`multiplo=true` (o jogador escolhe VÁRIOS itens de um catálogo) e só dentro
+de um módulo `papel=ficha` (é o jogador preenchendo a própria ficha que
+gasta pontos -- um item de catálogo não "escolhe" outros itens com
+orçamento; a UI nem mostra essa opção fora desse contexto, mas o servidor
+também recusa, ver `CamposManager::validarModoOrcamento()`).
+`orcamento_campo_custo_id` aponta pra um `Campo` do MÓDULO REFERENCIADO
+(não deste) -- ex: um módulo "Habilidades e Magias" tem seu próprio campo
+numérico "Custo", preenchido pelo Criador em cada item (1 pra ativa, 2 pra
+passiva etc., digitado à mão -- ver gap de "sem condicional" na entrada
+anterior).
+
+**Persistência reaproveitada, não nova:** um campo orçamento é gravado
+EXATAMENTE como um campo `referencia+multiplo` comum (lista de ids em
+`FichaCampo.valor`, JSON-encoded) -- a única coisa nova é a VALIDAÇÃO extra
+em `FichaEditor::salvarAtributos()` (via `validarOrcamentos()`): soma o
+custo de cada item escolhido (lendo `ModuloConteudo.data_json[
+orcamento_campo_custo_id]` de cada um) e, se passar de `orcamento_maximo`,
+rejeita o salvamento inteiro com uma mensagem específica daquele campo --
+nada é gravado, nem os outros atributos sem relação nenhuma com aquele
+campo (mesma filha de escopo do resto da tela: um erro não devia impedir
+o que não depende dele, mas aqui a validação roda ANTES de qualquer
+gravação, então é tudo ou nada mesmo, de propósito -- salvar metade da
+ficha e recusar a outra metade seria mais confuso que só pedir pra
+corrigir a seleção e salvar de novo). `render()` monta o custo de cada
+opção e o total já gasto (`orcamentoInfoPorCampo`) pra tela mostrar em
+tempo real (`wire:model.live` no `<select>`, diferente do resto da tela
+que é deferido) -- isso é só UX, quem garante de verdade é o servidor.
+
+**Por quê:** pedido original do usuário (sistema autoral estilo Tormenta
+20 -- "nível 1, personagem tem 7 pontos pra gastar em habilidades/magias,
+ativa custa 1, passiva custa 2"). Fecha o segundo (e último planejado)
+gap de "Nenhum valor derivado/calculado" -- fórmula resolveu valor
+CALCULADO, orçamento resolve valor RESTRITO por uma regra de gasto.
+
+**Gaps que esta mudança não resolve:**
+- "Distribua 15 pontos, sendo 3 de fora da lista do antecedente" **não
+  precisa** de lógica nova -- já dá pra compor com o que existe hoje: o
+  Criador cria DOIS campos orçamento (um referenciando só a lista restrita
+  do antecedente com `orcamento_maximo=12`, outro referenciando o catálogo
+  inteiro com `orcamento_maximo=3`). Isso tem uma lacuna própria: nada
+  impede o jogador de escolher o MESMO item nos dois campos ao mesmo
+  tempo, gastando de dois orçamentos diferentes na mesma perícia -- não
+  existe hoje o conceito de "estes dois campos orçamento compartilham o
+  mesmo alvo, exclua o que já foi escolhido no outro". Aceito como
+  limitação por ora (mesma postura já usada pra outras fragilidades
+  documentadas aqui), não uma lacuna resolvida.
+- `orcamento_maximo` é um número fixo -- não dá pra escrever algo como "5 +
+  nível" (um orçamento que cresce com progressão de nível, que também
+  não existe ainda, ver gap 3 abaixo). Precisaria virar uma fórmula em vez
+  de um inteiro puro.
 
 ---
 
@@ -349,9 +411,11 @@ novas):
 Registrado aqui pra não se perder -- são lacunas reais que impedem a
 plataforma de suportar um sistema d20 "de verdade" até serem endereçadas:
 
-1. ~~**Nenhum valor derivado/calculado.**~~ Resolvido pra valores
-   escalares em 2026-09-12, ver `Campo.modo=formula` acima. Orçamento de
-   pontos e progressão por nível (item 3 abaixo) continuam gaps.
+1. ~~**Nenhum valor derivado/calculado.**~~ Resolvido em 2026-09-12: valor
+   calculado por `Campo.modo=formula` e gasto de pontos restrito por
+   `Campo.modo=orcamento` (ver as duas entradas acima). Progressão por
+   nível (item 3 abaixo) continua gap -- inclusive o de "orçamento que
+   cresce com o nível", que dependeria disso primeiro.
 2. **Conteúdo `visibilidade=campanha` não é considerado na ficha solta** --
    só dá pra escolher `publico`. Precisa decidir como a ficha "sabe" de qual
    campanha ela é (hoje isso só existe como um vínculo posterior via

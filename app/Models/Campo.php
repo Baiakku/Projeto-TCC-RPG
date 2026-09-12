@@ -23,10 +23,14 @@ class Campo extends Model
     const TIPO_REFERENCIA = 'referencia';
 
     // 'modo' é ortogonal a 'tipo' -- tipo é a FORMA do valor, modo é COMO
-    // ele é preenchido. Ver a migration add_modo_formula_a_campos e
-    // docs/decisoes-estruturais.md.
-    const MODO_LIVRE   = 'livre';
-    const MODO_FORMULA = 'formula';
+    // ele é preenchido. Ver as migrations add_modo_formula_a_campos /
+    // add_modo_orcamento_a_campos e docs/decisoes-estruturais.md.
+    const MODO_LIVRE    = 'livre';
+    const MODO_FORMULA  = 'formula';
+    // Só faz sentido com tipo=referencia + multiplo=true -- o jogador
+    // escolhe vários itens de um catálogo, e a soma do custo de cada um
+    // (ver orcamento_campo_custo_id) não pode passar de orcamento_maximo.
+    const MODO_ORCAMENTO = 'orcamento';
 
     protected $fillable = [
         'modulo_id',
@@ -40,6 +44,8 @@ class Campo extends Model
         'modo',
         'formula',
         'formula_travada',
+        'orcamento_maximo',
+        'orcamento_campo_custo_id',
     ];
 
     protected function casts(): array
@@ -57,6 +63,11 @@ class Campo extends Model
         return $this->modo === self::MODO_FORMULA;
     }
 
+    public function ehOrcamento(): bool
+    {
+        return $this->modo === self::MODO_ORCAMENTO;
+    }
+
     public function modulo()
     {
         return $this->belongsTo(Modulo::class, 'modulo_id');
@@ -65,6 +76,20 @@ class Campo extends Model
     public function referenciaModulo()
     {
         return $this->belongsTo(Modulo::class, 'referencia_modulo_id');
+    }
+
+    public function orcamentoCampoCusto()
+    {
+        return $this->belongsTo(Campo::class, 'orcamento_campo_custo_id');
+    }
+
+    // Reverso de orcamentoCampoCusto() -- usado só pra travar a exclusão de
+    // um Campo que outro Campo usa como fonte de custo de orçamento (ver
+    // CamposManager::excluir()), mesmo padrão de
+    // Modulo::referenciadoPorCampos().
+    public function referenciadoComoCustoPor()
+    {
+        return $this->hasMany(Campo::class, 'orcamento_campo_custo_id');
     }
 
     public function fichascampos()

@@ -26,8 +26,15 @@ use Livewire\Component;
  * gap de "nenhum valor calculado" pra campos numero -- travado, o campo é
  * sempre o valor calculado (nunca gravado em FichaCampo, ver
  * salvarAtributos()); destravado, o jogador continua digitando normalmente
- * e o valor calculado aparece só como sugestão. Orçamento de pontos e
- * progressão por nível continuam gaps, ver docs/decisoes-estruturais.md.
+ * e o valor calculado aparece só como sugestão.
+ *
+ * Campo::MODO_ORCAMENTO (sempre tipo=referencia+multiplo) reusa a MESMA
+ * persistência de um campo referencia+multiplo comum -- a única diferença
+ * é a validação extra em salvarAtributos() (soma o custo de cada item
+ * escolhido, contra orcamento_maximo) e os dados extras que render() monta
+ * pra tela mostrar custo por opção + total gasto (ver validarOrcamentos()/
+ * calcularGastoOrcamento()). Progressão por nível continua gap, ver
+ * docs/decisoes-estruturais.md.
  */
 class FichaEditor extends Component
 {
@@ -146,6 +153,8 @@ class FichaEditor extends Component
      */
     public function salvarAtributos(): void
     {
+        $this->validarOrcamentos();
+
         foreach ($this->modulosFicha() as $modulo) {
             foreach ($modulo->campos as $campo) {
                 // formula+travada nunca é gravado -- é sempre o valor
@@ -182,6 +191,53 @@ class FichaEditor extends Component
         }
 
         $this->dispatch('atributos-salvos');
+    }
+
+    /**
+     * Trava de verdade do orçamento -- a tela já ajuda a não deixar passar
+     * do limite (ver render()/orcamentoInfoPorCampo), mas isso é só UX;
+     * quem garante que ninguém salva acima do combinado é aqui, no
+     * servidor. Roda ANTES de qualquer gravação em salvarAtributos() --
+     * se algum campo orçamento estourou, nada é salvo (nem os outros
+     * atributos que não têm nada a ver com isso), o jogador corrige a
+     * seleção e tenta salvar de novo.
+     */
+    protected function validarOrcamentos(): void
+    {
+        $erros = [];
+
+        foreach ($this->modulosFicha() as $modulo) {
+            foreach ($modulo->campos as $campo) {
+                if (! $campo->ehOrcamento()) {
+                    continue;
+                }
+
+                $selecionados = (array) ($this->valoresCampos[$campo->id] ?? []);
+                $gasto = $this->calcularGastoOrcamento($campo, $selecionados);
+
+                if ($gasto > $campo->orcamento_maximo) {
+                    $erros["valoresCampos.{$campo->id}"] = "\"{$campo->nome}\": você gastou {$gasto} de {$campo->orcamento_maximo} pontos -- desmarque algo antes de salvar.";
+                }
+            }
+        }
+
+        if ($erros !== []) {
+            throw \Illuminate\Validation\ValidationException::withMessages($erros);
+        }
+    }
+
+    /**
+     * @param  array<int, mixed>  $itemIds  ids de ModuloConteudo escolhidos
+     */
+    protected function calcularGastoOrcamento(Campo $campo, array $itemIds): float
+    {
+        if ($itemIds === [] || ! $campo->orcamento_campo_custo_id) {
+            return 0.0;
+        }
+
+        return (float) ModuloConteudo::whereIn('id', $itemIds)
+            ->pluck('data_json')
+            ->sum(fn ($dataJson) => (float) ($dataJson[$campo->orcamento_campo_custo_id] ?? 0));
     }
 
     // ── conteúdos escolhidos (módulos papel=catalogo) ───────────────────────
@@ -245,14 +301,32 @@ class FichaEditor extends Component
 
         // opções pra campo tipo "referencia" que apareça como atributo da
         // própria ficha (raro, mas o tipo é genérico -- ex: "Divindade").
+        // Busca "data_json" junto (não só id/nome) porque modo=orcamento
+        // precisa do custo de cada item, que mora lá -- ver o bloco logo
+        // abaixo.
         $opcoesReferenciaPorCampo = [];
+        $orcamentoInfoPorCampo = [];
         foreach ($modulosFicha as $modulo) {
             foreach ($modulo->campos as $campo) {
                 if ($campo->tipo === Campo::TIPO_REFERENCIA && $campo->referencia_modulo_id) {
-                    $opcoesReferenciaPorCampo[$campo->id] = ModuloConteudo::where('modulo_id', $campo->referencia_modulo_id)
+                    $opcoes = ModuloConteudo::where('modulo_id', $campo->referencia_modulo_id)
                         ->where('visibilidade', ModuloConteudo::VISIBILIDADE_PUBLICO)
                         ->orderBy('nome')
-                        ->get(['id', 'nome']);
+                        ->get(['id', 'nome', 'data_json']);
+
+                    $opcoesReferenciaPorCampo[$campo->id] = $opcoes;
+
+                    if ($campo->ehOrcamento()) {
+                        $selecionados = (array) ($this->valoresCampos[$campo->id] ?? []);
+
+                        $orcamentoInfoPorCampo[$campo->id] = [
+                            'custosPorItem' => $opcoes->mapWithKeys(
+                                fn (ModuloConteudo $item) => [$item->id => (float) ($item->data_json[$campo->orcamento_campo_custo_id] ?? 0)]
+                            ),
+                            'gasto' => $this->calcularGastoOrcamento($campo, $selecionados),
+                            'maximo' => $campo->orcamento_maximo,
+                        ];
+                    }
                 }
             }
         }
@@ -265,6 +339,7 @@ class FichaEditor extends Component
             'fichaConteudosPorModulo' => $fichaConteudosPorModulo,
             'conteudosDisponiveisPorModulo' => $conteudosDisponiveisPorModulo,
             'opcoesReferenciaPorCampo' => $opcoesReferenciaPorCampo,
+            'orcamentoInfoPorCampo' => $orcamentoInfoPorCampo,
             'valoresFormulaCalculados' => $formula['sugestoes'],
             'errosFormula' => $formula['erros'],
         ]);

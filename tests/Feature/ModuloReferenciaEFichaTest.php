@@ -335,6 +335,223 @@ test('criador cria campo modo formula com formula invalida nao valida', function
     expect(Campo::where('modulo_id', $atributos->id)->count())->toBe(0);
 });
 
+// ── Campo::MODO_ORCAMENTO ────────────────────────────────────────────────────
+
+test('criador cria campo modo orcamento com referencia multiplo num modulo de ficha', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Perícias', 'papel' => 'ficha']);
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades e Magias']);
+    $custo = Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Custo', 'tipo' => 'numero', 'ordem' => 1]);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->set('novoNome', 'Habilidades Escolhidas')
+        ->set('novoTipo', 'referencia')
+        ->set('novoReferenciaModuloId', $habilidades->id)
+        ->set('novoMultiplo', true)
+        ->set('novoModo', 'orcamento')
+        ->set('novoOrcamentoMaximo', '7')
+        ->set('novoOrcamentoCampoCustoId', $custo->id)
+        ->call('adicionar')
+        ->assertHasNoErrors();
+
+    $campo = Campo::where('modulo_id', $atributos->id)->first();
+    expect($campo->modo)->toBe('orcamento');
+    expect($campo->orcamento_maximo)->toBe(7);
+    expect($campo->orcamento_campo_custo_id)->toBe($custo->id);
+});
+
+test('modo orcamento exige tipo referencia com multiplo marcado', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Perícias', 'papel' => 'ficha']);
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades e Magias']);
+    $custo = Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Custo', 'tipo' => 'numero', 'ordem' => 1]);
+    $this->actingAs($criadorUser);
+
+    // referencia, mas SEM multiplo marcado -- não faz sentido gastar pontos
+    // escolhendo um item só.
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->set('novoNome', 'Habilidade Escolhida')
+        ->set('novoTipo', 'referencia')
+        ->set('novoReferenciaModuloId', $habilidades->id)
+        ->set('novoMultiplo', false)
+        ->set('novoModo', 'orcamento')
+        ->set('novoOrcamentoMaximo', '7')
+        ->set('novoOrcamentoCampoCustoId', $custo->id)
+        ->call('adicionar')
+        ->assertHasErrors('novoModo');
+
+    expect(Campo::where('modulo_id', $atributos->id)->count())->toBe(0);
+});
+
+test('modo orcamento nao vale num modulo papel=catalogo', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Classes']); // papel=catalogo (padrão)
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades e Magias']);
+    $custo = Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Custo', 'tipo' => 'numero', 'ordem' => 1]);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $classes])
+        ->set('novoNome', 'Habilidades da Classe')
+        ->set('novoTipo', 'referencia')
+        ->set('novoReferenciaModuloId', $habilidades->id)
+        ->set('novoMultiplo', true)
+        ->set('novoModo', 'orcamento')
+        ->set('novoOrcamentoMaximo', '7')
+        ->set('novoOrcamentoCampoCustoId', $custo->id)
+        ->call('adicionar')
+        ->assertHasErrors('novoModo');
+
+    expect(Campo::where('modulo_id', $classes->id)->count())->toBe(0);
+});
+
+test('modo orcamento exige que o campo de custo seja numero do modulo referenciado', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Perícias', 'papel' => 'ficha']);
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades e Magias']);
+    $outroModulo = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Outro']);
+    // campo de custo pertence a um módulo DIFERENTE do referenciado.
+    $custoErrado = Campo::create(['modulo_id' => $outroModulo->id, 'nome' => 'Custo', 'tipo' => 'numero', 'ordem' => 1]);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->set('novoNome', 'Habilidades Escolhidas')
+        ->set('novoTipo', 'referencia')
+        ->set('novoReferenciaModuloId', $habilidades->id)
+        ->set('novoMultiplo', true)
+        ->set('novoModo', 'orcamento')
+        ->set('novoOrcamentoMaximo', '7')
+        ->set('novoOrcamentoCampoCustoId', $custoErrado->id)
+        ->call('adicionar')
+        ->assertHasErrors('novoOrcamentoCampoCustoId');
+
+    expect(Campo::where('modulo_id', $atributos->id)->count())->toBe(0);
+});
+
+test('nao deixa excluir campo usado como custo de orcamento de outro campo', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Perícias', 'papel' => 'ficha']);
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades e Magias']);
+    $custo = Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Custo', 'tipo' => 'numero', 'ordem' => 1]);
+    $escolhidas = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Habilidades Escolhidas', 'tipo' => 'referencia',
+        'referencia_modulo_id' => $habilidades->id, 'multiplo' => true, 'ordem' => 1,
+        'modo' => 'orcamento', 'orcamento_maximo' => 7, 'orcamento_campo_custo_id' => $custo->id,
+    ]);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $habilidades])
+        ->call('excluir', $custo->id);
+
+    expect(Campo::find($custo->id))->not->toBeNull();
+});
+
+test('jogador escolhe itens dentro do orcamento e salva normalmente', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $pericias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Perícias', 'papel' => 'ficha']);
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades e Magias']);
+    $custo = Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Custo', 'tipo' => 'numero', 'ordem' => 1]);
+    $escolhidas = Campo::create([
+        'modulo_id' => $pericias->id, 'nome' => 'Habilidades Escolhidas', 'tipo' => 'referencia',
+        'referencia_modulo_id' => $habilidades->id, 'multiplo' => true, 'ordem' => 1,
+        'modo' => 'orcamento', 'orcamento_maximo' => 7, 'orcamento_campo_custo_id' => $custo->id,
+    ]);
+
+    $ativa = ModuloConteudo::create([
+        'modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Bola de Fogo',
+        'visibilidade' => 'publico', 'data_json' => [$custo->id => 1],
+    ]);
+    $passiva = ModuloConteudo::create([
+        'modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Resistência a Fogo',
+        'visibilidade' => 'publico', 'data_json' => [$custo->id => 2],
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha]);
+
+    // custo total = 1 + 2 = 3, dentro do máximo de 7.
+    expect($editor->viewData('orcamentoInfoPorCampo')[$escolhidas->id]['gasto'])->toBe(0.0);
+
+    $editor->set("valoresCampos.{$escolhidas->id}", [$ativa->id, $passiva->id])
+        ->call('salvarAtributos')
+        ->assertHasNoErrors();
+
+    expect(json_decode(FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $escolhidas->id)->first()->valor, true))
+        ->toEqualCanonicalizing([$ativa->id, $passiva->id]);
+
+    $editor->set("valoresCampos.{$escolhidas->id}", [$ativa->id, $passiva->id]);
+    expect($editor->viewData('orcamentoInfoPorCampo')[$escolhidas->id]['gasto'])->toBe(3.0);
+});
+
+test('jogador nao consegue salvar selecao que estoura o orcamento', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $pericias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Perícias', 'papel' => 'ficha']);
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades e Magias']);
+    $custo = Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Custo', 'tipo' => 'numero', 'ordem' => 1]);
+    $escolhidas = Campo::create([
+        'modulo_id' => $pericias->id, 'nome' => 'Habilidades Escolhidas', 'tipo' => 'referencia',
+        'referencia_modulo_id' => $habilidades->id, 'multiplo' => true, 'ordem' => 1,
+        'modo' => 'orcamento', 'orcamento_maximo' => 3, 'orcamento_campo_custo_id' => $custo->id,
+    ]);
+
+    $caro1 = ModuloConteudo::create([
+        'modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Meteoro',
+        'visibilidade' => 'publico', 'data_json' => [$custo->id => 2],
+    ]);
+    $caro2 = ModuloConteudo::create([
+        'modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Tempestade',
+        'visibilidade' => 'publico', 'data_json' => [$custo->id => 2],
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    // 2 + 2 = 4, passa do máximo de 3.
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$escolhidas->id}", [$caro1->id, $caro2->id])
+        ->call('salvarAtributos')
+        ->assertHasErrors("valoresCampos.{$escolhidas->id}");
+
+    expect(FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $escolhidas->id)->exists())->toBeFalse();
+});
+
+test('estourar orcamento num campo nao impede salvar outros atributos sem relacao nenhuma', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $pericias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Perícias', 'papel' => 'ficha']);
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades e Magias']);
+    $custo = Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Custo', 'tipo' => 'numero', 'ordem' => 1]);
+    $escolhidas = Campo::create([
+        'modulo_id' => $pericias->id, 'nome' => 'Habilidades Escolhidas', 'tipo' => 'referencia',
+        'referencia_modulo_id' => $habilidades->id, 'multiplo' => true, 'ordem' => 1,
+        'modo' => 'orcamento', 'orcamento_maximo' => 1, 'orcamento_campo_custo_id' => $custo->id,
+    ]);
+    $forca = Campo::create(['modulo_id' => $pericias->id, 'nome' => 'Força', 'tipo' => 'numero', 'ordem' => 2]);
+
+    $caro = ModuloConteudo::create([
+        'modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Meteoro',
+        'visibilidade' => 'publico', 'data_json' => [$custo->id => 5],
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$forca->id}", 18)
+        ->set("valoresCampos.{$escolhidas->id}", [$caro->id])
+        ->call('salvarAtributos')
+        ->assertHasErrors("valoresCampos.{$escolhidas->id}");
+
+    // nada foi salvo -- nem o campo com problema, nem "Força", que não tem
+    // nada a ver com orçamento (validarOrcamentos() roda ANTES de
+    // qualquer gravação em salvarAtributos()).
+    expect(FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $forca->id)->exists())->toBeFalse();
+});
+
 test('campo formula travada calcula ao vivo e nunca grava FichaCampo', function () {
     [$criadorUser, $sistema] = criarSistemaComCriador();
     $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);

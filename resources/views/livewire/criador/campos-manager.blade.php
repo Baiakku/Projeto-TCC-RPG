@@ -4,6 +4,10 @@
         <span class="h-px flex-1 bg-gradient-to-r from-accent/20 to-transparent"></span>
     </div>
 
+    @if (session('erro'))
+        <x-alert type="error">{{ session('erro') }}</x-alert>
+    @endif
+
     @php
         $tipoLabels = [
             'texto'      => 'Texto',
@@ -14,12 +18,16 @@
             'referencia' => 'Referência a outro módulo',
         ];
 
-        // Só aparece pra campos tipo=numero (ver CamposManager::
-        // validarModoFormula() -- calcular um texto/lista/referência não
-        // faz sentido).
-        $modoLabels = [
-            'livre'   => 'Livre (jogador digita)',
-            'formula' => 'Fórmula (calculado)',
+        // 'formula' só aparece pra campos tipo=numero; 'orcamento' só pra
+        // tipo=referencia+multiplo DENTRO de um módulo papel=ficha (ver
+        // CamposManager::validarModoFormula()/validarModoOrcamento()) --
+        // cada bloco (adicionar/editar) monta sua própria lista filtrada
+        // a partir deste mapa completo, porque o tipo/multiplo escolhido
+        // é diferente em cada um.
+        $modoLabelsTodos = [
+            'livre'     => 'Livre (jogador digita)',
+            'formula'   => 'Fórmula (calculado)',
+            'orcamento' => 'Orçamento de pontos',
         ];
     @endphp
 
@@ -57,7 +65,7 @@
                             @endif
 
                             @if ($editTipo === 'referencia')
-                                <select wire:model="editReferenciaModuloId"
+                                <select wire:model.live="editReferenciaModuloId"
                                     class="rounded border border-accent/30 bg-white/[.04] px-2.5 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
                                     <option value="" class="bg-ink">Referencia qual módulo?</option>
                                     @foreach ($modulosDisponiveis as $moduloOpcao)
@@ -65,16 +73,27 @@
                                     @endforeach
                                 </select>
                                 <label class="flex items-center gap-1.5 text-[.8rem] text-parchment/50">
-                                    <input type="checkbox" wire:model="editMultiplo" class="rounded border-white/20 bg-white/5 text-accent focus:ring-accent/30">
+                                    <input type="checkbox" wire:model.live="editMultiplo" class="rounded border-white/20 bg-white/5 text-accent focus:ring-accent/30">
                                     Permite mais de um
                                 </label>
                                 @error('editReferenciaModuloId') <span class="w-full text-[.75rem] text-red-400">{{ $message }}</span> @enderror
                             @endif
 
-                            @if ($editTipo === 'numero')
+                            @php
+                                // 'formula' só com tipo=numero; 'orcamento' só com
+                                // tipo=referencia+multiplo dentro de um módulo
+                                // papel=ficha (ver validarModoOrcamento()).
+                                $editModoOpcoes = match (true) {
+                                    $editTipo === 'numero' => collect($modoLabelsTodos)->only(['livre', 'formula']),
+                                    $editTipo === 'referencia' && $editMultiplo && $modulo->ehFicha() => collect($modoLabelsTodos)->only(['livre', 'orcamento']),
+                                    default => null,
+                                };
+                            @endphp
+
+                            @if ($editModoOpcoes)
                                 <select wire:model.live="editModo"
                                     class="rounded border border-accent/30 bg-white/[.04] px-2.5 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
-                                    @foreach ($modoLabels as $valor => $label)
+                                    @foreach ($editModoOpcoes as $valor => $label)
                                         <option value="{{ $valor }}" class="bg-ink">{{ $label }}</option>
                                     @endforeach
                                 </select>
@@ -97,6 +116,24 @@
                                             Nomes disponíveis: {{ $variaveisDisponiveis->pluck('slug')->implode(', ') }}
                                         </p>
                                     @endif
+                                @elseif ($editModo === 'orcamento')
+                                    <input type="number" min="1" wire:model="editOrcamentoMaximo" placeholder="Máximo de pontos (ex: 7)"
+                                        class="w-full rounded border border-accent/30 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+                                    @error('editOrcamentoMaximo') <span class="w-full text-[.75rem] text-red-400">{{ $message }}</span> @enderror
+
+                                    <select wire:model="editOrcamentoCampoCustoId"
+                                        class="w-full rounded border border-accent/30 bg-white/[.04] px-2.5 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                                        <option value="" class="bg-ink">Qual campo do módulo referenciado é o custo de cada item?</option>
+                                        @foreach ($camposCustoEdit as $campoCustoOpcao)
+                                            <option value="{{ $campoCustoOpcao->id }}" class="bg-ink">{{ $campoCustoOpcao->nome }}</option>
+                                        @endforeach
+                                    </select>
+                                    @if (! $editReferenciaModuloId)
+                                        <p class="w-full text-[.72rem] italic text-parchment/30">Escolha o módulo referenciado acima primeiro.</p>
+                                    @elseif ($camposCustoEdit->isEmpty())
+                                        <p class="w-full text-[.72rem] italic text-parchment/30">O módulo referenciado não tem nenhum campo numérico ainda pra usar como custo.</p>
+                                    @endif
+                                    @error('editOrcamentoCampoCustoId') <span class="w-full text-[.75rem] text-red-400">{{ $message }}</span> @enderror
                                 @endif
                                 @error('editModo') <span class="w-full text-[.75rem] text-red-400">{{ $message }}</span> @enderror
                             @endif
@@ -156,6 +193,15 @@
                                 </span>
                             @endif
 
+                            @if ($campo->ehOrcamento())
+                                <span class="rounded-full border border-lore/25 bg-lore/10 px-2.5 py-0.5 font-heading text-[.6rem] uppercase tracking-wider text-lore/80">
+                                    Orçamento: {{ $campo->orcamento_maximo }} pts
+                                </span>
+                                <span class="text-[.72rem] text-parchment/30">
+                                    custo em "{{ $campo->orcamentoCampoCusto?->nome ?? '?' }}"
+                                </span>
+                            @endif
+
                             <div class="ml-auto flex items-center gap-1.5">
                                 <button wire:click="editar({{ $campo->id }})" title="Editar"
                                     class="flex h-7 w-7 items-center justify-center rounded text-parchment/40 transition-colors hover:bg-white/5 hover:text-parchment">
@@ -203,7 +249,7 @@
             @endif
 
             @if ($novoTipo === 'referencia')
-                <select wire:model="novoReferenciaModuloId"
+                <select wire:model.live="novoReferenciaModuloId"
                     class="rounded border border-accent/25 bg-white/[.04] px-2.5 py-2 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
                     <option value="" class="bg-ink">Referencia qual módulo?</option>
                     @foreach ($modulosDisponiveis as $moduloOpcao)
@@ -211,16 +257,24 @@
                     @endforeach
                 </select>
                 <label class="flex items-center gap-1.5 text-[.8rem] text-parchment/50">
-                    <input type="checkbox" wire:model="novoMultiplo" class="rounded border-white/20 bg-white/5 text-accent focus:ring-accent/30">
+                    <input type="checkbox" wire:model.live="novoMultiplo" class="rounded border-white/20 bg-white/5 text-accent focus:ring-accent/30">
                     Permite mais de um
                 </label>
                 @error('novoReferenciaModuloId') <span class="w-full text-[.78rem] text-red-400">{{ $message }}</span> @enderror
             @endif
 
-            @if ($novoTipo === 'numero')
+            @php
+                $novoModoOpcoes = match (true) {
+                    $novoTipo === 'numero' => collect($modoLabelsTodos)->only(['livre', 'formula']),
+                    $novoTipo === 'referencia' && $novoMultiplo && $modulo->ehFicha() => collect($modoLabelsTodos)->only(['livre', 'orcamento']),
+                    default => null,
+                };
+            @endphp
+
+            @if ($novoModoOpcoes)
                 <select wire:model.live="novoModo"
                     class="rounded border border-accent/25 bg-white/[.04] px-2.5 py-2 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
-                    @foreach ($modoLabels as $valor => $label)
+                    @foreach ($novoModoOpcoes as $valor => $label)
                         <option value="{{ $valor }}" class="bg-ink">{{ $label }}</option>
                     @endforeach
                 </select>
@@ -243,6 +297,24 @@
                             Nomes disponíveis: {{ $variaveisDisponiveis->pluck('slug')->implode(', ') }}
                         </p>
                     @endif
+                @elseif ($novoModo === 'orcamento')
+                    <input type="number" min="1" wire:model="novoOrcamentoMaximo" placeholder="Máximo de pontos (ex: 7)"
+                        class="w-full rounded border border-accent/25 bg-white/[.04] px-3 py-2 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+                    @error('novoOrcamentoMaximo') <span class="w-full text-[.78rem] text-red-400">{{ $message }}</span> @enderror
+
+                    <select wire:model="novoOrcamentoCampoCustoId"
+                        class="w-full rounded border border-accent/25 bg-white/[.04] px-2.5 py-2 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                        <option value="" class="bg-ink">Qual campo do módulo referenciado é o custo de cada item?</option>
+                        @foreach ($camposCustoNovo as $campoCustoOpcao)
+                            <option value="{{ $campoCustoOpcao->id }}" class="bg-ink">{{ $campoCustoOpcao->nome }}</option>
+                        @endforeach
+                    </select>
+                    @if (! $novoReferenciaModuloId)
+                        <p class="w-full text-[.72rem] italic text-parchment/30">Escolha o módulo referenciado acima primeiro.</p>
+                    @elseif ($camposCustoNovo->isEmpty())
+                        <p class="w-full text-[.72rem] italic text-parchment/30">O módulo referenciado não tem nenhum campo numérico ainda pra usar como custo.</p>
+                    @endif
+                    @error('novoOrcamentoCampoCustoId') <span class="w-full text-[.78rem] text-red-400">{{ $message }}</span> @enderror
                 @endif
                 @error('novoModo') <span class="w-full text-[.78rem] text-red-400">{{ $message }}</span> @enderror
             @endif

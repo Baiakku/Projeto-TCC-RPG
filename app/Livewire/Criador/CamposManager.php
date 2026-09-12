@@ -18,9 +18,11 @@ class CamposManager extends Component
     public string $novoOpcoes = ''; // só usado quando novoTipo === 'lista', separado por vírgula
     public ?int $novoReferenciaModuloId = null; // só usado quando novoTipo === 'referencia'
     public bool $novoMultiplo = false;          // idem -- permite escolher mais de um item
-    public string $novoModo = 'livre';          // 'livre' | 'formula' -- só faz sentido com novoTipo=numero
-    public string $novoFormula = '';
+    public string $novoModo = 'livre';          // 'livre' | 'formula' | 'orcamento'
+    public string $novoFormula = '';            // só usado quando novoModo === 'formula' (exige novoTipo=numero)
     public bool $novoFormulaTravada = true;
+    public string $novoOrcamentoMaximo = '';    // só usado quando novoModo === 'orcamento' (exige referencia+multiplo)
+    public ?int $novoOrcamentoCampoCustoId = null;
 
     // edição inline de um campo já existente
     public ?int $editandoId = null;
@@ -33,6 +35,8 @@ class CamposManager extends Component
     public string $editModo = 'livre';
     public string $editFormula = '';
     public bool $editFormulaTravada = true;
+    public string $editOrcamentoMaximo = '';
+    public ?int $editOrcamentoCampoCustoId = null;
 
     protected function camposQuery()
     {
@@ -67,16 +71,24 @@ class CamposManager extends Component
             'novoNome' => ['required', 'string', 'min:2', 'max:80'],
             'novoTipo' => ['required', 'in:texto,numero,lista,booleano,dado,referencia'],
             'novoReferenciaModuloId' => ['required_if:novoTipo,referencia', 'nullable', 'exists:modulos,id'],
-            'novoModo' => ['required', 'in:livre,formula'],
+            'novoModo' => ['required', 'in:livre,formula,orcamento'],
             'novoFormula' => ['required_if:novoModo,formula', 'nullable', 'string', 'max:'.FormulaCampo::MAX_EXPRESSAO_LENGTH],
+            'novoOrcamentoMaximo' => ['required_if:novoModo,orcamento', 'nullable', 'integer', 'min:1'],
+            'novoOrcamentoCampoCustoId' => ['required_if:novoModo,orcamento', 'nullable', 'integer'],
         ], [
             'novoNome.required' => 'Dê um nome ao campo.',
             'novoNome.min'      => 'O nome deve ter pelo menos 2 caracteres.',
             'novoReferenciaModuloId.required_if' => 'Escolha a qual módulo esse campo faz referência.',
             'novoFormula.required_if' => 'Escreva a fórmula.',
+            'novoOrcamentoMaximo.required_if' => 'Diga o máximo de pontos que dá pra gastar.',
+            'novoOrcamentoCampoCustoId.required_if' => 'Escolha o campo de custo.',
         ]);
 
         $this->validarModoFormula('novoModo', 'novoFormula', $this->novoModo, $this->novoTipo, $this->novoFormula);
+        $this->validarModoOrcamento(
+            'novoModo', 'novoOrcamentoCampoCustoId', $this->novoModo, $this->novoTipo,
+            $this->novoMultiplo, $this->novoReferenciaModuloId, $this->novoOrcamentoCampoCustoId,
+        );
 
         $proximaOrdem = ($this->modulo->campos()->max('ordem') ?? 0) + 1;
 
@@ -92,9 +104,14 @@ class CamposManager extends Component
             'modo'        => $this->novoModo,
             'formula'     => $this->novoModo === 'formula' ? $this->novoFormula : null,
             'formula_travada' => $this->novoModo === 'formula' ? $this->novoFormulaTravada : true,
+            'orcamento_maximo' => $this->novoModo === 'orcamento' ? (int) $this->novoOrcamentoMaximo : null,
+            'orcamento_campo_custo_id' => $this->novoModo === 'orcamento' ? $this->novoOrcamentoCampoCustoId : null,
         ]);
 
-        $this->reset(['novoNome', 'novoNecessario', 'novoOpcoes', 'novoReferenciaModuloId', 'novoMultiplo', 'novoModo', 'novoFormula', 'novoFormulaTravada']);
+        $this->reset([
+            'novoNome', 'novoNecessario', 'novoOpcoes', 'novoReferenciaModuloId', 'novoMultiplo',
+            'novoModo', 'novoFormula', 'novoFormulaTravada', 'novoOrcamentoMaximo', 'novoOrcamentoCampoCustoId',
+        ]);
         $this->novoTipo = 'texto';
     }
 
@@ -136,6 +153,51 @@ class CamposManager extends Component
         }
     }
 
+    /**
+     * modo=orcamento só faz sentido em cima de tipo=referencia+multiplo
+     * (o jogador escolhe vários itens de um catálogo) e só dentro de um
+     * módulo papel=ficha (é o JOGADOR preenchendo a própria ficha que
+     * gasta pontos -- um item de catálogo não "escolhe" outros itens com
+     * orçamento). Também confere que orcamentoCampoCustoId é de fato um
+     * campo tipo=numero que pertence ao módulo referenciado -- sem isso,
+     * "quanto custa cada item" não tem de onde ler o número.
+     */
+    protected function validarModoOrcamento(
+        string $propModo,
+        string $propOrcamentoCampoCustoId,
+        string $modo,
+        string $tipo,
+        bool $multiplo,
+        ?int $referenciaModuloId,
+        ?int $orcamentoCampoCustoId,
+    ): void {
+        if ($modo !== Campo::MODO_ORCAMENTO) {
+            return;
+        }
+
+        if (! $this->modulo->ehFicha()) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                $propModo => 'Modo Orçamento só é válido em módulos de ficha (atributos do personagem).',
+            ]);
+        }
+
+        if ($tipo !== Campo::TIPO_REFERENCIA || ! $multiplo) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                $propModo => 'Modo Orçamento só é válido pra campos do tipo Referência com "Permite mais de um" marcado.',
+            ]);
+        }
+
+        $campoCusto = $referenciaModuloId
+            ? Campo::where('modulo_id', $referenciaModuloId)->where('id', $orcamentoCampoCustoId)->where('tipo', Campo::TIPO_NUMERO)->first()
+            : null;
+
+        if (! $campoCusto) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                $propOrcamentoCampoCustoId => 'Escolha um campo numérico do módulo referenciado pra usar como custo de cada item.',
+            ]);
+        }
+    }
+
     protected function parseOpcoes(string $texto): array
     {
         return collect(explode(',', $texto))
@@ -159,6 +221,8 @@ class CamposManager extends Component
         $this->editModo       = $campo->modo;
         $this->editFormula    = $campo->formula ?? '';
         $this->editFormulaTravada = $campo->formula_travada;
+        $this->editOrcamentoMaximo = $campo->orcamento_maximo !== null ? (string) $campo->orcamento_maximo : '';
+        $this->editOrcamentoCampoCustoId = $campo->orcamento_campo_custo_id;
     }
 
     public function cancelarEdicao(): void
@@ -172,14 +236,22 @@ class CamposManager extends Component
             'editNome' => ['required', 'string', 'min:2', 'max:80'],
             'editTipo' => ['required', 'in:texto,numero,lista,booleano,dado,referencia'],
             'editReferenciaModuloId' => ['required_if:editTipo,referencia', 'nullable', 'exists:modulos,id'],
-            'editModo' => ['required', 'in:livre,formula'],
+            'editModo' => ['required', 'in:livre,formula,orcamento'],
             'editFormula' => ['required_if:editModo,formula', 'nullable', 'string', 'max:'.FormulaCampo::MAX_EXPRESSAO_LENGTH],
+            'editOrcamentoMaximo' => ['required_if:editModo,orcamento', 'nullable', 'integer', 'min:1'],
+            'editOrcamentoCampoCustoId' => ['required_if:editModo,orcamento', 'nullable', 'integer'],
         ], [
             'editReferenciaModuloId.required_if' => 'Escolha a qual módulo esse campo faz referência.',
             'editFormula.required_if' => 'Escreva a fórmula.',
+            'editOrcamentoMaximo.required_if' => 'Diga o máximo de pontos que dá pra gastar.',
+            'editOrcamentoCampoCustoId.required_if' => 'Escolha o campo de custo.',
         ]);
 
         $this->validarModoFormula('editModo', 'editFormula', $this->editModo, $this->editTipo, $this->editFormula);
+        $this->validarModoOrcamento(
+            'editModo', 'editOrcamentoCampoCustoId', $this->editModo, $this->editTipo,
+            $this->editMultiplo, $this->editReferenciaModuloId, $this->editOrcamentoCampoCustoId,
+        );
 
         $campo = $this->modulo->campos()->findOrFail($this->editandoId);
 
@@ -193,6 +265,8 @@ class CamposManager extends Component
             'modo'        => $this->editModo,
             'formula'     => $this->editModo === 'formula' ? $this->editFormula : null,
             'formula_travada' => $this->editModo === 'formula' ? $this->editFormulaTravada : true,
+            'orcamento_maximo' => $this->editModo === 'orcamento' ? (int) $this->editOrcamentoMaximo : null,
+            'orcamento_campo_custo_id' => $this->editModo === 'orcamento' ? $this->editOrcamentoCampoCustoId : null,
         ]);
 
         $this->editandoId = null;
@@ -200,7 +274,18 @@ class CamposManager extends Component
 
     public function excluir(int $id): void
     {
-        $this->modulo->campos()->where('id', $id)->delete();
+        $campo = $this->modulo->campos()->findOrFail($id);
+
+        // mesmo padrão de ModulosIndex::excluir() -- travar a exclusão com
+        // mensagem clara em vez de deixar orfanizar silenciosamente (ver
+        // Campo::orcamentoCampoCusto()/migration add_modo_orcamento_a_campos).
+        if ($campo->referenciadoComoCustoPor()->exists()) {
+            session()->flash('erro', 'Não é possível excluir: outro campo usa este como custo de orçamento.');
+
+            return;
+        }
+
+        $campo->delete();
     }
 
     // Sem drag-and-drop por enquanto (exigiria uma lib JS tipo SortableJS) --
@@ -243,6 +328,20 @@ class CamposManager extends Component
             'variaveisDisponiveis' => $this->escopoFormula()
                 ->map(fn (Campo $c) => ['nome' => $c->nome, 'slug' => FormulaCampo::normalizarNome($c->nome)])
                 ->values(),
+            // campos tipo=numero do módulo escolhido como "referencia_modulo_id"
+            // (no form de adicionar/editar, respectivamente) -- candidatos a
+            // guardar o custo de cada item, pro select de orcamento_campo_custo_id.
+            'camposCustoNovo' => $this->campoCustoCandidatos($this->novoReferenciaModuloId),
+            'camposCustoEdit' => $this->campoCustoCandidatos($this->editReferenciaModuloId),
         ]);
+    }
+
+    protected function campoCustoCandidatos(?int $moduloId)
+    {
+        if (! $moduloId) {
+            return collect();
+        }
+
+        return Campo::where('modulo_id', $moduloId)->where('tipo', Campo::TIPO_NUMERO)->orderBy('ordem')->get();
     }
 }

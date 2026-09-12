@@ -4,9 +4,14 @@
     <form> comum (POST tradicional); aqui é tudo Livewire reativo, então
     precisa ligar direto em $valoresCampos.{id} do componente.
     Recebe $campo. Espera $valoresCampos, $opcoesReferenciaPorCampo,
-    $valoresFormulaCalculados e $errosFormula no escopo (variáveis da view
-    pai, @include herda automaticamente).
+    $valoresFormulaCalculados, $errosFormula e $orcamentoInfoPorCampo no
+    escopo (variáveis da view pai, @include herda automaticamente).
 --}}
+@php
+    // 3.00 -> "3", 3.50 -> "3.5" -- usado em todo valor calculado exibido
+    // nesta tela (fórmula e custo de orçamento).
+    $fmtNum = fn ($n) => rtrim(rtrim(number_format($n, 2, '.', ''), '0'), '.');
+@endphp
 <div>
     <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">
         {{ $campo->nome }}
@@ -43,7 +48,7 @@
             </p>
         @else
             <p class="w-full rounded border border-lore/25 bg-lore/10 px-3 py-2 text-[.88rem] text-lore">
-                {{ rtrim(rtrim(number_format($valoresFormulaCalculados[$campo->id] ?? 0, 2, '.', ''), '0'), '.') }}
+                {{ $fmtNum($valoresFormulaCalculados[$campo->id] ?? 0) }}
             </p>
         @endif
 
@@ -57,7 +62,7 @@
                 <p class="mt-1 text-[.7rem] italic text-ember/70" title="{{ $errosFormula[$campo->id] }}">Erro na fórmula sugerida</p>
             @else
                 <p class="mt-1 text-[.7rem] italic text-parchment/30">
-                    sugestão calculada: {{ rtrim(rtrim(number_format($valoresFormulaCalculados[$campo->id] ?? 0, 2, '.', ''), '0'), '.') }}
+                    sugestão calculada: {{ $fmtNum($valoresFormulaCalculados[$campo->id] ?? 0) }}
                 </p>
             @endif
         @endif
@@ -65,6 +70,36 @@
     @elseif ($campo->tipo === 'dado')
         <input type="text" wire:model="valoresCampos.{{ $campo->id }}" placeholder="ex: 1d6+2"
             class="w-full rounded border border-accent/25 bg-white/[.04] px-3 py-2 text-[.88rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+
+    @elseif ($campo->tipo === 'referencia' && $campo->modo === 'orcamento')
+        {{-- sempre multiplo=true (garantido por CamposManager::
+             validarModoOrcamento()) -- mesmo <select multiple> de um
+             campo referencia comum, só que com o custo de cada item ao
+             lado do nome e um contador de "quanto já gastei" embaixo.
+             wire:model.live (não o "wire:model" deferido de todo resto
+             desta tela) de propósito -- sem isso o contador de pontos só
+             atualizaria no próximo save, não a cada escolha. --}}
+        @php
+            $opcoesReferencia = $opcoesReferenciaPorCampo[$campo->id] ?? collect();
+            $infoOrcamento = $orcamentoInfoPorCampo[$campo->id] ?? ['custosPorItem' => collect(), 'gasto' => 0, 'maximo' => 0];
+            $estourouOrcamento = $infoOrcamento['gasto'] > $infoOrcamento['maximo'];
+        @endphp
+        <select wire:model.live="valoresCampos.{{ $campo->id }}" multiple size="{{ min(6, max(3, $opcoesReferencia->count())) }}"
+            class="w-full rounded border bg-white/[.04] px-3 py-2 text-[.88rem] text-parchment focus:outline-none {{ $estourouOrcamento ? 'border-ember/60 focus:border-ember/70' : 'border-accent/25 focus:border-accent/50' }}">
+            @foreach ($opcoesReferencia as $opcao)
+                <option value="{{ $opcao->id }}" class="bg-ink">{{ $opcao->nome }} ({{ $fmtNum($infoOrcamento['custosPorItem'][$opcao->id] ?? 0) }} pts)</option>
+            @endforeach
+        </select>
+        <p class="mt-1 text-[.75rem] {{ $estourouOrcamento ? 'text-ember' : 'text-parchment/40' }}">
+            {{ $fmtNum($infoOrcamento['gasto']) }} / {{ $infoOrcamento['maximo'] }} pontos usados
+            @if ($estourouOrcamento)
+                -- estourou o orçamento, desmarque algo antes de salvar
+            @endif
+        </p>
+        @error("valoresCampos.{$campo->id}") <p class="mt-1 text-[.75rem] text-ember">{{ $message }}</p> @enderror
+        @if ($opcoesReferencia->isEmpty())
+            <p class="mt-1 text-[.7rem] italic text-parchment/25">Nenhum item público em "{{ $campo->referenciaModulo?->nome }}" ainda.</p>
+        @endif
 
     @elseif ($campo->tipo === 'referencia')
         @php $opcoesReferencia = $opcoesReferenciaPorCampo[$campo->id] ?? collect(); @endphp
