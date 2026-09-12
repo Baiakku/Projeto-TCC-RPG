@@ -754,3 +754,218 @@ test('formula combina campo booleano + nivel embutido + se() -- bonus de pericia
     $editor->set("valoresCampos.{$treinado->id}", false);
     expect($editor->viewData('valoresFormulaCalculados')[$furtividade->id])->toBe(0.0);
 });
+
+// ── Campo::rastreia_atual (Gap 5 -- valor atual vs. máximo) ─────────────────
+
+test('criador marca campo numero de modulo ficha como rastreia_atual', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->set('novoNome', 'Vida')
+        ->set('novoTipo', 'numero')
+        ->set('novoRastreiaAtual', true)
+        ->call('adicionar')
+        ->assertHasNoErrors();
+
+    expect(Campo::where('modulo_id', $atributos->id)->first()->rastreia_atual)->toBeTrue();
+});
+
+test('rastreia_atual so vale em tipo numero', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->set('novoNome', 'Alcunha')
+        ->set('novoTipo', 'texto')
+        ->set('novoRastreiaAtual', true)
+        ->call('adicionar')
+        ->assertHasErrors('novoRastreiaAtual');
+
+    expect(Campo::where('modulo_id', $atributos->id)->count())->toBe(0);
+});
+
+test('rastreia_atual so vale em modulo papel=ficha', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $criaturas = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Criaturas']); // papel=catalogo
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $criaturas])
+        ->set('novoNome', 'Vida')
+        ->set('novoTipo', 'numero')
+        ->set('novoRastreiaAtual', true)
+        ->call('adicionar')
+        ->assertHasErrors('novoRastreiaAtual');
+
+    expect(Campo::where('modulo_id', $criaturas->id)->count())->toBe(0);
+});
+
+test('jogador ajusta o valor atual sem mexer no maximo', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $vida = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Vida', 'tipo' => 'numero', 'ordem' => 1, 'rastreia_atual' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$vida->id}", 20)
+        ->call('salvarAtributos');
+
+    $editor->call('ajustarAtual', $vida->id, -5.0);
+
+    $linha = FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $vida->id)->first();
+    expect($linha->valor)->toBe('20')
+        ->and($linha->valor_atual)->toBe('15');
+});
+
+test('restaurarAtualParaMaximo devolve o atual pro valor do maximo', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $vida = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Vida', 'tipo' => 'numero', 'ordem' => 1, 'rastreia_atual' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$vida->id}", 20)
+        ->call('salvarAtributos');
+
+    $editor->call('ajustarAtual', $vida->id, -12.0);
+    expect(FichaCampo::where('campo_id', $vida->id)->first()->valor_atual)->toBe('8');
+
+    $editor->call('restaurarAtualParaMaximo', $vida->id);
+    expect(FichaCampo::where('campo_id', $vida->id)->first()->valor_atual)->toBe('20');
+});
+
+test('atual de campo formula travada + rastreia_atual salva mesmo sem FichaCampo previa', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $destreza = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Destreza', 'tipo' => 'numero', 'ordem' => 1]);
+    $vidaTotal = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Vida Total', 'tipo' => 'numero', 'ordem' => 2,
+        'modo' => 'formula', 'formula' => 'destreza * 2', 'formula_travada' => true, 'rastreia_atual' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    // nenhuma linha FichaCampo existe ainda pra "Vida Total" -- formula
+    // travada nunca grava uma, e o jogador nunca ajustou o atual antes.
+    expect(FichaCampo::where('campo_id', $vidaTotal->id)->exists())->toBeFalse();
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$destreza->id}", 10)
+        ->call('salvarAtributos');
+
+    $editor->call('ajustarAtual', $vidaTotal->id, -3.0);
+
+    $linha = FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $vidaTotal->id)->first();
+    expect($linha)->not->toBeNull()
+        ->and($linha->valor)->toBe('') // placeholder inerte, nunca lido
+        ->and($linha->valor_atual)->toBe('17'); // maximo (20) - 3
+
+    // a fórmula continua calculando o máximo normalmente.
+    expect($editor->viewData('valoresFormulaCalculados')[$vidaTotal->id])->toBe(20.0);
+});
+
+test('salvar o formulario com o maximo vazio nao apaga o valor_atual ja rastreado', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $vida = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Vida', 'tipo' => 'numero', 'ordem' => 1, 'rastreia_atual' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$vida->id}", 20)
+        ->call('salvarAtributos');
+
+    $editor->call('ajustarAtual', $vida->id, -5.0);
+    expect(FichaCampo::where('campo_id', $vida->id)->first()->valor_atual)->toBe('15');
+
+    // limpa o campo "máximo" e salva de novo -- não pode apagar o atual.
+    $editor->set("valoresCampos.{$vida->id}", '')->call('salvarAtributos');
+
+    $linha = FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $vida->id)->first();
+    expect($linha)->not->toBeNull()
+        ->and($linha->valor)->toBe('')
+        ->and($linha->valor_atual)->toBe('15');
+});
+
+test('valor_atual nao e clampado quando o maximo cai depois', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $vida = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Vida', 'tipo' => 'numero', 'ordem' => 1, 'rastreia_atual' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$vida->id}", 20)
+        ->call('salvarAtributos');
+    $editor->call('definirAtual', $vida->id); // "atual" ainda não setado -> usa 0 do buffer
+
+    // define o atual em 18 explicitamente.
+    $editor->set("valoresAtuais.{$vida->id}", 18)->call('definirAtual', $vida->id);
+
+    // máximo cai pra 10 (edição manual pra baixo).
+    $editor->set("valoresCampos.{$vida->id}", 10)->call('salvarAtributos');
+
+    // valor_atual salvo continua 18 -- não foi clampado nem apagado.
+    expect(FichaCampo::where('campo_id', $vida->id)->first()->valor_atual)->toBe('18');
+});
+
+test('definirAtual aceita valor fora do intervalo 0..maximo sem clampar', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $vida = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Vida', 'tipo' => 'numero', 'ordem' => 1, 'rastreia_atual' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$vida->id}", 20)
+        ->call('salvarAtributos');
+
+    // 99 é maior que o máximo (20) -- escolha explícita sempre vence.
+    $editor->set("valoresAtuais.{$vida->id}", 99)->call('definirAtual', $vida->id);
+
+    expect(FichaCampo::where('campo_id', $vida->id)->first()->valor_atual)->toBe('99');
+});
+
+test('ajustarAtual recusa campo sem rastreia_atual', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $forca = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Força', 'tipo' => 'numero', 'ordem' => 1]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    // abort_if() dentro de uma action do Livewire vira uma resposta
+    // assertável (422), não uma exceção que propaga pro teste -- diferente
+    // de findOrFail() (ver outros testes deste arquivo, ex: "jogador nao
+    // consegue adicionar conteudo privado de outro criador na ficha").
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->call('ajustarAtual', $forca->id, -1.0)
+        ->assertStatus(422);
+});

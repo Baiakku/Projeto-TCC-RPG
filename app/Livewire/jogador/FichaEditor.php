@@ -7,7 +7,6 @@ use App\Models\Ficha;
 use App\Models\FichaCampo;
 use App\Models\Modulo;
 use App\Models\ModuloConteudo;
-use App\Support\ResolvedorFormulaCampos;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Component;
 
@@ -46,6 +45,11 @@ class FichaEditor extends Component
     // valoresCampos[campo_id] = valor atual do atributo (string/bool/array)
     public array $valoresCampos = [];
 
+    // valoresAtuais[campo_id] = "atual" de um campo rastreia_atual (Campo::
+    // rastreia_atual), separado do "máximo" que já mora em valoresCampos
+    // (ou é calculado por fórmula) -- ver docs/decisoes-estruturais.md.
+    public array $valoresAtuais = [];
+
     // controles do formulário de "adicionar item" por módulo de catálogo
     public array $novoConteudoId = []; // [modulo_id => modulo_conteudo_id escolhido]
     public array $novoNivel = [];      // [modulo_id => nível opcional]
@@ -66,11 +70,19 @@ class FichaEditor extends Component
 
     protected function carregarValoresCampos(): void
     {
-        $salvos = $this->ficha->campos()->pluck('valor', 'campo_id');
+        $salvos = $this->ficha->campos()->get(['campo_id', 'valor', 'valor_atual'])->keyBy('campo_id');
 
         foreach ($this->modulosFicha() as $modulo) {
             foreach ($modulo->campos as $campo) {
-                // formula+travada nunca tem uma linha própria em FichaCampo
+                // Carrega o "atual" ANTES do continue de baixo -- um campo
+                // fórmula+travada+rastreia_atual nunca tem "valor" (o
+                // máximo é sempre recalculado ao vivo), mas ainda precisa
+                // do atual carregado pra tela mostrar/editar.
+                if ($campo->rastreia_atual) {
+                    $this->valoresAtuais[$campo->id] = $salvos[$campo->id]->valor_atual ?? null;
+                }
+
+                // formula+travada nunca tem "valor" próprio em FichaCampo
                 // (ver salvarAtributos()) -- o valor dele é sempre o
                 // calculado ao vivo (ver valoresFormula(), usado em
                 // render()), então nem faz sentido ter uma entrada aqui.
@@ -78,7 +90,7 @@ class FichaEditor extends Component
                     continue;
                 }
 
-                $bruto = $salvos[$campo->id] ?? null;
+                $bruto = $salvos[$campo->id]->valor ?? null;
 
                 $this->valoresCampos[$campo->id] = match (true) {
                     $campo->tipo === Campo::TIPO_BOOLEANO => $bruto === '1',
@@ -91,40 +103,29 @@ class FichaEditor extends Component
 
     /**
      * Resolve o valor de todo campo modo=formula dos módulos papel=ficha
-     * desta ficha -- ver App\Support\ResolvedorFormulaCampos pela mecânica
-     * (fórmula pode referenciar outra fórmula, com detecção de ciclo; uma
-     * fórmula quebrada em UM campo não afeta os outros, cada erro fica
-     * isolado no campo que falhou).
+     * desta ficha -- ver App\Models\Ficha::valoresFormula() pela mecânica
+     * de verdade (fórmula pode referenciar outra fórmula, com detecção de
+     * ciclo; uma fórmula quebrada em UM campo não afeta os outros). Passa
+     * o buffer EM MEMÓRIA (ainda não salvo) explicitamente -- é o que
+     * deixa a "sugestão calculada" atualizar ao vivo enquanto o jogador
+     * digita, antes de salvar; MesaVirtualBoard (só leitura) usa a
+     * sobrecarga sem argumento, que lê direto do banco.
      *
      * @return array{sugestoes: array<int, float>, erros: array<int, string>}
      */
     protected function valoresFormula(): array
     {
-        $todosCampos = $this->modulosFicha()->flatMap(fn (Modulo $m) => $m->campos);
-
         $valoresBrutosPorNome = [];
-        foreach ($todosCampos as $campo) {
+        foreach ($this->modulosFicha()->flatMap(fn (Modulo $m) => $m->campos) as $campo) {
             $valoresBrutosPorNome[$campo->nome] = $this->valoresCampos[$campo->id] ?? null;
         }
 
-        // Necessário pra Ficha::nivel() enxergar as classes escolhidas sem
-        // rodar uma query nova a cada avaliação de fórmula (Collection já
-        // carregada, loadMissing não repete se já tiver sido carregada).
-        $this->ficha->loadMissing('conteudos.modulo');
-
-        return ResolvedorFormulaCampos::resolver($todosCampos, $valoresBrutosPorNome, [
-            'nivel' => (float) $this->ficha->nivel(),
-        ]);
+        return $this->ficha->valoresFormula($valoresBrutosPorNome);
     }
 
     protected function modulosFicha()
     {
-        return $this->ficha->sistema->modulos()
-            ->where('papel', Modulo::PAPEL_FICHA)
-            ->where('ativo', true)
-            ->with('campos')
-            ->orderBy('nome')
-            ->get();
+        return $this->ficha->modulosFicha();
     }
 
     protected function modulosCatalogo()
@@ -164,13 +165,16 @@ class FichaEditor extends Component
 
         foreach ($this->modulosFicha() as $modulo) {
             foreach ($modulo->campos as $campo) {
-                // formula+travada nunca é gravado -- é sempre o valor
+                // formula+travada nunca grava "valor" -- é sempre o valor
                 // calculado, recomputado em render() a partir dos outros
                 // campos. Se o campo tinha uma linha salva de antes de
-                // virar fórmula travada, apaga (mesmo padrão de "apaga se
-                // ficou null" logo abaixo).
+                // virar fórmula travada, apaga -- EXCETO quando
+                // rastreia_atual: aí a linha precisa continuar existindo
+                // só pra guardar o "atual" (ver Ficha::persistirValorAtual()).
                 if ($campo->ehFormula() && $campo->formula_travada) {
-                    FichaCampo::where('ficha_id', $this->ficha->id)->where('campo_id', $campo->id)->delete();
+                    if (! $campo->rastreia_atual) {
+                        FichaCampo::where('ficha_id', $this->ficha->id)->where('campo_id', $campo->id)->delete();
+                    }
                     continue;
                 }
 
@@ -186,7 +190,15 @@ class FichaEditor extends Component
                 };
 
                 if ($valor === null) {
-                    FichaCampo::where('ficha_id', $this->ficha->id)->where('campo_id', $campo->id)->delete();
+                    // rastreia_atual: nunca apaga a linha (perderia o
+                    // "atual" rastreado) -- só limpa o "máximo" digitado.
+                    // update() num where sem linha nenhuma é um no-op, não
+                    // cria linha à toa.
+                    if ($campo->rastreia_atual) {
+                        FichaCampo::where('ficha_id', $this->ficha->id)->where('campo_id', $campo->id)->update(['valor' => '']);
+                    } else {
+                        FichaCampo::where('ficha_id', $this->ficha->id)->where('campo_id', $campo->id)->delete();
+                    }
                     continue;
                 }
 
@@ -198,6 +210,53 @@ class FichaEditor extends Component
         }
 
         $this->dispatch('atributos-salvos');
+    }
+
+    // ── Campo::rastreia_atual (valor atual vs. máximo) ──────────────────────
+
+    /**
+     * +delta/-delta no "atual" (ex: tomar dano, gastar um espaço de magia) --
+     * persiste na hora, não espera "salvarAtributos". Ver Ficha::
+     * ajustarValorAtual() pela mecânica de clamp/persistência.
+     */
+    public function ajustarAtual(int $campoId, float $delta): void
+    {
+        $campo = $this->campoRastreavel($campoId);
+
+        $this->valoresAtuais[$campoId] = (string) $this->ficha->ajustarValorAtual($campo, $delta);
+    }
+
+    /**
+     * Define um valor exato pro "atual" (o que está em $valoresAtuais[id],
+     * já digitado no input) -- sem clamp, ver Ficha::definirValorAtual().
+     */
+    public function definirAtual(int $campoId): void
+    {
+        $campo = $this->campoRastreavel($campoId);
+        $valor = (float) ($this->valoresAtuais[$campoId] ?? 0);
+
+        $this->valoresAtuais[$campoId] = (string) $this->ficha->definirValorAtual($campo, $valor);
+    }
+
+    public function restaurarAtualParaMaximo(int $campoId): void
+    {
+        $campo = $this->campoRastreavel($campoId);
+
+        $this->valoresAtuais[$campoId] = (string) $this->ficha->restaurarValorAtualParaMaximo($campo);
+    }
+
+    /**
+     * Nunca confia num campo_id solto vindo do cliente -- resolve pelo
+     * escopo de módulos papel=ficha da PRÓPRIA ficha, e exige
+     * rastreia_atual=true (as três ações acima só fazem sentido nele).
+     */
+    protected function campoRastreavel(int $campoId): Campo
+    {
+        $campo = $this->modulosFicha()->flatMap(fn (Modulo $m) => $m->campos)->firstWhere('id', $campoId);
+
+        abort_if(! $campo || ! $campo->rastreia_atual, 422);
+
+        return $campo;
     }
 
     /**

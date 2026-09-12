@@ -481,6 +481,63 @@ a uma vez essa tabela existir, mas a tabela em si segue como gap.
 
 ---
 
+## 2026-09-12 -- `Campo.rastreia_atual` (valor atual vs. máximo)
+
+**O que mudou:** nova coluna `campos.rastreia_atual` (boolean, default
+`false`) e nova coluna `fichas_campos.valor_atual` (texto, nullable).
+Ortogonal a `modo` -- um campo `tipo=numero` de um módulo `papel=ficha`
+(mesma trava de escopo de `modo=orcamento`, ver `CamposManager::
+validarRastreiaAtual()`) pode ter `rastreia_atual=true` combinado com
+`modo=livre` OU `modo=formula` (travada ou não). O "máximo" continua
+sendo exatamente o que já existia (digitado ou calculado); o "atual" é um
+valor NOVO, independente, que o jogador gasta/recupera durante a sessão
+(ex: Vida Atual cai com dano, volta ao máximo num descanso) sem tocar no
+"máximo" da ficha.
+
+Toda a lógica de leitura/escrita mora em `App\Models\Ficha`
+(`maximoEfetivo()`, `ajustarValorAtual()`, `definirValorAtual()`,
+`restaurarValorAtualParaMaximo()`) -- não em `FichaEditor` -- de propósito:
+essa mesma lógica é reusada por `MesaVirtualBoard` no token "personagem`
+(ver entrada seguinte). `FichaEditor` ganhou três ações finas
+(`ajustarAtual`/`definirAtual`/`restaurarAtualParaMaximo`) que só resolvem
+o `Campo` pelo escopo da PRÓPRIA ficha antes de delegar pro model -- nunca
+confiam num `campo_id` solto vindo do cliente.
+
+**`valor` não virou nullable:** este projeto não tem `doctrine/dbal`
+instalado (confirmado em `composer.json`/`vendor/doctrine` -- só
+`deprecations`/`inflector`/`lexer`, dependências transitivas de outra
+coisa), e `Schema::table(...)->change()` exige esse pacote. Como
+`fichas_campos.valor` é `text()` NOT NULL desde a migration original, um
+campo fórmula+travada+rastreia_atual (que nunca tem "valor" de verdade --
+o máximo dele é sempre recalculado ao vivo) grava `valor = ''` como
+placeholder inerte na primeira vez que o atual é ajustado. Esse
+placeholder nunca é lido (`FichaEditor::carregarValoresCampos()` pula
+`valor` pra todo campo fórmula+travada antes de chegar nele).
+
+**Bug real encontrado e corrigido antes de existir em produção:**
+`FichaEditor::salvarAtributos()` já tinha uma regra de "campo digitável
+ficou vazio → apaga a linha inteira". Sem ajuste, salvar a ficha com o
+"máximo" em branco (numa tela onde os dois valores dividem a MESMA linha)
+apagaria também o `valor_atual` já rastreado -- ex: jogador tomando dano a
+sessão inteira, edita outro campo qualquer, sem querer deixa "Vida" vazio
+e salva, perde o histórico de dano. Corrigido: quando `rastreia_atual`,
+essa limpeza vira `UPDATE valor=''` em vez de `DELETE` da linha.
+
+**Por quê:** gap 5 da rodada de avaliação "o site suporta a maioria dos
+d20?" (ver `docs/decisoes-estruturais.md` anterior a esta entrada) --
+nenhum sistema d20 trata HP/espaços de magia/usos de habilidade como um
+valor único; todos distinguem "quanto tenho no total" de "quanto me
+sobra agora".
+
+**Gaps que esta mudança NÃO resolve:** não existe um conceito de "tipo de
+descanso" (curto vs. longo) que restaura só ALGUNS recursos -- só um botão
+genérico "restaurar ao máximo" por campo, o Criador/jogador decide quando
+usar. Modelar "curto restaura X mas não Y" seria específico demais de
+D&D pra este motivo genérico.
+
+---
+
+
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
 Registrado aqui pra não se perder -- são lacunas reais que impedem a
@@ -516,3 +573,23 @@ plataforma de suportar um sistema d20 "de verdade" até serem endereçadas:
    real, a solução seria um campo mais específico tipo `Modulo.papel_catalogo`
    (`'classe' | 'raca' | 'generico'`, opcional) -- não fizemos isso agora
    pra não especular sobre uma necessidade que ainda não apareceu.
+5. ~~**Sem estado "atual" separado do calculado/máximo.**~~ Resolvido em
+   2026-09-12: `Campo.rastreia_atual` + `FichaCampo.valor_atual` (ver
+   entrada acima) -- qualquer campo `tipo=numero` de um módulo `papel=
+   ficha` pode ter um "atual" gasto/recuperado durante a sessão,
+   independente do "máximo" (digitado ou calculado por fórmula).
+6. **Ficha do jogador não vira um token na mesa virtual.**
+   `MesaToken.ficha_id` existe na coluna/fillable, mas hoje nunca é
+   preenchido -- `MesaVirtualBoard::criarToken()` só sabe criar token
+   `'livre'` (em branco) ou `'criatura'` (cópia de um item de catálogo em
+   `atributos_json`); não existe caminho pro mestre (ou pro próprio
+   jogador) colocar o PERSONAGEM do jogador na mesa com os atributos da
+   ficha dele copiados pro token, do jeito que já funciona pra criaturas.
+   Sem isso, o combate na mesa virtual não reflete os atributos de
+   verdade do personagem (força, CA, vida) -- só o nome/cor/tamanho
+   manuais de um token solto.
+7. **Inventário sem quantidade nem moeda.** Um campo `tipo=referencia`
+   `multiplo=true` apontando pra um módulo "Itens" guarda só "tenho ou
+   não tenho" cada item -- não existe contagem (3 poções, 20 flechas) nem
+   um conceito de recurso fungível (ouro/PO), comum a praticamente todo
+   sistema d20 com economia de itens.

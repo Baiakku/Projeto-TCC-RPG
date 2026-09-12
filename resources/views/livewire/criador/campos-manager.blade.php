@@ -143,6 +143,18 @@
                                 @error('editModo') <span class="w-full text-[.75rem] text-red-400">{{ $message }}</span> @enderror
                             @endif
 
+                            @if ($editTipo === 'numero' && $modulo->ehFicha())
+                                {{-- independente de modo (livre ou fórmula) -- "atual" é gasto/
+                                     recuperado durante a sessão, separado do "máximo" digitado
+                                     ou calculado. Só em módulo ficha (item de catálogo não tem
+                                     sessão de jogo nenhuma pra gastar recurso). --}}
+                                <label class="flex items-center gap-1.5 text-[.8rem] text-parchment/50">
+                                    <input type="checkbox" wire:model="editRastreiaAtual" class="rounded border-white/20 bg-white/5 text-accent focus:ring-accent/30">
+                                    Rastreia valor atual (além do máximo)
+                                </label>
+                                @error('editRastreiaAtual') <span class="w-full text-[.75rem] text-red-400">{{ $message }}</span> @enderror
+                            @endif
+
                             <div class="ml-auto flex gap-2">
                                 <button wire:click="salvarEdicao"
                                     class="rounded border border-accent/50 bg-accent/15 px-3 py-1 font-heading text-[.62rem] uppercase tracking-wider text-accent hover:bg-accent/25">
@@ -327,6 +339,14 @@
                     @error('novoOrcamentoCampoCustoId') <span class="w-full text-[.78rem] text-red-400">{{ $message }}</span> @enderror
                 @endif
                 @error('novoModo') <span class="w-full text-[.78rem] text-red-400">{{ $message }}</span> @enderror
+            @endif
+
+            @if ($novoTipo === 'numero' && $modulo->ehFicha())
+                <label class="flex items-center gap-1.5 text-[.8rem] text-parchment/50">
+                    <input type="checkbox" wire:model="novoRastreiaAtual" class="rounded border-white/20 bg-white/5 text-accent focus:ring-accent/30">
+                    Rastreia valor atual (além do máximo)
+                </label>
+                @error('novoRastreiaAtual') <span class="w-full text-[.78rem] text-red-400">{{ $message }}</span> @enderror
             @endif
 
             @error('novoNome')

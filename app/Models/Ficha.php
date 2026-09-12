@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\ResolvedorFormulaCampos;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
@@ -83,5 +84,135 @@ class Ficha extends Model
         }
 
         return (int) $classes->sum(fn (ModuloConteudo $c) => $c->pivot->level ?? 1);
+    }
+
+    // ── Módulos/fórmula (compartilhado entre FichaEditor e MesaVirtualBoard) ───
+
+    /**
+     * Módulos papel=ficha ativos do sistema desta ficha, com os campos já
+     * carregados -- extraído de App\Livewire\jogador\FichaEditor pra poder
+     * ser reusado também por App\Livewire\MesaVirtualBoard (token
+     * "personagem", ver docs/decisoes-estruturais.md).
+     */
+    public function modulosFicha()
+    {
+        return $this->sistema->modulos()
+            ->where('papel', Modulo::PAPEL_FICHA)
+            ->where('ativo', true)
+            ->with('campos')
+            ->orderBy('nome')
+            ->get();
+    }
+
+    /**
+     * Resolve todo campo modo=formula dos módulos papel=ficha desta ficha
+     * (ver App\Support\ResolvedorFormulaCampos). $valoresBrutosPorNome é
+     * opcional: quando omitido, lê os valores JÁ SALVOS em FichaCampo
+     * (uso de MesaVirtualBoard, só leitura); FichaEditor passa o buffer EM
+     * MEMÓRIA (ainda não salvo) explicitamente, pra sugestão calculada
+     * atualizar ao vivo enquanto o jogador digita, antes de salvar.
+     *
+     * @return array{sugestoes: array<int, float>, erros: array<int, string>}
+     */
+    public function valoresFormula(?array $valoresBrutosPorNome = null): array
+    {
+        $todosCampos = $this->modulosFicha()->flatMap(fn (Modulo $m) => $m->campos);
+
+        if ($valoresBrutosPorNome === null) {
+            $this->loadMissing('campos');
+            $porCampoId = $this->campos->keyBy('campo_id');
+
+            $valoresBrutosPorNome = [];
+            foreach ($todosCampos as $campo) {
+                $valoresBrutosPorNome[$campo->nome] = $porCampoId[$campo->id]->valor ?? null;
+            }
+        }
+
+        $this->loadMissing('conteudos.modulo');
+
+        return ResolvedorFormulaCampos::resolver($todosCampos, $valoresBrutosPorNome, [
+            'nivel' => (float) $this->nivel(),
+        ]);
+    }
+
+    // ── Campo::rastreia_atual (valor atual vs. máximo) ──────────────────────────
+
+    /**
+     * O valor "máximo" efetivo de um campo rastreável -- fórmula travada
+     * calculada ao vivo, ou o valor bruto (digitado/fórmula destravada)
+     * salvo em FichaCampo.valor. Null quando não há nada calculável ainda
+     * (ex: fórmula quebrada, ou campo nunca preenchido).
+     */
+    protected function maximoEfetivo(Campo $campo): ?float
+    {
+        if ($campo->ehFormula() && $campo->formula_travada) {
+            return $this->valoresFormula()['sugestoes'][$campo->id] ?? null;
+        }
+
+        $bruto = $this->campos->firstWhere('campo_id', $campo->id)?->valor;
+
+        return is_numeric($bruto) ? (float) $bruto : null;
+    }
+
+    /**
+     * Grava valor_atual, criando a linha FichaCampo se ainda não existir --
+     * necessário pra campo fórmula+travada+rastreia_atual, que nunca tem
+     * uma linha própria por causa de 'valor' (o "máximo"). O placeholder
+     * '' em 'valor' nesse caso nunca é lido (ver FichaEditor::
+     * carregarValoresCampos()) -- só existe porque a coluna é NOT NULL e
+     * este projeto não tem doctrine/dbal pra torná-la nullable.
+     */
+    protected function persistirValorAtual(Campo $campo, float $novoValor): void
+    {
+        $linha = $this->campos()->firstOrNew(['campo_id' => $campo->id]);
+
+        if (! $linha->exists) {
+            $linha->valor = '';
+        }
+
+        $linha->valor_atual = (string) $novoValor;
+        $linha->save();
+
+        $this->unsetRelation('campos');
+    }
+
+    /**
+     * Soma/subtrai do atual, sempre travado entre 0 e o máximo efetivo (sem
+     * máximo calculável, só trava embaixo em 0 -- não há teto pra respeitar).
+     */
+    public function ajustarValorAtual(Campo $campo, float $delta): float
+    {
+        $this->loadMissing('campos');
+
+        $atual = $this->campos->firstWhere('campo_id', $campo->id)?->valor_atual;
+        $atual = is_numeric($atual) ? (float) $atual : ($this->maximoEfetivo($campo) ?? 0.0);
+        $maximo = $this->maximoEfetivo($campo);
+
+        $novo = max(0.0, $maximo !== null ? min($atual + $delta, $maximo) : $atual + $delta);
+
+        $this->persistirValorAtual($campo, $novo);
+
+        return $novo;
+    }
+
+    /**
+     * Define um valor exato pro atual, sem clamp -- escolha explícita do
+     * usuário sempre vence, mesma filosofia de fórmula destravada (a
+     * sugestão nunca é forçada por cima do que a pessoa escreveu).
+     */
+    public function definirValorAtual(Campo $campo, float $valor): float
+    {
+        $this->persistirValorAtual($campo, $valor);
+
+        return $valor;
+    }
+
+    public function restaurarValorAtualParaMaximo(Campo $campo): float
+    {
+        $maximo = $this->maximoEfetivo($campo) ?? 0.0;
+
+        $this->persistirValorAtual($campo, $maximo);
+
+        return $maximo;
     }
 }

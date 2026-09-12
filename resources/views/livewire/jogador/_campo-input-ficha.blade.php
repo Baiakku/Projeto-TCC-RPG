@@ -127,4 +127,37 @@
         <input type="text" wire:model="valoresCampos.{{ $campo->id }}"
             class="w-full rounded border border-accent/25 bg-white/[.04] px-3 py-2 text-[.88rem] text-parchment focus:border-accent/50 focus:outline-none">
     @endif
+
+    @if ($campo->tipo === 'numero' && $campo->rastreia_atual)
+        {{-- "atual" é independente de modo (livre ou fórmula) -- fica FORA
+             do if/elseif de cima de propósito, pra valer tanto pro numero
+             travado quanto pro destravado/livre (são ramos mutuamente
+             exclusivos ali, mas rastreia_atual não é exclusivo de nenhum
+             deles). "máximo" é o que já apareceu acima (travado/
+             destravado/digitado); o atual é gasto/recuperado na sessão. --}}
+        @php
+            $maximo = ($campo->modo === 'formula' && $campo->formula_travada)
+                ? ($valoresFormulaCalculados[$campo->id] ?? null)
+                : ($valoresCampos[$campo->id] ?? null);
+            $atual = $valoresAtuais[$campo->id] ?? $maximo;
+            $acimaDoMaximo = is_numeric($maximo) && is_numeric($atual) && (float) $atual > (float) $maximo;
+        @endphp
+        <div class="mt-2 rounded border border-accent/15 bg-white/[.02] p-2">
+            <div class="mb-1 flex items-center justify-between text-[.65rem] uppercase tracking-wider text-parchment/40">
+                <span>Atual{{ is_numeric($maximo) ? ' / '.$fmtNum($maximo) : '' }}</span>
+                <button type="button" wire:click="restaurarAtualParaMaximo({{ $campo->id }})" class="underline decoration-dotted hover:text-parchment/70">restaurar ao máximo</button>
+            </div>
+            <div class="flex items-center gap-2">
+                <button type="button" wire:click="ajustarAtual({{ $campo->id }}, -1)" class="rounded border border-accent/25 px-2 py-1 text-parchment/70 hover:text-parchment">-1</button>
+                <span class="min-w-[2.5rem] text-center {{ $acimaDoMaximo ? 'text-ember' : 'text-parchment' }}">{{ $fmtNum((float) ($atual ?? 0)) }}</span>
+                <button type="button" wire:click="ajustarAtual({{ $campo->id }}, 1)" class="rounded border border-accent/25 px-2 py-1 text-parchment/70 hover:text-parchment">+1</button>
+                <input type="number" step="any" wire:model.defer="valoresAtuais.{{ $campo->id }}"
+                    class="w-20 rounded border border-accent/25 bg-white/[.04] px-2 py-1 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                <button type="button" wire:click="definirAtual({{ $campo->id }})" class="rounded border border-accent/25 px-2 py-1 text-[.75rem] text-parchment/70 hover:text-parchment">Definir</button>
+            </div>
+            @if ($acimaDoMaximo)
+                <p class="mt-1 text-[.7rem] text-ember">Atual acima do máximo (o máximo diminuiu depois -- nada foi apagado).</p>
+            @endif
+        </div>
+    @endif
 </div>

@@ -46,6 +46,7 @@ class Campo extends Model
         'formula_travada',
         'orcamento_maximo',
         'orcamento_campo_custo_id',
+        'rastreia_atual',
     ];
 
     protected function casts(): array
@@ -55,6 +56,7 @@ class Campo extends Model
             'necessario'      => 'boolean',
             'multiplo'        => 'boolean',
             'formula_travada' => 'boolean',
+            'rastreia_atual'  => 'boolean',
         ];
     }
 

@@ -23,6 +23,7 @@ class CamposManager extends Component
     public bool $novoFormulaTravada = true;
     public string $novoOrcamentoMaximo = '';    // só usado quando novoModo === 'orcamento' (exige referencia+multiplo)
     public ?int $novoOrcamentoCampoCustoId = null;
+    public bool $novoRastreiaAtual = false;     // exige tipo=numero, só em módulo papel=ficha
 
     // edição inline de um campo já existente
     public ?int $editandoId = null;
@@ -37,6 +38,7 @@ class CamposManager extends Component
     public bool $editFormulaTravada = true;
     public string $editOrcamentoMaximo = '';
     public ?int $editOrcamentoCampoCustoId = null;
+    public bool $editRastreiaAtual = false;
 
     protected function camposQuery()
     {
@@ -94,6 +96,7 @@ class CamposManager extends Component
             'novoModo', 'novoOrcamentoCampoCustoId', $this->novoModo, $this->novoTipo,
             $this->novoMultiplo, $this->novoReferenciaModuloId, $this->novoOrcamentoCampoCustoId,
         );
+        $this->validarRastreiaAtual('novoRastreiaAtual', $this->novoRastreiaAtual, $this->novoTipo);
 
         $proximaOrdem = ($this->modulo->campos()->max('ordem') ?? 0) + 1;
 
@@ -111,11 +114,13 @@ class CamposManager extends Component
             'formula_travada' => $this->novoModo === 'formula' ? $this->novoFormulaTravada : true,
             'orcamento_maximo' => $this->novoModo === 'orcamento' ? (int) $this->novoOrcamentoMaximo : null,
             'orcamento_campo_custo_id' => $this->novoModo === 'orcamento' ? $this->novoOrcamentoCampoCustoId : null,
+            'rastreia_atual' => $this->novoTipo === 'numero' ? $this->novoRastreiaAtual : false,
         ]);
 
         $this->reset([
             'novoNome', 'novoNecessario', 'novoOpcoes', 'novoReferenciaModuloId', 'novoMultiplo',
             'novoModo', 'novoFormula', 'novoFormulaTravada', 'novoOrcamentoMaximo', 'novoOrcamentoCampoCustoId',
+            'novoRastreiaAtual',
         ]);
         $this->novoTipo = 'texto';
     }
@@ -203,6 +208,32 @@ class CamposManager extends Component
         }
     }
 
+    /**
+     * rastreia_atual só faz sentido em cima de tipo=numero (é um "atual"
+     * separado do "máximo" numérico -- não existe "atual" de um texto ou
+     * de uma referência) e só num módulo papel=ficha (o "atual" é gasto/
+     * recuperado durante a sessão de UM personagem; um item de catálogo
+     * não tem uma sessão de jogo pra gastar recurso nenhum).
+     */
+    protected function validarRastreiaAtual(string $propRastreiaAtual, bool $rastreiaAtual, string $tipo): void
+    {
+        if (! $rastreiaAtual) {
+            return;
+        }
+
+        if ($tipo !== Campo::TIPO_NUMERO) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                $propRastreiaAtual => 'Rastrear valor atual só é válido para campos do tipo Número.',
+            ]);
+        }
+
+        if (! $this->modulo->ehFicha()) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                $propRastreiaAtual => 'Rastrear valor atual só é válido em módulos de ficha (atributos do personagem).',
+            ]);
+        }
+    }
+
     protected function parseOpcoes(string $texto): array
     {
         return collect(explode(',', $texto))
@@ -228,6 +259,7 @@ class CamposManager extends Component
         $this->editFormulaTravada = $campo->formula_travada;
         $this->editOrcamentoMaximo = $campo->orcamento_maximo !== null ? (string) $campo->orcamento_maximo : '';
         $this->editOrcamentoCampoCustoId = $campo->orcamento_campo_custo_id;
+        $this->editRastreiaAtual = $campo->rastreia_atual;
     }
 
     public function cancelarEdicao(): void
@@ -257,6 +289,7 @@ class CamposManager extends Component
             'editModo', 'editOrcamentoCampoCustoId', $this->editModo, $this->editTipo,
             $this->editMultiplo, $this->editReferenciaModuloId, $this->editOrcamentoCampoCustoId,
         );
+        $this->validarRastreiaAtual('editRastreiaAtual', $this->editRastreiaAtual, $this->editTipo);
 
         $campo = $this->modulo->campos()->findOrFail($this->editandoId);
 
@@ -272,6 +305,7 @@ class CamposManager extends Component
             'formula_travada' => $this->editModo === 'formula' ? $this->editFormulaTravada : true,
             'orcamento_maximo' => $this->editModo === 'orcamento' ? (int) $this->editOrcamentoMaximo : null,
             'orcamento_campo_custo_id' => $this->editModo === 'orcamento' ? $this->editOrcamentoCampoCustoId : null,
+            'rastreia_atual' => $this->editTipo === Campo::TIPO_NUMERO ? $this->editRastreiaAtual : false,
         ]);
 
         $this->editandoId = null;
