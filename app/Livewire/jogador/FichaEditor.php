@@ -1,0 +1,272 @@
+<?php
+
+namespace App\Livewire\Jogador;
+
+use App\Models\Campo;
+use App\Models\Ficha;
+use App\Models\FichaCampo;
+use App\Models\Modulo;
+use App\Models\ModuloConteudo;
+use App\Support\ResolvedorFormulaCampos;
+use Illuminate\Support\Facades\Auth;
+use Livewire\Component;
+
+/**
+ * Tela de edição de uma ficha -- toda dinâmica a partir dos módulos do
+ * Sistema da ficha, igual o catálogo do Criador é dinâmico a partir dos
+ * Campos de um Módulo. Dois blocos bem separados:
+ *
+ *  - módulos papel=ficha: campos que são atributos da PRÓPRIA ficha
+ *    (ex: Força, Vida, CA) -- guardados em FichaCampo.
+ *  - módulos papel=catalogo: itens que o jogador ESCOLHE (ex: classe,
+ *    raça, magias, itens) -- guardados em FichaConteudo (pivot
+ *    fichas_conteudos, com "level" opcional pra multiclasse/nível).
+ *
+ * Campo::MODO_FORMULA (ver App\Support\ResolvedorFormulaCampos) resolve o
+ * gap de "nenhum valor calculado" pra campos numero -- travado, o campo é
+ * sempre o valor calculado (nunca gravado em FichaCampo, ver
+ * salvarAtributos()); destravado, o jogador continua digitando normalmente
+ * e o valor calculado aparece só como sugestão. Orçamento de pontos e
+ * progressão por nível continuam gaps, ver docs/decisoes-estruturais.md.
+ */
+class FichaEditor extends Component
+{
+    public Ficha $ficha;
+
+    public string $nome = '';
+    public bool $editandoNome = false;
+
+    // valoresCampos[campo_id] = valor atual do atributo (string/bool/array)
+    public array $valoresCampos = [];
+
+    // controles do formulário de "adicionar item" por módulo de catálogo
+    public array $novoConteudoId = []; // [modulo_id => modulo_conteudo_id escolhido]
+    public array $novoNivel = [];      // [modulo_id => nível opcional]
+
+    public function mount(Ficha $ficha): void
+    {
+        $this->autorizar($ficha);
+
+        $this->ficha = $ficha;
+        $this->nome = $ficha->nome;
+        $this->carregarValoresCampos();
+    }
+
+    protected function autorizar(Ficha $ficha): void
+    {
+        abort_if($ficha->jogador_id !== Auth::user()->jogador?->id, 403);
+    }
+
+    protected function carregarValoresCampos(): void
+    {
+        $salvos = $this->ficha->campos()->pluck('valor', 'campo_id');
+
+        foreach ($this->modulosFicha() as $modulo) {
+            foreach ($modulo->campos as $campo) {
+                // formula+travada nunca tem uma linha própria em FichaCampo
+                // (ver salvarAtributos()) -- o valor dele é sempre o
+                // calculado ao vivo (ver valoresFormula(), usado em
+                // render()), então nem faz sentido ter uma entrada aqui.
+                if ($campo->ehFormula() && $campo->formula_travada) {
+                    continue;
+                }
+
+                $bruto = $salvos[$campo->id] ?? null;
+
+                $this->valoresCampos[$campo->id] = match (true) {
+                    $campo->tipo === Campo::TIPO_BOOLEANO => $bruto === '1',
+                    $campo->tipo === Campo::TIPO_REFERENCIA && $campo->multiplo => $bruto ? (json_decode($bruto, true) ?: []) : [],
+                    default => $bruto,
+                };
+            }
+        }
+    }
+
+    /**
+     * Resolve o valor de todo campo modo=formula dos módulos papel=ficha
+     * desta ficha -- ver App\Support\ResolvedorFormulaCampos pela mecânica
+     * (fórmula pode referenciar outra fórmula, com detecção de ciclo; uma
+     * fórmula quebrada em UM campo não afeta os outros, cada erro fica
+     * isolado no campo que falhou).
+     *
+     * @return array{sugestoes: array<int, float>, erros: array<int, string>}
+     */
+    protected function valoresFormula(): array
+    {
+        $todosCampos = $this->modulosFicha()->flatMap(fn (Modulo $m) => $m->campos);
+
+        $valoresBrutosPorNome = [];
+        foreach ($todosCampos as $campo) {
+            $valoresBrutosPorNome[$campo->nome] = $this->valoresCampos[$campo->id] ?? null;
+        }
+
+        return ResolvedorFormulaCampos::resolver($todosCampos, $valoresBrutosPorNome);
+    }
+
+    protected function modulosFicha()
+    {
+        return $this->ficha->sistema->modulos()
+            ->where('papel', Modulo::PAPEL_FICHA)
+            ->where('ativo', true)
+            ->with('campos')
+            ->orderBy('nome')
+            ->get();
+    }
+
+    protected function modulosCatalogo()
+    {
+        return $this->ficha->sistema->modulos()
+            ->where('papel', Modulo::PAPEL_CATALOGO)
+            ->where('ativo', true)
+            ->orderBy('nome')
+            ->get();
+    }
+
+    // ── nome ─────────────────────────────────────────────────────────────────
+
+    public function iniciarEdicaoNome(): void
+    {
+        $this->editandoNome = true;
+    }
+
+    public function salvarNome(): void
+    {
+        $validated = $this->validate(['nome' => ['required', 'string', 'min:2', 'max:100']]);
+
+        $this->ficha->update(['nome' => $validated['nome']]);
+        $this->editandoNome = false;
+    }
+
+    // ── atributos (módulos papel=ficha) ─────────────────────────────────────
+
+    /**
+     * Salva TODOS os atributos de uma vez -- mesmo padrão de
+     * ConteudoController::montarDataJson, só que gravando em FichaCampo (1
+     * linha por campo) em vez de um único data_json.
+     */
+    public function salvarAtributos(): void
+    {
+        foreach ($this->modulosFicha() as $modulo) {
+            foreach ($modulo->campos as $campo) {
+                // formula+travada nunca é gravado -- é sempre o valor
+                // calculado, recomputado em render() a partir dos outros
+                // campos. Se o campo tinha uma linha salva de antes de
+                // virar fórmula travada, apaga (mesmo padrão de "apaga se
+                // ficou null" logo abaixo).
+                if ($campo->ehFormula() && $campo->formula_travada) {
+                    FichaCampo::where('ficha_id', $this->ficha->id)->where('campo_id', $campo->id)->delete();
+                    continue;
+                }
+
+                $bruto = $this->valoresCampos[$campo->id] ?? null;
+
+                $valor = match ($campo->tipo) {
+                    Campo::TIPO_BOOLEANO => $bruto ? '1' : '0',
+                    Campo::TIPO_NUMERO   => ($bruto !== null && $bruto !== '') ? (string) (float) $bruto : null,
+                    Campo::TIPO_REFERENCIA => $campo->multiplo
+                        ? (empty($bruto) ? null : json_encode(array_values(array_filter(array_map('intval', (array) $bruto)))))
+                        : (($bruto !== null && $bruto !== '') ? (string) (int) $bruto : null),
+                    default => ($bruto !== null && $bruto !== '') ? (string) $bruto : null,
+                };
+
+                if ($valor === null) {
+                    FichaCampo::where('ficha_id', $this->ficha->id)->where('campo_id', $campo->id)->delete();
+                    continue;
+                }
+
+                FichaCampo::updateOrCreate(
+                    ['ficha_id' => $this->ficha->id, 'campo_id' => $campo->id],
+                    ['valor' => $valor]
+                );
+            }
+        }
+
+        $this->dispatch('atributos-salvos');
+    }
+
+    // ── conteúdos escolhidos (módulos papel=catalogo) ───────────────────────
+
+    /**
+     * Só deixa escolher itens PÚBLICOS do catálogo -- "privado"/"campanha"
+     * são do criador/mestre, o jogador comum (fora do fluxo de sessão) não
+     * tem como saber se pode ver aqueles. Ver docs/decisoes-estruturais.md.
+     */
+    public function adicionarConteudo(int $moduloId): void
+    {
+        $conteudoId = $this->novoConteudoId[$moduloId] ?? null;
+
+        if (! $conteudoId) {
+            return;
+        }
+
+        $modulo = $this->ficha->sistema->modulos()->where('papel', Modulo::PAPEL_CATALOGO)->findOrFail($moduloId);
+        $conteudo = $modulo->conteudos()->where('visibilidade', ModuloConteudo::VISIBILIDADE_PUBLICO)->findOrFail($conteudoId);
+
+        if (! $this->ficha->conteudos()->where('modulo_conteudo_id', $conteudo->id)->exists()) {
+            $nivel = $this->novoNivel[$moduloId] ?? null;
+
+            $this->ficha->conteudos()->attach($conteudo->id, [
+                'level' => ($nivel !== null && $nivel !== '') ? (int) $nivel : null,
+            ]);
+        }
+
+        unset($this->novoConteudoId[$moduloId], $this->novoNivel[$moduloId]);
+    }
+
+    public function removerConteudo(int $conteudoId): void
+    {
+        $this->ficha->conteudos()->detach($conteudoId);
+    }
+
+    public function atualizarNivel(int $conteudoId, $nivel): void
+    {
+        $this->ficha->conteudos()->updateExistingPivot($conteudoId, [
+            'level' => ($nivel !== null && $nivel !== '') ? (int) $nivel : null,
+        ]);
+    }
+
+    public function render()
+    {
+        $modulosFicha = $this->modulosFicha();
+        $modulosCatalogo = $this->modulosCatalogo();
+
+        $fichaConteudosPorModulo = $this->ficha->conteudos()->orderBy('nome')->get()->groupBy('modulo_id');
+
+        $conteudosDisponiveisPorModulo = [];
+        foreach ($modulosCatalogo as $modulo) {
+            $jaEscolhidosIds = ($fichaConteudosPorModulo[$modulo->id] ?? collect())->pluck('id');
+
+            $conteudosDisponiveisPorModulo[$modulo->id] = $modulo->conteudos()
+                ->where('visibilidade', ModuloConteudo::VISIBILIDADE_PUBLICO)
+                ->whereNotIn('id', $jaEscolhidosIds)
+                ->orderBy('nome')
+                ->get(['id', 'nome']);
+        }
+
+        // opções pra campo tipo "referencia" que apareça como atributo da
+        // própria ficha (raro, mas o tipo é genérico -- ex: "Divindade").
+        $opcoesReferenciaPorCampo = [];
+        foreach ($modulosFicha as $modulo) {
+            foreach ($modulo->campos as $campo) {
+                if ($campo->tipo === Campo::TIPO_REFERENCIA && $campo->referencia_modulo_id) {
+                    $opcoesReferenciaPorCampo[$campo->id] = ModuloConteudo::where('modulo_id', $campo->referencia_modulo_id)
+                        ->where('visibilidade', ModuloConteudo::VISIBILIDADE_PUBLICO)
+                        ->orderBy('nome')
+                        ->get(['id', 'nome']);
+                }
+            }
+        }
+
+        $formula = $this->valoresFormula();
+
+        return view('livewire.jogador.ficha-editor', [
+            'modulosFicha' => $modulosFicha,
+            'modulosCatalogo' => $modulosCatalogo,
+            'fichaConteudosPorModulo' => $fichaConteudosPorModulo,
+            'conteudosDisponiveisPorModulo' => $conteudosDisponiveisPorModulo,
+            'opcoesReferenciaPorCampo' => $opcoesReferenciaPorCampo,
+            'valoresFormulaCalculados' => $formula['sugestoes'],
+            'errosFormula' => $formula['erros'],
+        ]);
+    }
+}

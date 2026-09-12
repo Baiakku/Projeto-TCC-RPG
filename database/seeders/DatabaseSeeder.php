@@ -6,6 +6,7 @@ use App\Models\Campanha;
 use App\Models\CampanhaJogador;
 use App\Models\Criador;
 use App\Models\Ficha;
+use App\Models\FichaCampo;
 use App\Models\Jogador;
 use App\Models\Mestre;
 use App\Models\Modulo;
@@ -139,13 +140,16 @@ class DatabaseSeeder extends Seeder
             return $modulo;
         };
 
-        // Adicionado 'Druida' -- precisamos dele pro personagem Brenn, do Jogador
-        $dydClasses = $criarModulo($dyd, 'classes', ['Guerreiro', 'Mago', 'Ladino', 'Clérigo', 'Bárbaro', 'Bardo', 'Druida']);
-        $dydRacas   = $criarModulo($dyd, 'racas', ['Humano', 'Elfo', 'Anão', 'Halfling', 'Meio-Orc']);
-        $criarModulo($dyd, 'magias', ['Bola de Fogo', 'Mísseis Mágicos', 'Cura em Massa', 'Escudo Arcano', 'Teia', 'Invisibilidade', 'Relâmpago']);
-        $criarModulo($dyd, 'itens', ['Espada Longa +1', 'Poção de Cura', 'Manto Élfico', 'Anel de Proteção', 'Pergaminho de Identificar']);
-        $criarModulo($dyd, 'condicoes', ['Envenenado', 'Atordoado', 'Paralisado', 'Caído']);
-        $criarModulo($dyd, 'criaturas', ['Vampiro Ancestral', 'Lobo Sombrio', 'Zumbi Errante', 'Dragão Jovem Vermelho', 'Espectro', 'Aranha Gigante', 'Esqueleto Guerreiro']);
+        // D&D 5e é o sistema de referência da plataforma -- estrutura completa
+        // (atributos de ficha, campos de verdade em cada módulo de catálogo,
+        // classe ligada às magias iniciais via Campo::TIPO_REFERENCIA) num
+        // seeder dedicado. Ver database/seeders/DndSistemaSeeder.php e
+        // docs/decisoes-estruturais.md.
+        $dydModulos = (new DndSistemaSeeder())->seed($dyd, $criador);
+        $dydClasses = $dydModulos['classes'];
+        $dydRacas   = $dydModulos['racas'];
+        $dydMagias  = $dydModulos['magias'];
+        $dydAntecedentes = $dydModulos['antecedentes'];
 
         $criarModulo($sistemaTormenta, 'classes', ['Guerreiro', 'Arcanista', 'Ladino', 'Nobre', 'Bárbaro']);
         $criarModulo($sistemaTormenta, 'racas', ['Humano', 'Anão', 'Elfo', 'Golem', 'Lefou']);
@@ -166,17 +170,53 @@ class DatabaseSeeder extends Seeder
             ->where('nome', $nome)
             ->first();
 
+        // preenche Atributos + Combate (módulos papel=ficha) de um personagem
+        // de uma vez -- mesmo formato que App\Livewire\Jogador\FichaEditor
+        // grava (1 linha por campo, valor sempre string).
+        $preencherFicha = function (Ficha $ficha, array $atributos, array $combate) use ($dydModulos) {
+            $camposAtributos = $dydModulos['atributos']->campos->keyBy('nome');
+            $camposCombate   = $dydModulos['combate']->campos->keyBy('nome');
+
+            foreach ($atributos as $nome => $valor) {
+                FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $camposAtributos[$nome]->id, 'valor' => (string) $valor]);
+            }
+
+            foreach ($combate as $nome => $valor) {
+                FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $camposCombate[$nome]->id, 'valor' => is_bool($valor) ? ($valor ? '1' : '0') : (string) $valor]);
+            }
+        };
+
         $aldric = Ficha::create(['jogador_id' => $jogador->id, 'nome' => 'Aldric', 'sistema_id' => $dyd->id]);
         $aldric->conteudos()->attach($buscarConteudo($dydClasses, 'Guerreiro')->id, ['level' => 7]);
         $aldric->conteudos()->attach($buscarConteudo($dydRacas, 'Elfo')->id);
+        $aldric->conteudos()->attach($buscarConteudo($dydAntecedentes, 'Soldado')->id);
+        $preencherFicha(
+            $aldric,
+            ['Força' => 18, 'Destreza' => 14, 'Constituição' => 16, 'Inteligência' => 10, 'Sabedoria' => 12, 'Carisma' => 8],
+            ['Pontos de Vida' => 68, 'Pontos de Vida Máximos' => 68, 'Classe de Armadura' => 18, 'Iniciativa' => 2, 'Deslocamento (m)' => 9, 'Bônus de Proficiência' => 3, 'Inspiração' => false]
+        );
 
         $sylaveth = Ficha::create(['jogador_id' => $jogador->id, 'nome' => 'Sylaveth', 'sistema_id' => $dyd->id]);
         $sylaveth->conteudos()->attach($buscarConteudo($dydClasses, 'Mago')->id, ['level' => 5]);
         $sylaveth->conteudos()->attach($buscarConteudo($dydRacas, 'Humano')->id);
+        $sylaveth->conteudos()->attach($buscarConteudo($dydAntecedentes, 'Sábio')->id);
+        $sylaveth->conteudos()->attach($buscarConteudo($dydMagias, 'Bola de Fogo')->id);
+        $sylaveth->conteudos()->attach($buscarConteudo($dydMagias, 'Mísseis Mágicos')->id);
+        $preencherFicha(
+            $sylaveth,
+            ['Força' => 8, 'Destreza' => 14, 'Constituição' => 12, 'Inteligência' => 18, 'Sabedoria' => 10, 'Carisma' => 12],
+            ['Pontos de Vida' => 27, 'Pontos de Vida Máximos' => 27, 'Classe de Armadura' => 12, 'Iniciativa' => 2, 'Deslocamento (m)' => 9, 'Bônus de Proficiência' => 3, 'Inspiração' => true]
+        );
 
         $brenn = Ficha::create(['jogador_id' => $jogador->id, 'nome' => 'Brenn', 'sistema_id' => $dyd->id]);
         $brenn->conteudos()->attach($buscarConteudo($dydClasses, 'Druida')->id, ['level' => 3]);
         $brenn->conteudos()->attach($buscarConteudo($dydRacas, 'Anão')->id);
+        $brenn->conteudos()->attach($buscarConteudo($dydAntecedentes, 'Herói do Povo')->id);
+        $preencherFicha(
+            $brenn,
+            ['Força' => 10, 'Destreza' => 12, 'Constituição' => 16, 'Inteligência' => 10, 'Sabedoria' => 16, 'Carisma' => 8],
+            ['Pontos de Vida' => 24, 'Pontos de Vida Máximos' => 24, 'Classe de Armadura' => 14, 'Iniciativa' => 1, 'Deslocamento (m)' => 7.5, 'Bônus de Proficiência' => 2, 'Inspiração' => false]
+        );
 
         // 4º personagem (mantido do arquivo original, agora completa o total de 4)
         Ficha::create(['jogador_id' => $jogador->id, 'nome' => 'HIM', 'sistema_id' => $kriger->id]);

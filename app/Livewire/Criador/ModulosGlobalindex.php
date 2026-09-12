@@ -3,6 +3,7 @@
 namespace App\Livewire\Criador;
 
 use App\Models\Modulo;
+use App\Models\Sistema;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Component;
 
@@ -16,7 +17,7 @@ class ModulosGlobalIndex extends Component
     {
         $criador = Auth::user()->criador;
 
-        $q = Modulo::whereHas('sistema', fn ($s) => $s->where('criador_id', $criador->id))
+        $q = Modulo::whereIn('sistema_id', $criador->sistemaIdsEditaveis())
             ->withCount(['conteudos', 'campos'])
             ->with('sistema:id,nome')
             ->orderBy('nome');
@@ -54,7 +55,7 @@ class ModulosGlobalIndex extends Component
 
         return view('livewire.criador.modulos-global-index', [
             'modulos'  => $this->query()->get(),
-            'sistemas' => $criador->sistemas()->orderBy('nome')->get(['id', 'nome']),
+            'sistemas' => Sistema::whereIn('id', $criador->sistemaIdsEditaveis())->orderBy('nome')->get(['id', 'nome']),
         ]);
     }
 }

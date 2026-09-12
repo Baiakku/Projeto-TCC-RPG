@@ -42,6 +42,17 @@
                 @enderror
             </div>
 
+            <div class="min-w-[220px]">
+                <label for="papel" class="mb-1.5 block font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">
+                    Tipo
+                </label>
+                <select id="papel" name="papel"
+                    class="w-full rounded border border-accent/25 bg-white/[.04] px-3.5 py-2.5 text-parchment focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/10">
+                    <option value="catalogo" class="bg-ink" {{ old('papel', $modulo->papel) === 'catalogo' ? 'selected' : '' }}>Catálogo</option>
+                    <option value="ficha" class="bg-ink" {{ old('papel', $modulo->papel) === 'ficha' ? 'selected' : '' }}>Atributos da Ficha</option>
+                </select>
+            </div>
+
             <label class="flex cursor-pointer items-center gap-3 pb-2.5">
                 <span class="relative">
                     <input type="checkbox" name="ativo" value="1" class="peer sr-only" {{ old('ativo', $modulo->ativo) ? 'checked' : '' }}>
@@ -69,18 +80,27 @@
 
     <livewire:criador.campos-manager :modulo="$modulo" />
 
-    <div class="mt-6 flex items-center justify-between rounded border border-accent/20 bg-ink/60 p-5 backdrop-blur-sm">
-        <div>
-            <div class="font-heading text-[.9rem] text-parchment">Catálogo de Conteúdo</div>
-            <div class="text-[.8rem] text-parchment/40">
-                {{ $modulo->conteudos()->count() }} {{ Str::plural('item', $modulo->conteudos()->count()) }} cadastrado{{ $modulo->conteudos()->count() != 1 ? 's' : '' }}
+    @if ($modulo->ehCatalogo())
+        <div class="mt-6 flex items-center justify-between rounded border border-accent/20 bg-ink/60 p-5 backdrop-blur-sm">
+            <div>
+                <div class="font-heading text-[.9rem] text-parchment">Catálogo de Conteúdo</div>
+                <div class="text-[.8rem] text-parchment/40">
+                    {{ $modulo->conteudos()->count() }} {{ Str::plural('item', $modulo->conteudos()->count()) }} cadastrado{{ $modulo->conteudos()->count() != 1 ? 's' : '' }}
+                </div>
             </div>
+            <a href="{{ route('criador.sistemas.modulos.conteudos.index', [$sistema, $modulo]) }}"
+               class="rounded border border-accent/50 px-4 py-2 font-heading text-[.68rem] uppercase tracking-wider text-accent no-underline transition-colors hover:bg-accent/10">
+                Ver Catálogo →
+            </a>
         </div>
-        <a href="{{ route('criador.sistemas.modulos.conteudos.index', [$sistema, $modulo]) }}"
-           class="rounded border border-accent/50 px-4 py-2 font-heading text-[.68rem] uppercase tracking-wider text-accent no-underline transition-colors hover:bg-accent/10">
-            Ver Catálogo →
-        </a>
-    </div>
+    @else
+        <div class="mt-6 rounded border border-accent/20 bg-ink/60 p-5 backdrop-blur-sm">
+            <div class="font-heading text-[.9rem] text-parchment">Atributos da Ficha</div>
+            <p class="mt-1 text-[.8rem] text-parchment/40">
+                Este módulo não tem catálogo -- os campos definidos acima aparecem direto na ficha de qualquer personagem que use o sistema "{{ $sistema->nome }}".
+            </p>
+        </div>
+    @endif
 
     <x-modal-confirm title="Excluir Módulo" confirm-label="Sim, excluir">
         Tem certeza que deseja excluir <strong class="text-parchment" x-text="nome"></strong>?

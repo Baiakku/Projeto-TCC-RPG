@@ -1,6 +1,10 @@
 {{-- resources/views/mestre/nav.blade.php --}}
 {{-- Incluído dentro do <x-slot:nav> de toda tela do Mestre, via @include('mestre.nav') --}}
 
+@php
+    $sessaoAtivaMestre = auth()->user()->mestre?->sessaoAtiva();
+@endphp
+
 <x-nav-section>Geral</x-nav-section>
 <x-nav-item route="mestre.painel">
     <x-slot:icon>
@@ -33,6 +37,17 @@
 </x-nav-item>
 
 <x-nav-section>Mesa Virtual</x-nav-section>
+@if ($sessaoAtivaMestre)
+    <x-nav-item
+        href="{{ route('mestre.campanhas.sessoes.mesa', [$sessaoAtivaMestre->campanha_id, $sessaoAtivaMestre->id]) }}"
+        route-pattern="mestre.campanhas.sessoes.mesa"
+    >
+        <x-slot:icon>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/></svg>
+        </x-slot:icon>
+        Sessão Ativa
+    </x-nav-item>
+@endif
 <x-nav-item route="mestre.layouts.index" route-pattern="mestre.layouts.index,mestre.layouts.create,mestre.layouts.edit">
     <x-slot:icon>
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="1.5" width="13" height="13" rx="1"/><path d="M1.5 6h13M6 6v8.5"/></svg>

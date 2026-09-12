@@ -6,11 +6,20 @@
 
     @php
         $tipoLabels = [
-            'texto'    => 'Texto',
-            'numero'   => 'Número',
-            'lista'    => 'Lista de opções',
-            'booleano' => 'Sim / Não',
-            'dado'     => 'Dado (ex: 1d6)',
+            'texto'      => 'Texto',
+            'numero'     => 'Número',
+            'lista'      => 'Lista de opções',
+            'booleano'   => 'Sim / Não',
+            'dado'       => 'Dado (ex: 1d6)',
+            'referencia' => 'Referência a outro módulo',
+        ];
+
+        // Só aparece pra campos tipo=numero (ver CamposManager::
+        // validarModoFormula() -- calcular um texto/lista/referência não
+        // faz sentido).
+        $modoLabels = [
+            'livre'   => 'Livre (jogador digita)',
+            'formula' => 'Fórmula (calculado)',
         ];
     @endphp
 
@@ -45,6 +54,51 @@
                             @if ($editTipo === 'lista')
                                 <input type="text" wire:model="editOpcoes" placeholder="opção 1, opção 2, opção 3..."
                                     class="w-full rounded border border-accent/30 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+                            @endif
+
+                            @if ($editTipo === 'referencia')
+                                <select wire:model="editReferenciaModuloId"
+                                    class="rounded border border-accent/30 bg-white/[.04] px-2.5 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                                    <option value="" class="bg-ink">Referencia qual módulo?</option>
+                                    @foreach ($modulosDisponiveis as $moduloOpcao)
+                                        <option value="{{ $moduloOpcao->id }}" class="bg-ink">{{ $moduloOpcao->nome }}</option>
+                                    @endforeach
+                                </select>
+                                <label class="flex items-center gap-1.5 text-[.8rem] text-parchment/50">
+                                    <input type="checkbox" wire:model="editMultiplo" class="rounded border-white/20 bg-white/5 text-accent focus:ring-accent/30">
+                                    Permite mais de um
+                                </label>
+                                @error('editReferenciaModuloId') <span class="w-full text-[.75rem] text-red-400">{{ $message }}</span> @enderror
+                            @endif
+
+                            @if ($editTipo === 'numero')
+                                <select wire:model.live="editModo"
+                                    class="rounded border border-accent/30 bg-white/[.04] px-2.5 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                                    @foreach ($modoLabels as $valor => $label)
+                                        <option value="{{ $valor }}" class="bg-ink">{{ $label }}</option>
+                                    @endforeach
+                                </select>
+
+                                @if ($editModo === 'formula')
+                                    <textarea wire:model="editFormula" rows="2" placeholder="ex: piso((destreza - 10) / 2)"
+                                        class="w-full rounded border border-accent/30 bg-white/[.04] px-3 py-1.5 font-mono text-[.82rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none"></textarea>
+                                    @if ($modulo->ehFicha())
+                                        {{-- só faz sentido "destravar" numa ficha (o JOGADOR decide se
+                                             usa a sugestão ou digita outra coisa) -- item de catálogo não
+                                             tem jogador nenhum preenchendo, é sempre calculado. --}}
+                                        <label class="flex items-center gap-1.5 text-[.8rem] text-parchment/50">
+                                            <input type="checkbox" wire:model="editFormulaTravada" class="rounded border-white/20 bg-white/5 text-accent focus:ring-accent/30">
+                                            Travar valor (jogador não digita por cima)
+                                        </label>
+                                    @endif
+                                    @error('editFormula') <span class="w-full text-[.75rem] text-red-400">{{ $message }}</span> @enderror
+                                    @if ($variaveisDisponiveis->isNotEmpty())
+                                        <p class="w-full text-[.72rem] text-parchment/30">
+                                            Nomes disponíveis: {{ $variaveisDisponiveis->pluck('slug')->implode(', ') }}
+                                        </p>
+                                    @endif
+                                @endif
+                                @error('editModo') <span class="w-full text-[.75rem] text-red-400">{{ $message }}</span> @enderror
                             @endif
 
                             <div class="ml-auto flex gap-2">
@@ -85,6 +139,21 @@
 
                             @if ($campo->tipo === 'lista' && $campo->opcoes_json)
                                 <span class="text-[.75rem] text-parchment/30">{{ implode(' · ', $campo->opcoes_json) }}</span>
+                            @endif
+
+                            @if ($campo->tipo === 'referencia')
+                                <span class="text-[.75rem] text-parchment/30">
+                                    → {{ $campo->referenciaModulo?->nome ?? '?' }}{{ $campo->multiplo ? ' (múltiplo)' : '' }}
+                                </span>
+                            @endif
+
+                            @if ($campo->ehFormula())
+                                <span class="rounded-full border border-lore/25 bg-lore/10 px-2.5 py-0.5 font-heading text-[.6rem] uppercase tracking-wider text-lore/80">
+                                    {{ $campo->formula_travada ? 'Calculado' : 'Calculado (editável)' }}
+                                </span>
+                                <span class="max-w-[220px] truncate text-[.72rem] text-parchment/30" title="{{ $campo->formula }}">
+                                    {{ $campo->formula }}
+                                </span>
                             @endif
 
                             <div class="ml-auto flex items-center gap-1.5">
@@ -131,6 +200,51 @@
             @if ($novoTipo === 'lista')
                 <input type="text" wire:model="novoOpcoes" placeholder="opção 1, opção 2, opção 3..."
                     class="w-full rounded border border-accent/25 bg-white/[.04] px-3 py-2 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+            @endif
+
+            @if ($novoTipo === 'referencia')
+                <select wire:model="novoReferenciaModuloId"
+                    class="rounded border border-accent/25 bg-white/[.04] px-2.5 py-2 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                    <option value="" class="bg-ink">Referencia qual módulo?</option>
+                    @foreach ($modulosDisponiveis as $moduloOpcao)
+                        <option value="{{ $moduloOpcao->id }}" class="bg-ink">{{ $moduloOpcao->nome }}</option>
+                    @endforeach
+                </select>
+                <label class="flex items-center gap-1.5 text-[.8rem] text-parchment/50">
+                    <input type="checkbox" wire:model="novoMultiplo" class="rounded border-white/20 bg-white/5 text-accent focus:ring-accent/30">
+                    Permite mais de um
+                </label>
+                @error('novoReferenciaModuloId') <span class="w-full text-[.78rem] text-red-400">{{ $message }}</span> @enderror
+            @endif
+
+            @if ($novoTipo === 'numero')
+                <select wire:model.live="novoModo"
+                    class="rounded border border-accent/25 bg-white/[.04] px-2.5 py-2 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                    @foreach ($modoLabels as $valor => $label)
+                        <option value="{{ $valor }}" class="bg-ink">{{ $label }}</option>
+                    @endforeach
+                </select>
+
+                @if ($novoModo === 'formula')
+                    <textarea wire:model="novoFormula" rows="2" placeholder="ex: piso((destreza - 10) / 2)"
+                        class="w-full rounded border border-accent/25 bg-white/[.04] px-3 py-2 font-mono text-[.82rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none"></textarea>
+                    @if ($modulo->ehFicha())
+                        {{-- só faz sentido "destravar" numa ficha (o JOGADOR decide se usa a
+                             sugestão ou digita outra coisa) -- item de catálogo não tem
+                             jogador nenhum preenchendo, é sempre calculado. --}}
+                        <label class="flex items-center gap-1.5 text-[.8rem] text-parchment/50">
+                            <input type="checkbox" wire:model="novoFormulaTravada" class="rounded border-white/20 bg-white/5 text-accent focus:ring-accent/30">
+                            Travar valor (jogador não digita por cima)
+                        </label>
+                    @endif
+                    @error('novoFormula') <span class="w-full text-[.78rem] text-red-400">{{ $message }}</span> @enderror
+                    @if ($variaveisDisponiveis->isNotEmpty())
+                        <p class="w-full text-[.72rem] text-parchment/30">
+                            Nomes disponíveis: {{ $variaveisDisponiveis->pluck('slug')->implode(', ') }}
+                        </p>
+                    @endif
+                @endif
+                @error('novoModo') <span class="w-full text-[.78rem] text-red-400">{{ $message }}</span> @enderror
             @endif
 
             @error('novoNome')

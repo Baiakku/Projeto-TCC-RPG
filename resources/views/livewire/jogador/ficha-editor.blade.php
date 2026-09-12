@@ -1,0 +1,119 @@
+<div>
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+        <div class="flex items-center gap-3">
+            <a href="{{ route('jogador.personagens.index') }}" class="text-parchment/40 no-underline hover:text-parchment" title="Voltar pra Meus Personagens">
+                <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 3L5 8l5 5"/></svg>
+            </a>
+
+            @if ($editandoNome)
+                <input type="text" wire:model="nome" wire:keydown.enter="salvarNome" maxlength="100"
+                    class="rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.9rem] text-parchment focus:border-accent/50 focus:outline-none">
+                <button type="button" wire:click="salvarNome"
+                    class="rounded border border-accent/50 bg-accent/15 px-3 py-1.5 font-heading text-[.62rem] uppercase tracking-wider text-accent hover:bg-accent/25">
+                    Salvar
+                </button>
+                <button type="button" wire:click="$set('editandoNome', false)"
+                    class="rounded border border-white/15 px-3 py-1.5 font-heading text-[.62rem] uppercase tracking-wider text-parchment/50 hover:text-parchment">
+                    Cancelar
+                </button>
+                @error('nome') <span class="text-[.75rem] text-ember">{{ $message }}</span> @enderror
+            @else
+                <h1 class="font-heading text-xl text-parchment">{{ $ficha->nome }}</h1>
+                <button type="button" wire:click="iniciarEdicaoNome" title="Renomear"
+                    class="text-parchment/30 hover:text-parchment/70">
+                    <svg class="h-3.5 w-3.5" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M8.5 2l2.5 2.5-7 7H1.5v-2.5l7-7z"/>
+                    </svg>
+                </button>
+            @endif
+        </div>
+
+        <span class="rounded-full border border-accent/20 bg-accent/10 px-3 py-1 font-heading text-[.62rem] uppercase tracking-wider text-accent/80">
+            {{ $ficha->sistema->nome }}
+        </span>
+    </div>
+
+    @if ($modulosFicha->isEmpty() && $modulosCatalogo->isEmpty())
+        <p class="rounded border border-dashed border-parchment/10 p-8 text-center italic text-parchment/30">
+            O sistema "{{ $ficha->sistema->nome }}" ainda não tem nenhum módulo definido.
+        </p>
+    @endif
+
+    {{-- ── atributos (módulos papel=ficha) ── --}}
+    @if ($modulosFicha->isNotEmpty())
+        <div x-data="{ salvo: false }" x-on:atributos-salvos.window="salvo = true; setTimeout(() => salvo = false, 2000)"
+            class="mb-4 rounded border border-accent/20 bg-ink/60 p-6 backdrop-blur-sm">
+            @foreach ($modulosFicha as $modulo)
+                <div class="mb-5 last:mb-0">
+                    <h2 class="mb-3 font-heading text-[.75rem] uppercase tracking-[.15em] text-accent/60">{{ $modulo->nome }}</h2>
+
+                    @if ($modulo->campos->isEmpty())
+                        <p class="text-[.8rem] italic text-parchment/25">Nenhum campo definido nesse módulo ainda.</p>
+                    @else
+                        <div class="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
+                            @foreach ($modulo->campos as $campo)
+                                @include('livewire.jogador._campo-input-ficha', ['campo' => $campo])
+                            @endforeach
+                        </div>
+                    @endif
+                </div>
+            @endforeach
+
+            <div class="mt-4 flex items-center gap-3 border-t border-white/10 pt-4">
+                <button type="button" wire:click="salvarAtributos"
+                    class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-5 py-2 font-heading text-[.68rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
+                    Salvar Atributos
+                </button>
+                <span x-show="salvo" x-cloak x-transition class="text-[.8rem] text-emerald-300">Salvo!</span>
+            </div>
+        </div>
+    @endif
+
+    {{-- ── conteúdos escolhidos (módulos papel=catalogo) ── --}}
+    @foreach ($modulosCatalogo as $modulo)
+        @php $escolhidos = $fichaConteudosPorModulo[$modulo->id] ?? collect(); @endphp
+        <div class="mb-4 rounded border border-accent/20 bg-ink/60 p-6 backdrop-blur-sm" wire:key="modulo-catalogo-{{ $modulo->id }}">
+            <h2 class="mb-3 font-heading text-[.75rem] uppercase tracking-[.15em] text-accent/60">{{ $modulo->nome }}</h2>
+
+            @if ($escolhidos->isNotEmpty())
+                <div class="mb-3 flex flex-col gap-1.5">
+                    @foreach ($escolhidos as $conteudo)
+                        <div wire:key="escolhido-{{ $conteudo->id }}" class="flex flex-wrap items-center gap-2 rounded border border-white/10 bg-white/[.03] px-3 py-1.5">
+                            <span class="flex-1 truncate text-[.85rem] text-parchment/85">{{ $conteudo->nome }}</span>
+                            <input type="number" min="1" value="{{ $conteudo->pivot->level }}" placeholder="nível"
+                                wire:change="atualizarNivel({{ $conteudo->id }}, $event.target.value)"
+                                class="w-20 rounded border border-accent/25 bg-white/[.04] px-2 py-1 text-center text-[.82rem] text-parchment focus:border-accent/50 focus:outline-none">
+                            <button type="button" wire:click="removerConteudo({{ $conteudo->id }})"
+                                class="text-[.7rem] text-parchment/35 underline decoration-dotted hover:text-ember">
+                                remover
+                            </button>
+                        </div>
+                    @endforeach
+                </div>
+            @endif
+
+            @php $disponiveis = $conteudosDisponiveisPorModulo[$modulo->id] ?? collect(); @endphp
+            @if ($disponiveis->isEmpty())
+                <p class="text-[.8rem] italic text-parchment/25">
+                    {{ $escolhidos->isEmpty() ? 'Nenhum item público nesse módulo ainda.' : 'Todos os itens públicos já foram escolhidos.' }}
+                </p>
+            @else
+                <div class="flex flex-wrap items-center gap-2">
+                    <select wire:model="novoConteudoId.{{ $modulo->id }}"
+                        class="min-w-[180px] flex-1 rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                        <option value="" class="bg-ink">Selecione...</option>
+                        @foreach ($disponiveis as $opcao)
+                            <option value="{{ $opcao->id }}" class="bg-ink">{{ $opcao->nome }}</option>
+                        @endforeach
+                    </select>
+                    <input type="number" min="1" wire:model="novoNivel.{{ $modulo->id }}" placeholder="nível (opcional)"
+                        class="w-32 rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+                    <button type="button" wire:click="adicionarConteudo({{ $modulo->id }})"
+                        class="shrink-0 rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
+                        Adicionar
+                    </button>
+                </div>
+            @endif
+        </div>
+    @endforeach
+</div>

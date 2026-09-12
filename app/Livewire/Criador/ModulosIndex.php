@@ -66,6 +66,12 @@ class ModulosIndex extends Component
             return;
         }
 
+        if ($modulo->referenciadoPorCampos()->exists()) {
+            $this->confirmandoExclusaoId = null;
+            session()->flash('erro', 'Não é possível excluir: um campo de outro módulo faz referência a este.');
+            return;
+        }
+
         $nome = $modulo->nome;
         $modulo->delete();
 

@@ -1,0 +1,373 @@
+# Decisões estruturais
+
+Este arquivo registra mudanças na **estrutura de dados/domínio** do projeto
+(migrations, models, relações) e o *porquê* de cada uma -- não é changelog de
+feature, é o histórico de "por que o schema é assim". Editar sempre que uma
+mudança estrutural for feita, não só quando "der tempo".
+
+Contexto do projeto: a plataforma precisa suportar **a maioria dos sistemas
+d20** (D&D 5e é só o mais comum, não o único), então toda decisão aqui evita
+travar conceitos específicos de um sistema -- "classes", "raças", "magias"
+são convenções de nome que o Criador escolhe, nunca uma tabela ou coluna
+fixa.
+
+---
+
+## 2026-09-11 -- Atalho "Sessão Ativa" no menu do Mestre (+ correção de menu duplicado)
+
+**O que mudou:** `Mestre::sessaoAtiva()` -- pega a sessão mais recente (de
+qualquer campanha desse mestre) que ainda não foi encerrada
+(`Sessao::scopeAtivasParaMestre()`: preparando/aguardando/em_andamento).
+`resources/views/mestre/nav.blade.php` ganhou um item "Sessão Ativa" logo
+no topo da seção "Mesa Virtual", só aparece quando existe uma, e leva direto
+pra `mestre.campanhas.sessoes.mesa` daquela sessão -- sem precisar navegar
+campanha → sessão → mesa toda vez. `x-nav-item` (`resources/views/
+components/nav-item.blade.php`) ganhou suporte a `route-pattern` também
+quando usado com `href` (link calculado na mão, necessário aqui porque a
+rota da mesa exige `{campanha}` e `{sessao}` -- `route()` sozinho não
+aceita isso sem os parâmetros); antes disso `route-pattern` só funcionava
+combinado com `route`, nunca com `href`.
+
+**Bug real encontrado no caminho:** `resources/views/mestre/painel.blade.php`
+tinha uma cópia inteira do menu lateral colada direto no `<x-slot:nav>`, em
+vez de `@include('mestre.nav')` como todas as outras telas do mestre --
+cópia desatualizada, sem a seção "Mesa Virtual" (nem "Meus Layouts" nem
+"Explorar Layouts" apareciam nunca no Painel, só nas outras páginas).
+Corrigido trocando pelo mesmo `@include('mestre.nav')` usado em todo o
+resto -- não há mais duplicação de menu em nenhuma tela.
+
+**Por quê:** o mestre só conseguia chegar na mesa virtual de uma sessão em
+andamento navegando até a campanha específica e clicando na sessão -- sem
+atalho visível no menu, em nenhuma tela fora da própria mesa.
+
+---
+
+## 2026-09-11 -- Colaboração de múltiplos criadores num mesmo sistema
+
+**O que mudou:** nova tabela `sistema_colaboradores` (pivot `sistema_id` ×
+`criador_id`, `unique` nos dois) e coluna `sistemas.codigo_colaboracao`
+(gerada sozinha em `Sistema::booted()::creating()`, igual ao `codigo` de
+`Campanha`). `Sistema::colaboradores()` (belongsToMany), `Criador::
+sistemasColaborando()` (o inverso) e `Criador::sistemaIdsEditaveis()` (união
+dos dois, usado nas telas "todos os módulos"/"todo o catálogo"). Três novos
+métodos de permissão em `Sistema`: `ehDono()`, `ehColaborador()` e
+`podeEditarConteudo()` (dono OU colaborador).
+
+`ModuloController::autorizarCriador()` e `ConteudoController::autorizar()`
+passaram a chamar `Sistema::podeEditarConteudo()` em vez de comparar
+`criador_id` direto -- então colaborador ganha os mesmos poderes do dono
+pra criar/editar/excluir módulos, campos e itens de catálogo.
+`SistemaController` (renomear/excluir o sistema, `publico`, `sistema_base_id`,
+gerenciar a lista de colaboradores) continua exclusivo do dono --
+`autorizarCriador()` ali NÃO mudou, de propósito.
+
+Fluxo de entrada: `criador.sistemas.colaboradores` (dono only) mostra o
+código e a lista de colaboradores com botão de remover; qualquer criador
+entra digitando o código na tela "Meus Sistemas" (`SistemasIndex::
+colaborar()`), mesmo padrão de `Jogador\CampanhasIndex::entrar()` com
+código de campanha.
+
+**Por quê:** história de usuário do TCC ("Criador: Adicionar informações em
+sistemas existentes → Permitir a criação comunitária de conteúdo") pedia
+mais de uma pessoa contribuindo pro MESMO sistema -- o que já existia
+(`Sistema::sistema_base_id`, "sistema baseado em outro") só cobria fork/
+derivação pra um sistema novo, nunca edição conjunta do original.
+
+**Nota de migração:** sistemas criados antes dessa coluna existir nascem
+com `codigo_colaboracao` NULL (o hook só roda em `creating`, não em
+registros já existentes) -- a própria migration
+(`2026_09_11_090000_create_sistema_colaboradores_table.php`) já faz esse
+backfill (`UPDATE ... SET codigo_colaboracao = <aleatório>` pra quem estiver
+nulo) depois de criar a coluna, então não precisa rodar nada manual em
+banco nenhum onde ela seja aplicada.
+
+**Gap conhecido:** colaborador tem acesso total ao conteúdo (sem
+granularidade por módulo/nível de permissão) -- não existe hoje um papel
+"revisor" que sugira mudança sem aplicar direto, por exemplo.
+
+---
+
+## 2026-09-11 -- Rolagem oculta do mestre no chat da mesa virtual
+
+**O que mudou:** coluna `chat_mensagens.oculta` (boolean, default false).
+`MesaVirtualBoard` ganhou a propriedade pública `$rolagemOculta` (toggle
+"modo oculto", visível só pro mestre no chat) -- enquanto ligada, toda
+rolagem feita por `rolarDados()` grava `oculta = true`. `render()` filtra
+o SELECT de mensagens (`->where('oculta', false)`) sempre que
+`$this->papel !== 'mestre'`, então quem está logado como jogador nunca
+recebe a linha (nem via WebSocket, já que o broadcast só avisa "alguém
+mandou mensagem, recarregue" -- quem decide o que volta é esse filtro,
+por instância de componente/papel). O jogador não tem acesso à propriedade
+`rolagemOculta` na tela (some da UI), e mesmo que force `true` manualmente
+o servidor ignora: `rolarDados()` só grava `oculta = true` quando
+`$this->papel === 'mestre'` de verdade.
+
+**Por quê:** história de usuário do TCC ("Mestre: Realizar e visualizar
+rolagens → conduzir testes e eventos da campanha, públicos ou ocultos") --
+antes dessa mudança toda rolagem no chat era sempre visível a todo mundo
+na sessão, sem exceção.
+
+---
+
+## 2026-09-12 -- Sistema "D&D 5e" de referência (`DndSistemaSeeder`)
+
+**O que mudou:** `database/seeders/DndSistemaSeeder.php` -- monta a estrutura
+completa de um sistema D&D 5e (módulos `Atributos`/`Combate` como
+`papel=ficha`; `classes`/`racas`/`magias`/`itens`/`condicoes`/`criaturas`/
+`antecedentes` como `papel=catalogo`, cada um com Campos de verdade, não só
+nome; `classes.Magias Iniciais` como `Campo::TIPO_REFERENCIA` apontando de
+verdade pros itens do módulo `magias`). Chamado a partir de
+`DatabaseSeeder::run()` no lugar do antigo `$criarModulo()` genérico (que só
+criava `ModuloConteudo` com nome, sem nenhum Campo). Todo o seeder usa
+`firstOrCreate`/`updateOrCreate`, então rodar de novo em cima de um Sistema
+já parcialmente montado só completa o que falta, não duplica.
+
+**Por quê:** depois de construir as ferramentas genéricas (`Modulo.papel`,
+`Campo::TIPO_REFERENCIA`, o editor de ficha), o sistema "D&D 5e" do seed
+continuava com a estrutura antiga -- só nomes de classes/raças/magias sem
+NENHUM campo, e nenhum módulo de atributos. Ele não conseguia realmente
+demonstrar (nem ser usado de verdade) como o D&D 5e funciona nessa
+plataforma. Esse seeder é o **sistema de referência**: qualquer Criador
+pode abrir "D&D 5e" e ver um exemplo completo de como usar `papel=ficha` +
+`Campo::TIPO_REFERENCIA` pra montar o próprio sistema d20.
+
+**Aplicado também ao banco de dados já existente** (não só no seeder pra
+quem rodar do zero) -- chamando `DndSistemaSeeder::seed()` diretamente contra
+o Sistema "D&D 5e" já seedado tanto em `ProjetoTCCconjunto` quanto em
+`Projeto-TCC-RPG`, sem apagar campanhas/sessões/notas já acumuladas (só
+`firstOrCreate`/`updateOrCreate` em cima do que já existia). Nos dois bancos
+havia campos "órfãos" de uma modelagem antiga da classe (`Nome`, `Vida por
+nivel`, `Mana por Nivel`, `Bônus` num banco; `Descrição`, `Ponto de vida
+base`, `Dado de vida` no outro) -- todos vazios (nenhum item de classe tinha
+valor preenchido neles), removidos na limpeza. O RPG também tinha o módulo
+salvo como `"Classes"` (C maiúsculo) em vez de `"classes"` -- renomeado,
+porque `Ficha::classeAtual()` procura pelo nome exato em minúsculo
+(`firstWhere('modulo.nome', 'classes')`); com o C maiúsculo, esse helper
+nunca encontrava a classe do personagem.
+
+**Gap que esse trabalho não resolve:** os itens do catálogo (magias, itens,
+criaturas) têm dados reais e plausíveis de D&D 5e, mas não foram conferidos
+contra o SRD oficial número por número -- é conteúdo de demonstração, não
+uma referência de regras certificada.
+
+---
+
+## 2026-09-12 -- `Modulo.papel` (catálogo vs. atributos de ficha)
+
+**O que mudou:** coluna `papel` em `modulos` (`'catalogo'` default | `'ficha'`).
+`Modulo::PAPEL_CATALOGO` / `Modulo::PAPEL_FICHA`, com `ehCatalogo()`/`ehFicha()`.
+
+**Por quê:** antes desta mudança, `Modulo` só sabia ser uma coisa: uma lista
+de itens que o jogador escolhe (`ModuloConteudo`), tipo um catálogo de
+magias ou monstros. Não existia como um Criador dizer "esses campos são os
+**atributos da própria ficha**" (Força, Vida, CA...) -- só dava pra simular
+isso torto, criando um "catálogo" de 1 item só e fingindo que aquele item
+era a ficha, o que não funciona (cada personagem precisa do PRÓPRIO valor de
+Força, não um valor compartilhado do catálogo).
+
+Com `papel = 'ficha'`, os `Campo`s daquele módulo passam a ser preenchidos
+**por ficha** (via `FichaCampo`, uma linha por campo por personagem) em vez
+de aparecerem como um item de catálogo pra escolher. Isso resolve a lacuna
+identificada na auditoria do modelo de dados: sem isso, não dava pra montar
+uma ficha de personagem de verdade pra NENHUM sistema d20, D&D ou não --
+todo sistema baseado em atributos numéricos (Força/Destreza/... ou
+equivalente) precisa de um lugar assim.
+
+**Como manter a genericidade:** `papel` não sabe nada sobre D&D -- um
+sistema pode ter zero, um ou vários módulos `papel=ficha` (ex: um módulo
+"Atributos" e outro separado "Recursos" pra vida/mana/estamina), e o
+Criador escolhe os nomes. `FichaEditor` só sabe "iterar todo módulo com
+papel=ficha e desenhar os campos dele" -- não tem nenhuma lógica que
+pressupõe quais atributos existem.
+
+**Default:** `catalogo`, então nenhum módulo já existente muda de
+comportamento (retrocompatível).
+
+---
+
+## 2026-09-12 -- `Campo::TIPO_REFERENCIA` (campo que aponta pra outro módulo)
+
+**O que mudou:** novo valor de `campos.tipo` = `'referencia'`, mais duas
+colunas: `referencia_modulo_id` (FK pra `modulos`, `restrictOnDelete`) e
+`multiplo` (boolean, permite escolher mais de um item).
+
+**Por quê:** antes, todo `Campo` só guardava um valor **solto**
+(texto/número/lista de strings fixas/booleano/dado) -- não existia jeito de
+um campo apontar de verdade pra um item de OUTRO módulo do catálogo. Isso
+significava que, por exemplo, uma Classe não conseguia ter uma "lista de
+magias iniciais" ligada aos itens reais do módulo Magias -- só dava pra
+digitar texto solto (`"Bola de Fogo, Mísseis Mágicos"`) sem nenhuma garantia
+de que aquilo bate com um item que existe de verdade, sem link clicável, e
+sem ficar consistente se a magia for renomeada depois.
+
+Esse é exatamente o tipo de relação que praticamente todo sistema d20 tem em
+algum lugar (classe → lista de magias/talentos iniciais; raça → traços;
+antecedente → equipamento inicial; talento → outro talento como
+pré-requisito -- esse último inclusive já existia parcialmente via
+`ModuloConteudoPrerequisito`, mas aquilo é só pra bloquear/permitir escolha,
+não pra "essa classe TEM essas magias").
+
+**Como funciona:** o valor guardado no `data_json` (catálogo) ou
+`FichaCampo.valor` (ficha) deixa de ser uma string solta e passa a ser
+o(s) **id(s)** de `ModuloConteudo` do módulo referenciado -- um id só se
+`multiplo=false`, uma lista (JSON, quando é `FichaCampo.valor`; array PHP
+quando é `data_json`) se `multiplo=true`. A exibição (`campo-valor.blade.php`,
+`_campo-input-ficha.blade.php`) resolve o(s) id(s) de volta pro nome de
+verdade via uma query, então sempre reflete o nome atual do item, mesmo que
+ele tenha sido renomeado depois.
+
+**Por que `restrictOnDelete` no FK, não `cascade` nem `nullOnDelete`:**
+apagar o módulo referenciado sem primeiro tirar essa referência deixaria o
+campo silenciosamente quebrado (apontando pra um módulo que não existe mais,
+sem nenhum aviso). Preferimos travar a exclusão com uma mensagem clara --
+mesmo padrão já usado em `modulo_conteudo_prerequisitos.prerequisito_conteudo_id`.
+Ver `ModuloController::destroy()` / `ModulosIndex::excluir()` (checam
+`Modulo::referenciadoPorCampos()` antes de deixar excluir).
+
+**Como mantém a genericidade:** o campo não sabe o que está referenciando
+-- funciona igual pra "Classe → Magias", "Antecedente → Itens",
+"Talento → Talento (pré-requisito informativo)", ou qualquer outro par de
+módulos que um sistema d20 qualquer precise ligar.
+
+---
+
+## 2026-09-12 -- Ficha de personagem: implementação (antes só existia o schema)
+
+**O que mudou:** `App\Http\Controllers\Jogador\FichaController` (CRUD de
+metadado: nome, sistema, excluir) + `App\Livewire\Jogador\FichaEditor`
+(tela de edição de verdade: preenche os atributos dos módulos `papel=ficha`
+e escolhe itens dos módulos `papel=catalogo`, com nível opcional pra
+multiclasse/progressão). Rotas em `jogador.personagens.*`.
+
+**Por quê:** a auditoria do modelo de dados (feita antes dessas mudanças)
+encontrou que `Ficha`, `FichaCampo` e `FichaConteudo` já existiam como
+**tabelas vazias de lógica** -- nenhum controller, nenhuma view, nenhuma
+rota de verdade tocava nelas (o nav do Jogador já tinha "Meus Personagens"
+e "Novo Personagem" como link `href="#"`, esperando esse trabalho). Sem
+isso, a plataforma não conseguia rodar NENHUM sistema d20 de verdade, por
+mais completo que o catálogo dele fosse -- faltava a peça de "o jogador
+efetivamente monta um personagem".
+
+**Decisões de escopo dentro dessa implementação:**
+- Um jogador só cria ficha pra um **Sistema público** (`Sistema::publicos()`)
+  -- mesma regra já usada pra "Explorar Layouts" da mesa virtual. Sistemas
+  privados de um Criador não vazam pra qualquer jogador poder usar.
+- Um jogador só pode **escolher conteúdo público** (`ModuloConteudo`
+  `visibilidade = publico`) na ficha -- itens `privado`/`campanha` são do
+  Criador/Mestre, o fluxo de ficha "solta" (fora de uma campanha específica)
+  não tem contexto pra saber se aquele jogador pode ver um item de
+  campanha. **Gap conhecido:** quando a ficha estiver vinculada a uma
+  campanha (via `campanha_jogadores.ficha_id`, que já existe), fazer sentido
+  também liberar conteúdo `visibilidade=campanha` daquela campanha
+  específica -- não implementado ainda.
+- **Nenhum valor é calculado.** Modificador de atributo, bônus de
+  proficiência, progressão de espaço de magia por nível, CA final -- nada
+  disso existe. Cada campo é só o que o jogador digitou. Ver seção "Gaps
+  conhecidos" abaixo.
+
+**Bugs reais encontrados e corrigidos junto com essa implementação (não
+relacionados à feature em si, mas descobertos testando o fluxo completo):**
+- `criador/conteudos/create.blade.php` e `show.blade.php` incluíam as
+  partials `_campo-input`/`_campo-valor` (com underscore), mas os arquivos
+  reais são `campo-input.blade.php`/`campo-valor.blade.php` (sem
+  underscore) -- as telas de **criar** e **ver** um item de catálogo com
+  qualquer campo definido sempre davam erro 500. Um teste automatizado que
+  parecia passar (`assertSee` sem `assertOk` antes) escondeu esse bug por
+  um tempo: a página de erro 500 do Laravel em modo debug mostra um painel
+  de queries SQL executadas, e o texto procurado pelo teste apareceu ali
+  (dado de uma query anterior no mesmo request), não no conteúdo real da
+  página. Lição: sempre `assertOk()` antes de `assertSee()` num teste HTTP.
+
+---
+
+## 2026-09-12 -- `Campo.modo=formula` (valor calculado a partir de outros campos)
+
+**O que mudou:** três colunas novas em `campos` -- `modo` (`'livre'`
+default | `'formula'`, só faz sentido com `tipo=numero`), `formula` (texto
+da expressão) e `formula_travada` (boolean, default `true`). Duas classes
+novas: `App\Support\FormulaCampo` (avaliador puro de expressão -- só
+aritmética `+ - * /`, parênteses, e `piso/teto/min/max`, sem `eval()`,
+mesmo espírito defensivo do `RolagemDados` já existente) e
+`App\Support\ResolvedorFormulaCampos` (resolve fórmula-que-referencia-outra-
+fórmula recursivamente, com detecção de ciclo e de nome ambíguo, isolando o
+erro por campo -- uma fórmula quebrada nunca derruba os outros campos que
+não dependem dela).
+
+Referência é por **nome** do campo, não id -- `FormulaCampo::
+normalizarNome()` transforma "Bônus de Proficiência" em
+`bonus_de_proficiencia` (minúsculo, sem acento/espaço) pros dois lados
+(fórmula escrita e nome do campo) baterem sem o Criador precisar acertar o
+slug exato. É a mesma fragilidade já aceita em `Ficha::classeAtual()`
+(nome como convenção, não FK) -- deliberado, evita construir um seletor de
+campo por id só pra isso.
+
+`formula_travada` (só relevante na FICHA, não no catálogo -- ver abaixo)
+resolve o pedido de "deixar o jogador escolher o valor": travado (padrão),
+o campo fica só leitura, sempre o calculado; destravado, o jogador digita
+normalmente (comportamento de sempre) e o resultado da fórmula aparece só
+como uma sugestão ao lado, nunca sobrescreve o que foi digitado. Uma
+fórmula pode referenciar um campo destravado -- nesse caso ela enxerga o
+valor DIGITADO (efetivo), nunca a sugestão calculada dele.
+
+`FichaEditor` calcula ao vivo, a cada render, e NUNCA grava
+`FichaCampo` pra um campo travado (se ele virou fórmula depois de já ter
+uma linha salva, ela é apagada). `ConteudoController::montarDataJson()`
+calcula **uma vez, no momento de salvar**, e grava o número resultante
+direto em `data_json` -- diferente da ficha de propósito, porque um item de
+catálogo é editado raramente pelo Criador e visto muitas vezes por muitos
+jogadores (recalcular a cada visita seria trabalho à toa); não existe
+"destravar" fórmula de item de catálogo, só a ficha tem um jogador
+decidindo se usa a sugestão ou não.
+
+**Por quê:** Gap conhecido #1 (ver abaixo, era o item 1 antes desta
+entrada) -- pedido explícito do usuário pra modelar um sistema autoral
+parecido com Tormenta 20 (modificador de atributo, perícia = soma de
+bônus de antecedente + treino + estudo, etc.), que não dava pra fazer sem
+nenhum valor calculado.
+
+**Gaps que esta mudança NÃO resolve** (ficam registrados aqui, não viram
+gap novo numerado porque são nuances desta mesma feature, não lacunas
+novas):
+- Se o Criador editar a `formula` de um Campo depois que itens de catálogo
+  já foram salvos com ela, os `data_json` desses itens ficam com o número
+  ANTIGO até cada item ser salvo de novo manualmente -- não existe (e não
+  foi construído) um "recalcular todos os itens em massa".
+- A gramática de fórmula é só aritmética -- sem `se/então`, sem comparação,
+  sem string. Suficiente pro pedido atual (modificador, soma de bônus, CA),
+  insuficiente pra regra condicional (ex: "custo é 1 se ativa, 2 se
+  passiva" precisaria ser digitado à mão em vez de derivado).
+- Orçamento de pontos ("gaste 7 pontos em habilidades/magias", "distribua
+  15 pontos, 3 de fora do antecedente") continua sem solução -- é
+  deliberadamente uma sessão separada (ver conversa que motivou esta
+  entrada); a coluna `modo` já foi pensada pra acomodar um terceiro valor
+  (`'orcamento'`) quando isso for construído.
+
+---
+
+## Gaps conhecidos (não resolvidos nesta rodada)
+
+Registrado aqui pra não se perder -- são lacunas reais que impedem a
+plataforma de suportar um sistema d20 "de verdade" até serem endereçadas:
+
+1. ~~**Nenhum valor derivado/calculado.**~~ Resolvido pra valores
+   escalares em 2026-09-12, ver `Campo.modo=formula` acima. Orçamento de
+   pontos e progressão por nível (item 3 abaixo) continuam gaps.
+2. **Conteúdo `visibilidade=campanha` não é considerado na ficha solta** --
+   só dá pra escolher `publico`. Precisa decidir como a ficha "sabe" de qual
+   campanha ela é (hoje isso só existe como um vínculo posterior via
+   `campanha_jogadores.ficha_id`, não uma FK direta em `fichas`).
+3. **Progressão por nível não existe** (vida ganha ao subir de nível,
+   features desbloqueadas em certo nível, espaços de magia por nível de
+   classe). Isso normalmente vive numa "tabela de progressão" por classe,
+   que não tem representação no modelo hoje.
+4. `Ficha::classeAtual()`/`racaAtual()` continuam identificando "qual é a
+   classe/raça" só pelo **nome do módulo** (`'classes'`/`'racas'`, uma
+   convenção, não uma coluna) -- funciona, mas é frágil (depende do Criador
+   nomear o módulo exatamente assim). O novo `Modulo.papel` não resolve
+   isso porque `papel=catalogo` é compartilhado por vários módulos
+   (classes, raças, magias, itens são todos `catalogo`); `papel` só separa
+   "catálogo" de "atributo de ficha", não identifica qual catálogo é qual
+   coisa dentro do papel catálogo. Se algum dia isso virar um problema
+   real, a solução seria um campo mais específico tipo `Modulo.papel_catalogo`
+   (`'classe' | 'raca' | 'generico'`, opcional) -- não fizemos isso agora
+   pra não especular sobre uma necessidade que ainda não apareceu.

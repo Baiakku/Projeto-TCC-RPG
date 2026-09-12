@@ -30,4 +30,17 @@ class Mestre extends Model
     {
         return $this->hasMany(MesaLayout::class, 'mestre_id');
     }
+
+    // Sessão mais recente que ainda não encerrou, de QUALQUER campanha desse
+    // mestre (inclui "preparando", que é o modo privado antes de abrir pra
+    // jogadores) -- usada pra montar um atalho "Sessão Ativa" no menu
+    // lateral, visível em qualquer tela do mestre, não só dentro da mesa.
+    public function sessaoAtiva()
+    {
+        return Sessao::whereHas('campanha', fn ($q) => $q->where('mestre_id', $this->id))
+            ->ativasParaMestre()
+            ->with('campanha:id,nome')
+            ->latest('updated_at')
+            ->first();
+    }
 }

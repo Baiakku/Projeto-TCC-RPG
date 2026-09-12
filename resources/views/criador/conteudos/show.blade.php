@@ -95,7 +95,7 @@
                 <span class="h-px flex-1 bg-gradient-to-r from-accent/20 to-transparent"></span>
             </div>
             @foreach ($campos as $campo)
-                @include('criador.conteudos._campo-valor', ['campo' => $campo])
+                @include('criador.conteudos.campo-valor', ['campo' => $campo])
             @endforeach
         </div>
     @endif

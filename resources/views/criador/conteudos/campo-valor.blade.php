@@ -8,6 +8,18 @@
     <div class="mt-0.5 text-[.95rem] text-parchment/80">
         @if ($campo->tipo === 'booleano')
             <span class="{{ $valor ? 'text-emerald-300' : 'text-parchment/30' }}">{{ $valor ? 'Sim' : 'Não' }}</span>
+        @elseif ($campo->tipo === 'referencia')
+            @php
+                $idsReferenciados = array_filter((array) $valor);
+                $nomesReferenciados = $idsReferenciados
+                    ? \App\Models\ModuloConteudo::whereIn('id', $idsReferenciados)->pluck('nome')
+                    : collect();
+            @endphp
+            @if ($nomesReferenciados->isEmpty())
+                <span class="italic text-parchment/25">— não preenchido —</span>
+            @else
+                {{ $nomesReferenciados->implode(', ') }}
+            @endif
         @elseif ($valor === null || $valor === '')
             <span class="italic text-parchment/25">— não preenchido —</span>
         @else

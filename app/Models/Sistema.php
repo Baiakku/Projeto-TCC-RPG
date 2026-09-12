@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Str;
 
 class Sistema extends Model
 {
@@ -26,11 +27,27 @@ class Sistema extends Model
         ];
     }
 
+    protected static function booted(): void
+    {
+        static::creating(function (Sistema $sistema) {
+            if (empty($sistema->codigo_colaboracao)) {
+                $sistema->codigo_colaboracao = strtoupper(Str::random(8));
+            }
+        });
+    }
+
     // ── Relacionamentos ──────────────────────────────────────────────────────
 
     public function criador()
     {
         return $this->belongsTo(Criador::class, 'criador_id');
+    }
+
+    // Além do dono (criador_id), outros criadores podem colaborar num mesmo
+    // sistema -- entram usando o codigo_colaboracao (ver podeEditarConteudo()).
+    public function colaboradores()
+    {
+        return $this->belongsToMany(Criador::class, 'sistema_colaboradores', 'sistema_id', 'criador_id');
     }
 
     // Faltava: a coluna sistema_base_id já existia na migration e no $fillable,
@@ -81,5 +98,26 @@ class Sistema extends Model
     public function scopePublicos($query)
     {
         return $query->where('publico', true);
+    }
+
+    // ── Permissões de colaboração ────────────────────────────────────────────
+    // Dono pode tudo (inclui gerenciar colaboradores, renomear e excluir o
+    // sistema). Colaborador pode criar/editar/excluir módulos, campos e
+    // conteúdo do catálogo -- mas não mexe nas configurações do sistema em si
+    // nem na lista de colaboradores, isso continua exclusivo do dono.
+
+    public function ehDono(?int $criadorId): bool
+    {
+        return $criadorId !== null && $this->criador_id === $criadorId;
+    }
+
+    public function ehColaborador(?int $criadorId): bool
+    {
+        return $criadorId !== null && $this->colaboradores()->where('criadores.id', $criadorId)->exists();
+    }
+
+    public function podeEditarConteudo(?int $criadorId): bool
+    {
+        return $this->ehDono($criadorId) || $this->ehColaborador($criadorId);
     }
 }

@@ -21,6 +21,49 @@
         <x-alert type="error">{{ session('erro') }}</x-alert>
     @endif
 
+    {{-- colaborar via código --}}
+    <div class="mb-7 rounded border border-accent/20 bg-ink/60 p-5 backdrop-blur-sm">
+        <div class="mb-3 font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">
+            Colaborar num Sistema de Outra Pessoa
+        </div>
+        <div class="flex flex-wrap items-center gap-3">
+            <input type="text" wire:model="codigoColaboracao" wire:keydown.enter="colaborar"
+                placeholder="Código de colaboração"
+                class="flex-1 rounded border border-accent/25 bg-white/[.04] px-3.5 py-2.5 text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/10">
+            <button wire:click="colaborar"
+                class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-5 py-2.5 font-heading text-[.68rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
+                Colaborar
+            </button>
+        </div>
+        @if ($erroColaborar)
+            <p class="mt-2 text-[.8rem] text-ember">{{ $erroColaborar }}</p>
+        @endif
+    </div>
+
+    @if ($sistemasColaborando->isNotEmpty())
+        <div class="mb-7">
+            <div class="mb-3 font-heading text-[.75rem] uppercase tracking-[.2em] text-accent/50">
+                Sistemas em que Colaboro
+            </div>
+            <div class="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-4">
+                @foreach ($sistemasColaborando as $sistema)
+                    <a href="{{ route('criador.sistemas.modulos.index', $sistema) }}" wire:key="colaborando-{{ $sistema->id }}"
+                       class="block rounded border border-accent/15 bg-ink/70 p-5 no-underline transition-all hover:-translate-y-0.5 hover:border-accent/40">
+                        <div class="truncate font-heading text-[.95rem] text-parchment">{{ $sistema->nome }}</div>
+                        <div class="truncate text-[.78rem] text-parchment/35">Dono: {{ $sistema->criador->user->name ?? 'Desconhecido' }}</div>
+                        <div class="mt-2 text-[.8rem] text-parchment/35">
+                            {{ $sistema->conteudos_count }} {{ Str::plural('item', $sistema->conteudos_count) }} · {{ $sistema->modulos_count }} {{ Str::plural('módulo', $sistema->modulos_count) }}
+                        </div>
+                    </a>
+                @endforeach
+            </div>
+        </div>
+    @endif
+
+    <div class="mb-3 font-heading text-[.75rem] uppercase tracking-[.2em] text-accent/50">
+        Meus Sistemas (dono)
+    </div>
+
     {{-- busca + filtros --}}
     <div class="mb-7 flex flex-wrap items-center gap-3">
         <div class="relative min-w-[220px] flex-1">

@@ -1,0 +1,467 @@
+<?php
+
+use App\Livewire\Criador\CamposManager;
+use App\Livewire\Criador\ModulosIndex;
+use App\Livewire\Jogador\FichaEditor;
+use App\Models\Campo;
+use App\Models\Ficha;
+use App\Models\FichaCampo;
+use App\Models\Modulo;
+use App\Models\ModuloConteudo;
+use App\Models\Sistema;
+use App\Models\User;
+use Livewire\Livewire;
+
+function criarSistemaComCriador(bool $publico = true, string $nome = 'Sistema Teste'): array
+{
+    $criadorUser = User::factory()->create();
+    $sistema = Sistema::create(['criador_id' => $criadorUser->criador->id, 'nome' => $nome, 'publico' => $publico]);
+
+    return [$criadorUser, $sistema];
+}
+
+// ── Modulo::papel ────────────────────────────────────────────────────────────
+
+test('modulo criado sem papel explicito assume catalogo por padrao', function () {
+    [, $sistema] = criarSistemaComCriador();
+
+    $modulo = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Classes']);
+
+    expect($modulo->papel)->toBe(Modulo::PAPEL_CATALOGO);
+    expect($modulo->ehCatalogo())->toBeTrue();
+    expect($modulo->ehFicha())->toBeFalse();
+});
+
+test('criador cria um modulo do tipo ficha (atributos)', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $this->actingAs($criadorUser);
+
+    $this->post(route('criador.sistemas.modulos.store', $sistema), [
+        'nome' => 'Atributos',
+        'papel' => 'ficha',
+    ])->assertSessionHasNoErrors();
+
+    $modulo = Modulo::where('sistema_id', $sistema->id)->where('nome', 'Atributos')->first();
+    expect($modulo->papel)->toBe(Modulo::PAPEL_FICHA);
+});
+
+// ── Campo::TIPO_REFERENCIA ───────────────────────────────────────────────────
+
+test('criador cria campo do tipo referencia apontando pra outro modulo', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Classes']);
+    $magias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Magias']);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $classes])
+        ->set('novoNome', 'Magias Iniciais')
+        ->set('novoTipo', 'referencia')
+        ->set('novoReferenciaModuloId', $magias->id)
+        ->set('novoMultiplo', true)
+        ->call('adicionar');
+
+    $campo = Campo::where('modulo_id', $classes->id)->first();
+    expect($campo->tipo)->toBe('referencia');
+    expect($campo->referencia_modulo_id)->toBe($magias->id);
+    expect($campo->multiplo)->toBeTrue();
+});
+
+test('campo referencia sem escolher o modulo alvo nao valida', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Classes']);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $classes])
+        ->set('novoNome', 'Campo Quebrado')
+        ->set('novoTipo', 'referencia')
+        ->call('adicionar')
+        ->assertHasErrors('novoReferenciaModuloId');
+
+    expect(Campo::where('modulo_id', $classes->id)->count())->toBe(0);
+});
+
+test('conteudo com campo referencia multiplo guarda lista de ids e resolve nomes na exibicao', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Classes']);
+    $magias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Magias']);
+    $this->actingAs($criadorUser);
+
+    $bola = ModuloConteudo::create(['modulo_id' => $magias->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Bola de Fogo', 'visibilidade' => 'publico']);
+    $mago = ModuloConteudo::create(['modulo_id' => $magias->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Mísseis Mágicos', 'visibilidade' => 'publico']);
+
+    $campo = Campo::create([
+        'modulo_id' => $classes->id, 'nome' => 'Magias Iniciais', 'tipo' => 'referencia',
+        'referencia_modulo_id' => $magias->id, 'multiplo' => true, 'ordem' => 1,
+    ]);
+
+    $response = $this->post(route('criador.sistemas.modulos.conteudos.store', [$sistema, $classes]), [
+        'nome' => 'Mago', 'visibilidade' => 'publico',
+        'campos' => [$campo->id => [$bola->id, $mago->id]],
+    ]);
+
+    $conteudo = ModuloConteudo::where('nome', 'Mago')->first();
+    $response->assertRedirect(route('criador.sistemas.modulos.conteudos.show', [$sistema, $classes, $conteudo]));
+
+    expect($conteudo->data_json[$campo->id])->toBe([$bola->id, $mago->id]);
+
+    $this->get(route('criador.sistemas.modulos.conteudos.show', [$sistema, $classes, $conteudo]))
+        ->assertOk()
+        ->assertSee('Bola de Fogo')
+        ->assertSee('Mísseis Mágicos');
+});
+
+test('conteudo com campo referencia unica guarda 1 id so', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Classes']);
+    $magias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Magias']);
+    $this->actingAs($criadorUser);
+
+    $bola = ModuloConteudo::create(['modulo_id' => $magias->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Bola de Fogo', 'visibilidade' => 'publico']);
+
+    $campo = Campo::create([
+        'modulo_id' => $classes->id, 'nome' => 'Magia Assinatura', 'tipo' => 'referencia',
+        'referencia_modulo_id' => $magias->id, 'multiplo' => false, 'ordem' => 1,
+    ]);
+
+    $this->post(route('criador.sistemas.modulos.conteudos.store', [$sistema, $classes]), [
+        'nome' => 'Mago', 'visibilidade' => 'publico',
+        'campos' => [$campo->id => $bola->id],
+    ]);
+
+    $conteudo = ModuloConteudo::where('nome', 'Mago')->first();
+    expect($conteudo->data_json[$campo->id])->toBe($bola->id);
+});
+
+// ── guarda de exclusão de módulo referenciado ────────────────────────────────
+
+test('nao deixa excluir modulo referenciado por um campo de outro modulo', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Classes']);
+    $magias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Magias']);
+    Campo::create(['modulo_id' => $classes->id, 'nome' => 'Magias', 'tipo' => 'referencia', 'referencia_modulo_id' => $magias->id, 'ordem' => 1]);
+    $this->actingAs($criadorUser);
+
+    $this->delete(route('criador.sistemas.modulos.destroy', [$sistema, $magias]))
+        ->assertRedirect();
+
+    expect(Modulo::find($magias->id))->not->toBeNull();
+
+    Livewire::test(ModulosIndex::class, ['sistema' => $sistema])
+        ->call('confirmarExclusao', $magias->id, $magias->nome)
+        ->call('excluir');
+
+    expect(Modulo::find($magias->id))->not->toBeNull();
+});
+
+// ── Ficha: CRUD e autorização ────────────────────────────────────────────────
+
+test('jogador so consegue criar personagem pra sistema publico', function () {
+    [, $sistemaPublico] = criarSistemaComCriador(publico: true, nome: 'Sistema Público');
+    [, $sistemaPrivado] = criarSistemaComCriador(publico: false, nome: 'Sistema Privado');
+    $jogadorUser = User::factory()->create();
+    $this->actingAs($jogadorUser);
+
+    $this->get(route('jogador.personagens.create'))
+        ->assertOk()
+        ->assertSee($sistemaPublico->nome)
+        ->assertDontSee($sistemaPrivado->nome);
+
+    $this->post(route('jogador.personagens.store'), ['nome' => 'Herói', 'sistema_id' => $sistemaPrivado->id])
+        ->assertNotFound();
+
+    expect(Ficha::where('nome', 'Herói')->count())->toBe(0);
+
+    $this->post(route('jogador.personagens.store'), ['nome' => 'Herói', 'sistema_id' => $sistemaPublico->id])
+        ->assertRedirect();
+
+    expect(Ficha::where('nome', 'Herói')->first()?->sistema_id)->toBe($sistemaPublico->id);
+});
+
+test('jogador nao acessa nem exclui ficha de outro jogador', function () {
+    [, $sistema] = criarSistemaComCriador();
+    $dono = User::factory()->create();
+    $outro = User::factory()->create();
+    $ficha = $dono->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Segredo']);
+
+    $this->actingAs($outro);
+
+    $this->get(route('jogador.personagens.edit', $ficha))->assertForbidden();
+    $this->delete(route('jogador.personagens.destroy', $ficha))->assertForbidden();
+
+    expect(Ficha::find($ficha->id))->not->toBeNull();
+});
+
+test('jogador exclui a propria ficha', function () {
+    [, $sistema] = criarSistemaComCriador();
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Descartável']);
+    $this->actingAs($jogadorUser);
+
+    $this->delete(route('jogador.personagens.destroy', $ficha))->assertRedirect(route('jogador.personagens.index'));
+
+    expect(Ficha::find($ficha->id))->toBeNull();
+});
+
+// ── FichaEditor: atributos e conteúdos ───────────────────────────────────────
+
+test('jogador preenche atributos de ficha (modulo papel=ficha) de tipos diferentes', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $campoForca = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Força', 'tipo' => 'numero', 'ordem' => 1]);
+    $campoInspirado = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Inspirado', 'tipo' => 'booleano', 'ordem' => 2]);
+    $campoAlcunha = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Alcunha', 'tipo' => 'texto', 'ordem' => 3]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$campoForca->id}", 16)
+        ->set("valoresCampos.{$campoInspirado->id}", true)
+        ->set("valoresCampos.{$campoAlcunha->id}", 'O Destemido')
+        ->call('salvarAtributos');
+
+    expect(FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $campoForca->id)->first()->valor)->toBe('16');
+    expect(FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $campoInspirado->id)->first()->valor)->toBe('1');
+    expect(FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $campoAlcunha->id)->first()->valor)->toBe('O Destemido');
+});
+
+test('deixar um atributo vazio remove o valor salvo em vez de gravar string vazia', function () {
+    [, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $campo = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Alcunha', 'tipo' => 'texto', 'ordem' => 1]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha]);
+    $editor->set("valoresCampos.{$campo->id}", 'Algo')->call('salvarAtributos');
+    expect(FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $campo->id)->exists())->toBeTrue();
+
+    $editor->set("valoresCampos.{$campo->id}", '')->call('salvarAtributos');
+    expect(FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $campo->id)->exists())->toBeFalse();
+});
+
+test('jogador adiciona e remove um conteudo de catalogo com nivel', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Classes']);
+    $guerreiro = ModuloConteudo::create(['modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Guerreiro', 'visibilidade' => 'publico']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha]);
+    $editor->set("novoConteudoId.{$classes->id}", $guerreiro->id)
+        ->set("novoNivel.{$classes->id}", 3)
+        ->call('adicionarConteudo', $classes->id);
+
+    $pivot = $ficha->conteudos()->where('modulo_conteudo_id', $guerreiro->id)->first();
+    expect($pivot)->not->toBeNull();
+    expect($pivot->pivot->level)->toBe(3);
+
+    $editor->call('atualizarNivel', $guerreiro->id, 5);
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $guerreiro->id)->first()->pivot->level)->toBe(5);
+
+    $editor->call('removerConteudo', $guerreiro->id);
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $guerreiro->id)->exists())->toBeFalse();
+});
+
+test('jogador nao consegue adicionar conteudo privado de outro criador na ficha', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Classes']);
+    $secreto = ModuloConteudo::create(['modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Homebrew Secreto', 'visibilidade' => 'privado']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha]);
+    $editor->set("novoConteudoId.{$classes->id}", $secreto->id);
+
+    // findOrFail() dentro de uma action do Livewire propaga a exceção de
+    // verdade pro teste, não vira uma resposta 404 assertável (diferente
+    // de abort_if(), que o Livewire::test converte em resposta) -- mesmo
+    // comportamento já visto em carregarLayoutSalvo (MesaVirtualBoard).
+    expect(fn () => $editor->call('adicionarConteudo', $classes->id))
+        ->toThrow(\Illuminate\Database\Eloquent\ModelNotFoundException::class);
+
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $secreto->id)->exists())->toBeFalse();
+});
+
+test('outro jogador nao acessa o editor de ficha de quem nao e dono', function () {
+    [, $sistema] = criarSistemaComCriador();
+    $dono = User::factory()->create();
+    $outro = User::factory()->create();
+    $ficha = $dono->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Segredo']);
+
+    $this->actingAs($outro);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])->assertSee('Forbidden');
+});
+
+// ── Campo::MODO_FORMULA ──────────────────────────────────────────────────────
+
+test('criador cria campo modo formula so em cima de tipo numero', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->set('novoNome', 'Modificador')
+        ->set('novoTipo', 'texto')
+        ->set('novoModo', 'formula')
+        ->set('novoFormula', '2 + 2')
+        ->call('adicionar')
+        ->assertHasErrors('novoModo');
+
+    expect(Campo::where('modulo_id', $atributos->id)->count())->toBe(0);
+});
+
+test('criador cria campo modo formula com formula invalida nao valida', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->set('novoNome', 'Modificador')
+        ->set('novoTipo', 'numero')
+        ->set('novoModo', 'formula')
+        ->set('novoFormula', '2 + + 2')
+        ->call('adicionar')
+        ->assertHasErrors('novoFormula');
+
+    expect(Campo::where('modulo_id', $atributos->id)->count())->toBe(0);
+});
+
+test('campo formula travada calcula ao vivo e nunca grava FichaCampo', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $destreza = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Destreza', 'tipo' => 'numero', 'ordem' => 1]);
+    $modificador = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Modificador de Destreza', 'tipo' => 'numero', 'ordem' => 2,
+        'modo' => 'formula', 'formula' => 'piso((destreza - 10) / 2)', 'formula_travada' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$destreza->id}", 16)
+        ->call('salvarAtributos');
+
+    expect($editor->viewData('valoresFormulaCalculados')[$modificador->id])->toBe(3.0);
+    expect(FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $modificador->id)->exists())->toBeFalse();
+    expect(FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $destreza->id)->first()->valor)->toBe('16');
+});
+
+test('campo formula destravada aceita digitacao manual e mostra sugestao calculada', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $destreza = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Destreza', 'tipo' => 'numero', 'ordem' => 1]);
+    $modificador = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Modificador de Destreza', 'tipo' => 'numero', 'ordem' => 2,
+        'modo' => 'formula', 'formula' => 'piso((destreza - 10) / 2)', 'formula_travada' => false,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$destreza->id}", 16)
+        ->set("valoresCampos.{$modificador->id}", 99)
+        ->call('salvarAtributos');
+
+    // destravado: o que o jogador digitou É o valor salvo, não o calculado.
+    expect(FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $modificador->id)->first()->valor)->toBe('99');
+    // a sugestão calculada continua disponível pra exibir ao lado.
+    expect($editor->viewData('valoresFormulaCalculados')[$modificador->id])->toBe(3.0);
+});
+
+test('formula quebrada de um criador mostra erro isolado sem derrubar a ficha', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $ok = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Força', 'tipo' => 'numero', 'ordem' => 1]);
+    $quebrado = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Quebrado', 'tipo' => 'numero', 'ordem' => 2,
+        'modo' => 'formula', 'formula' => 'campo_que_nao_existe + 1', 'formula_travada' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$ok->id}", 10)
+        ->assertOk();
+
+    expect($editor->viewData('errosFormula')[$quebrado->id])->toContain('desconhecido');
+});
+
+test('formula pode referenciar campo de outro modulo papel=ficha da mesma sistema', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $progressao = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Progressão', 'papel' => 'ficha']);
+    $nivel = Campo::create(['modulo_id' => $progressao->id, 'nome' => 'Nível', 'tipo' => 'numero', 'ordem' => 1]);
+    $bonus = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Bônus de Proficiência', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'formula', 'formula' => 'teto(nivel / 4) + 1', 'formula_travada' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$nivel->id}", 5)
+        ->call('salvarAtributos');
+
+    expect($editor->viewData('valoresFormulaCalculados')[$bonus->id])->toBe(3.0);
+});
+
+test('item de catalogo com campo formula calcula uma vez e grava em data_json', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $criaturas = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Criaturas']);
+    $vidaBase = Campo::create(['modulo_id' => $criaturas->id, 'nome' => 'Vida Base', 'tipo' => 'numero', 'ordem' => 1]);
+    $vidaTotal = Campo::create([
+        'modulo_id' => $criaturas->id, 'nome' => 'Vida Total', 'tipo' => 'numero', 'ordem' => 2,
+        'modo' => 'formula', 'formula' => 'vida_base * 2',
+    ]);
+    $this->actingAs($criadorUser);
+
+    $this->post(route('criador.sistemas.modulos.conteudos.store', [$sistema, $criaturas]), [
+        'nome' => 'Goblin', 'visibilidade' => 'publico',
+        'campos' => [$vidaBase->id => 10, $vidaTotal->id => 999], // 999 é ignorado -- calculado, não digitado
+    ])->assertSessionHasNoErrors();
+
+    $conteudo = ModuloConteudo::where('nome', 'Goblin')->first();
+    // toEqual (não toBe) -- json_encode/decode não distingue 10.0 de 10,
+    // volta como int quando não tem parte fracionária; mesmo comportamento
+    // que já existia pra qualquer campo tipo=numero salvo em data_json,
+    // não é específico de fórmula.
+    expect($conteudo->data_json[$vidaBase->id])->toEqual(10.0);
+    expect($conteudo->data_json[$vidaTotal->id])->toEqual(20.0);
+
+    $this->get(route('criador.sistemas.modulos.conteudos.show', [$sistema, $criaturas, $conteudo]))
+        ->assertOk()
+        ->assertSee('20');
+});
+
+test('salvar item de catalogo com formula invalida falha com mensagem clara em vez de gravar valor errado', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $criaturas = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Criaturas']);
+    $vidaTotal = Campo::create([
+        'modulo_id' => $criaturas->id, 'nome' => 'Vida Total', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'formula', 'formula' => 'campo_que_nao_existe * 2',
+    ]);
+    $this->actingAs($criadorUser);
+
+    $this->post(route('criador.sistemas.modulos.conteudos.store', [$sistema, $criaturas]), [
+        'nome' => 'Goblin', 'visibilidade' => 'publico',
+    ])->assertSessionHasErrors('campos');
+
+    expect(ModuloConteudo::where('nome', 'Goblin')->exists())->toBeFalse();
+});

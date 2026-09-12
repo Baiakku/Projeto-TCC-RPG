@@ -35,6 +35,16 @@
             @endforeach
         </select>
 
+    @elseif ($campo->tipo === 'numero' && $campo->modo === 'formula')
+        {{-- calculado no servidor ao salvar (ver ConteudoController::
+             calcularCamposFormula()) -- sem "name", não é postado, nem dá
+             pra digitar por cima (diferente da ficha, aqui não existe
+             "destravado": ninguém preenche item de catálogo como jogador). --}}
+        <p class="w-full rounded border border-lore/25 bg-lore/10 px-3.5 py-2.5 text-parchment"
+            title="{{ $campo->formula }}">
+            {{ $valorAtual !== null ? rtrim(rtrim(number_format((float) $valorAtual, 2, '.', ''), '0'), '.') : 'Calculado ao salvar' }}
+        </p>
+
     @elseif ($campo->tipo === 'numero')
         <input type="number" step="any" name="campos[{{ $campo->id }}]" value="{{ $valor }}"
             class="w-full rounded border border-accent/25 bg-white/[.04] px-3.5 py-2.5 text-parchment focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/10">
@@ -42,6 +52,36 @@
     @elseif ($campo->tipo === 'dado')
         <input type="text" name="campos[{{ $campo->id }}]" value="{{ $valor }}" placeholder="ex: 1d6+2"
             class="w-full rounded border border-accent/25 bg-white/[.04] px-3.5 py-2.5 text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/10">
+
+    @elseif ($campo->tipo === 'referencia')
+        @php
+            $opcoesReferencia = $campo->referenciaModulo?->conteudos()->orderBy('nome')->get(['id', 'nome']) ?? collect();
+            $valoresSelecionados = array_map('strval', (array) $valor);
+        @endphp
+        @if ($campo->multiplo)
+            <select name="campos[{{ $campo->id }}][]" multiple size="{{ min(6, max(3, $opcoesReferencia->count())) }}"
+                class="w-full rounded border border-accent/25 bg-white/[.04] px-3.5 py-2.5 text-parchment focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/10">
+                @foreach ($opcoesReferencia as $opcao)
+                    <option value="{{ $opcao->id }}" class="bg-ink" {{ in_array((string) $opcao->id, $valoresSelecionados, true) ? 'selected' : '' }}>
+                        {{ $opcao->nome }}
+                    </option>
+                @endforeach
+            </select>
+            <p class="mt-1 text-[.72rem] italic text-parchment/30">Segure Ctrl (ou Cmd) pra selecionar mais de um.</p>
+        @else
+            <select name="campos[{{ $campo->id }}]"
+                class="w-full rounded border border-accent/25 bg-white/[.04] px-3.5 py-2.5 text-parchment focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/10">
+                <option value="" class="bg-ink">Selecione...</option>
+                @foreach ($opcoesReferencia as $opcao)
+                    <option value="{{ $opcao->id }}" class="bg-ink" {{ (string) $valor === (string) $opcao->id ? 'selected' : '' }}>
+                        {{ $opcao->nome }}
+                    </option>
+                @endforeach
+            </select>
+        @endif
+        @if ($opcoesReferencia->isEmpty())
+            <p class="mt-1 text-[.72rem] italic text-parchment/30">O módulo "{{ $campo->referenciaModulo?->nome }}" ainda não tem nenhum item cadastrado.</p>
+        @endif
 
     @else {{-- texto --}}
         <input type="text" name="campos[{{ $campo->id }}]" value="{{ $valor }}"

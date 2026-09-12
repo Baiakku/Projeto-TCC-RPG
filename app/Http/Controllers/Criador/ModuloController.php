@@ -36,7 +36,8 @@ class ModuloController extends Controller
         $this->autorizarCriador($sistema);
 
         $validated = $request->validate([
-            'nome' => ['required', 'string', 'min:2', 'max:80'],
+            'nome'  => ['required', 'string', 'min:2', 'max:80'],
+            'papel' => ['required', 'in:catalogo,ficha'],
         ], [
             'nome.required' => 'O nome do módulo é obrigatório.',
             'nome.min'      => 'O nome deve ter pelo menos 2 caracteres.',
@@ -45,6 +46,7 @@ class ModuloController extends Controller
 
         $modulo = $sistema->modulos()->create([
             'nome'  => $validated['nome'],
+            'papel' => $validated['papel'],
             'ativo' => true,
         ]);
 
@@ -68,11 +70,13 @@ class ModuloController extends Controller
 
         $validated = $request->validate([
             'nome'  => ['required', 'string', 'min:2', 'max:80'],
+            'papel' => ['required', 'in:catalogo,ficha'],
             'ativo' => ['boolean'],
         ]);
 
         $modulo->update([
             'nome'  => $validated['nome'],
+            'papel' => $validated['papel'],
             'ativo' => $request->boolean('ativo'),
         ]);
 
@@ -87,10 +91,15 @@ class ModuloController extends Controller
         $this->autorizarModulo($sistema, $modulo);
 
         // campos são cascadeOnDelete (somem junto, sem problema -- são só
-        // definição de schema). conteudos são restrictOnDelete -- aqui sim
-        // precisa barrar antes de virar um erro de FK feio.
+        // definição de schema). conteudos e referenciadoPorCampos são
+        // restrictOnDelete -- aqui sim precisa barrar antes de virar um
+        // erro de FK feio.
         if ($modulo->conteudos()->exists()) {
             return back()->with('erro', 'Não é possível excluir um módulo que já tem conteúdo cadastrado.');
+        }
+
+        if ($modulo->referenciadoPorCampos()->exists()) {
+            return back()->with('erro', 'Não é possível excluir: um campo de outro módulo faz referência a este.');
         }
 
         $nome = $modulo->nome;
@@ -105,7 +114,8 @@ class ModuloController extends Controller
     {
         $criadorId = Auth::user()->criador?->id;
 
-        abort_if($sistema->criador_id !== $criadorId, 403, 'Acesso não autorizado.');
+        // dono ou colaborador -- ver Sistema::podeEditarConteudo().
+        abort_unless($sistema->podeEditarConteudo($criadorId), 403, 'Acesso não autorizado.');
     }
 
     private function autorizarModulo(Sistema $sistema, Modulo $modulo): void

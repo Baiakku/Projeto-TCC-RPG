@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Criador;
 
 use App\Http\Controllers\Controller;
+use App\Models\Criador;
 use App\Models\Sistema;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -113,6 +114,27 @@ class SistemaController extends Controller
         return redirect()
             ->route('criador.sistemas.index')
             ->with('success', "Sistema \"{$nome}\" excluído.");
+    }
+
+    // ── Colaboração de múltiplos criadores num mesmo sistema ─────────────────
+
+    public function colaboradores(Sistema $sistema)
+    {
+        $this->autorizarCriador($sistema);
+
+        return view('criador.sistemas.colaboradores', [
+            'sistema'      => $sistema,
+            'colaboradores' => $sistema->colaboradores()->with('user:id,name')->get(),
+        ]);
+    }
+
+    public function removerColaborador(Sistema $sistema, Criador $colaborador)
+    {
+        $this->autorizarCriador($sistema);
+
+        $sistema->colaboradores()->detach($colaborador->id);
+
+        return back()->with('success', 'Colaborador removido.');
     }
 
     private function sistemasBaseDisponiveis(?int $exceto = null)

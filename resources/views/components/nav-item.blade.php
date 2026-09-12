@@ -5,14 +5,19 @@
     // destaque automático) OU href="#" (placeholder pra funcionalidade ainda
     // não construída -- existe visualmente no menu sem quebrar a página com
     // "rota não encontrada").
-    if ($route) {
-        $patterns = $routePattern ? explode(',', $routePattern) : [$route];
-        $isActive = request()->routeIs(...$patterns);
-        $url = route($route);
+    //
+    // routePattern funciona com as duas formas -- necessário pra href, já
+    // que route() sozinho não dá pra chamar sem os parâmetros da rota (ex:
+    // um link calculado na mão tipo route('mestre...mesa', [$campanha, $sessao])).
+    if ($routePattern) {
+        $isActive = request()->routeIs(...explode(',', $routePattern));
+    } elseif ($route) {
+        $isActive = request()->routeIs($route);
     } else {
         $isActive = false;
-        $url = $href ?? '#';
     }
+
+    $url = $route ? route($route) : ($href ?? '#');
 @endphp
 
 <a

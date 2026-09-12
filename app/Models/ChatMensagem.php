@@ -19,7 +19,15 @@ class ChatMensagem extends Model
         'tipo',
         'texto',
         'rolagem_total',
+        'oculta',
     ];
+
+    protected function casts(): array
+    {
+        return [
+            'oculta' => 'boolean',
+        ];
+    }
 
     public function sessao()
     {

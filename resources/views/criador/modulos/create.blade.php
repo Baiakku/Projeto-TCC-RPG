@@ -35,6 +35,7 @@
             x-data="{
                 nome: {{ Js::from(old('nome', '')) }},
                 nomeTouched: {{ $errors->has('nome') ? 'true' : 'false' }},
+                papel: {{ Js::from(old('papel', 'catalogo')) }},
                 get erro() {
                     if (this.nome.trim().length === 0) return 'O nome do módulo é obrigatório.';
                     if (this.nome.trim().length < 2) return 'O nome deve ter pelo menos 2 caracteres.';
@@ -62,8 +63,32 @@
                     <span class="text-red-400" x-show="nomeTouched && erro" x-cloak x-text="erro"></span>
                     <span x-text="`${nome.length} / 80`" :class="nome.length > 70 ? 'text-ember' : 'text-parchment/25'" class="ml-auto"></span>
                 </div>
+            </div>
+
+            <div>
+                <label class="mb-1.5 block font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">
+                    Tipo de Módulo
+                </label>
+                <div class="flex flex-col gap-2">
+                    <label class="flex cursor-pointer items-start gap-3 rounded border p-3.5 transition-colors"
+                        :class="papel === 'catalogo' ? 'border-accent/50 bg-accent/[.06]' : 'border-white/10 hover:border-white/20'">
+                        <input type="radio" name="papel" value="catalogo" x-model="papel" class="mt-1">
+                        <span>
+                            <span class="block text-[.88rem] text-parchment">Catálogo</span>
+                            <span class="block text-[.78rem] text-parchment/40">Uma lista de itens que o jogador escolhe -- classes, raças, magias, itens, talentos...</span>
+                        </span>
+                    </label>
+                    <label class="flex cursor-pointer items-start gap-3 rounded border p-3.5 transition-colors"
+                        :class="papel === 'ficha' ? 'border-accent/50 bg-accent/[.06]' : 'border-white/10 hover:border-white/20'">
+                        <input type="radio" name="papel" value="ficha" x-model="papel" class="mt-1">
+                        <span>
+                            <span class="block text-[.88rem] text-parchment">Atributos da Ficha</span>
+                            <span class="block text-[.78rem] text-parchment/40">Os campos aqui aparecem direto na ficha de qualquer personagem desse sistema -- Força, Vida, CA...</span>
+                        </span>
+                    </label>
+                </div>
                 <p class="mt-2 text-[.8rem] italic text-parchment/30">
-                    Depois de criar, você define os campos desse módulo (o que aparece na ficha).
+                    Depois de criar, você define os campos desse módulo.
                 </p>
             </div>
 

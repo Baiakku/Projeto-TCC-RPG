@@ -4,6 +4,7 @@ namespace App\Livewire\Criador;
 
 use App\Models\Modulo;
 use App\Models\ModuloConteudo;
+use App\Models\Sistema;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Url;
 use Livewire\Component;
@@ -48,7 +49,7 @@ class CatalogoItens extends Component
     {
         $criador = Auth::user()->criador;
 
-        $q = ModuloConteudo::whereHas('modulo.sistema', fn ($s) => $s->where('criador_id', $criador->id))
+        $q = ModuloConteudo::whereHas('modulo', fn ($m) => $m->whereIn('sistema_id', $criador->sistemaIdsEditaveis()))
             ->with(['modulo:id,nome,sistema_id', 'modulo.sistema:id,nome'])
             ->latest();
 
@@ -75,7 +76,7 @@ class CatalogoItens extends Component
     {
         $criador = Auth::user()->criador;
 
-        $sistemas = $criador->sistemas()->orderBy('nome')->get(['id', 'nome']);
+        $sistemas = Sistema::whereIn('id', $criador->sistemaIdsEditaveis())->orderBy('nome')->get(['id', 'nome']);
 
         $modulosDisponiveis = $this->sistemaFiltro
             ? Modulo::where('sistema_id', $this->sistemaFiltro)->orderBy('nome')->get(['id', 'nome'])

@@ -86,7 +86,7 @@
                 </div>
                 <div class="grid grid-cols-1 gap-5 sm:grid-cols-2">
                     @foreach ($campos as $campo)
-                        @include('criador.conteudos._campo-input', ['campo' => $campo, 'valorAtual' => null])
+                        @include('criador.conteudos.campo-input', ['campo' => $campo, 'valorAtual' => null])
                     @endforeach
                 </div>
             </div>

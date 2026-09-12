@@ -11,6 +11,7 @@ use App\Http\Controllers\Jogador\JogadorPainelController;
 use App\Http\Controllers\Jogador\NotaController as JogadorNotaController;
 use App\Http\Controllers\Jogador\CampanhaController as JogadorCampanhaController;
 use App\Http\Controllers\Jogador\MesaController as JogadorMesaController;
+use App\Http\Controllers\Jogador\FichaController;
 use App\Http\Controllers\Criador\CriadorPainelController;
 use App\Http\Controllers\Criador\SistemaController;
 use App\Http\Controllers\Criador\ModuloController;
@@ -67,8 +68,14 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::delete('campanhas/{campanha}/sair', [JogadorCampanhaController::class, 'sair'])->name('campanhas.sair');
         Route::get('campanhas/{campanha}/sessoes/{sessao}/mesa', JogadorMesaController::class)->name('campanhas.sessoes.mesa');
 
-        // Adicione aqui quando criar o controller (FichaController ainda não existe):
-        // Route::resource('personagens', FichaController::class);
+        // ->parameters(...) é necessário porque o singularizador do Laravel
+        // não entende português -- "personagens" viraria "{personagen}"
+        // (sem o "m"), e a vinculação implícita de modelo só funciona se o
+        // nome do parâmetro da rota bater com o nome do parâmetro do
+        // controller (Ficha $ficha).
+        Route::resource('personagens', FichaController::class)
+            ->except(['show', 'update'])
+            ->parameters(['personagens' => 'ficha']);
     });
 
     // ── Criador ──────────────────────────────────────────────────────────────
@@ -76,6 +83,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::get('/', CriadorPainelController::class)->name('painel');
         Route::resource('sistemas', SistemaController::class)->except(['show']);
         Route::get('sistemas-explorar', [SistemaController::class, 'explorar'])->name('sistemas.explorar');
+        Route::get('sistemas/{sistema}/colaboradores', [SistemaController::class, 'colaboradores'])->name('sistemas.colaboradores');
+        Route::delete('sistemas/{sistema}/colaboradores/{colaborador}', [SistemaController::class, 'removerColaborador'])->name('sistemas.colaboradores.remover');
         Route::resource('sistemas.modulos', ModuloController::class)->except(['show']);
         Route::resource('sistemas.modulos.conteudos', ConteudoController::class);
 

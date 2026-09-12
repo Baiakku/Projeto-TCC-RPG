@@ -6,8 +6,10 @@ use App\Http\Controllers\Controller;
 use App\Models\Modulo;
 use App\Models\ModuloConteudo;
 use App\Models\Sistema;
+use App\Support\ResolvedorFormulaCampos;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Validation\ValidationException;
 
 class ConteudoController extends Controller
 {
@@ -147,19 +149,77 @@ class ConteudoController extends Controller
      * Monta o data_json a partir dos valores enviados pelos campos dinâmicos,
      * usando o ID do Campo como chave (não o nome) -- assim, se você renomear
      * um campo depois, os dados já salvos continuam ligados a ele corretamente.
+     *
+     * Campo modo=formula é tratado à parte (ver calcularCamposFormula()):
+     * item de catálogo NUNCA tem um "jogador" preenchendo esse campo à mão
+     * (diferente da ficha, que tem a opção de destravar) -- o valor
+     * enviado no POST pra um campo desses, se houver, é ignorado, e o
+     * resultado é calculado E GRAVADO aqui, uma vez, no momento de salvar
+     * -- não recalculado a cada vez que alguém vê o item no catálogo (ver
+     * docs/decisoes-estruturais.md pela assimetria com a ficha, que
+     * calcula ao vivo).
      */
     private function montarDataJson(Modulo $modulo, array $valoresCampos): array
     {
         $resultado = [];
 
         foreach ($modulo->campos as $campo) {
+            if ($campo->ehFormula()) {
+                continue;
+            }
+
             $valor = $valoresCampos[$campo->id] ?? null;
 
             $resultado[$campo->id] = match ($campo->tipo) {
                 'booleano' => (bool) $valor,
                 'numero'   => ($valor !== null && $valor !== '') ? (float) $valor : null,
+                // referência: guarda id(s) de ModuloConteudo de outro módulo,
+                // nunca texto -- $multiplo decide se é 1 id ou uma lista deles.
+                'referencia' => $campo->multiplo
+                    ? array_values(array_filter(array_map('intval', (array) $valor)))
+                    : (($valor !== null && $valor !== '') ? (int) $valor : null),
                 default    => $valor !== null ? (string) $valor : null,
             };
+        }
+
+        // "+" (união), NUNCA array_merge() -- as chaves aqui são o id
+        // (inteiro) do Campo, e array_merge() REINDEXA chaves numéricas em
+        // vez de preservá-las, embaralhando qual valor pertence a qual
+        // campo. "+" mantém a chave de $resultado quando ela já existe, e
+        // só ACRESCENTA as chaves novas de calcularCamposFormula() -- como
+        // os dois nunca têm o mesmo campo (um é "não-fórmula", o outro é
+        // só "fórmula"), dá exatamente a junção esperada.
+        return $resultado + $this->calcularCamposFormula($modulo, $valoresCampos);
+    }
+
+    /**
+     * @return array<int, float> campo_id => valor calculado, só pros
+     *         campos modo=formula deste módulo
+     *
+     * @throws ValidationException se alguma fórmula falhar ao calcular --
+     *         salvar o item com um valor errado (ou null) silenciosamente
+     *         seria pior que recusar o salvamento com uma mensagem clara.
+     */
+    private function calcularCamposFormula(Modulo $modulo, array $valoresCampos): array
+    {
+        $valoresBrutosPorNome = [];
+        foreach ($modulo->campos as $campo) {
+            $valoresBrutosPorNome[$campo->nome] = $valoresCampos[$campo->id] ?? null;
+        }
+
+        $formula = ResolvedorFormulaCampos::resolver($modulo->campos, $valoresBrutosPorNome);
+
+        if ($formula['erros'] !== []) {
+            throw ValidationException::withMessages([
+                'campos' => 'Erro numa fórmula: '.reset($formula['erros']),
+            ]);
+        }
+
+        $resultado = [];
+        foreach ($modulo->campos as $campo) {
+            if ($campo->ehFormula()) {
+                $resultado[$campo->id] = $formula['sugestoes'][$campo->id] ?? null;
+            }
         }
 
         return $resultado;
@@ -219,7 +279,8 @@ class ConteudoController extends Controller
     {
         $criadorId = Auth::user()->criador?->id;
 
-        abort_if($sistema->criador_id !== $criadorId, 403, 'Acesso não autorizado.');
+        // dono ou colaborador -- ver Sistema::podeEditarConteudo().
+        abort_unless($sistema->podeEditarConteudo($criadorId), 403, 'Acesso não autorizado.');
         abort_if($modulo->sistema_id !== $sistema->id, 404);
     }
 
