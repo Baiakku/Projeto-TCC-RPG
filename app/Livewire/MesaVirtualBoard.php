@@ -7,8 +7,10 @@ use App\Events\FogAtualizada;
 use App\Events\MensagemEnviada;
 use App\Events\ParedeAtualizada;
 use App\Events\TokenMovido;
+use App\Models\Campo;
 use App\Models\ChatMensagem;
 use App\Models\CampanhaJogador;
+use App\Models\Ficha;
 use App\Models\MesaFogCelula;
 use App\Models\MesaFogGrupo;
 use App\Models\MesaFogGrupoCelula;
@@ -37,8 +39,9 @@ class MesaVirtualBoard extends Component
     public bool $criandoToken = false;
     public string $novoTokenNome = '';
     public string $novoTokenCor = '#C9A84C';
-    public string $novoTokenTipo = 'livre'; // 'livre' | 'criatura'
+    public string $novoTokenTipo = 'livre'; // 'livre' | 'criatura' | 'jogador'
     public ?int $novoTokenConteudoId = null;
+    public ?int $novoTokenFichaId = null; // só usado quando novoTokenTipo === 'jogador'
 
     public ?int $tokenSelecionadoId = null;
     public string $tokenEditNome = '';
@@ -289,6 +292,19 @@ class MesaVirtualBoard extends Component
     }
 
     /**
+     * Elenco desta campanha que já tem ficha vinculada (CampanhaJogador.
+     * ficha_id) -- candidatos a virar token "personagem". Usado só pra
+     * montar o seletor do mestre.
+     */
+    protected function fichasDisponiveis()
+    {
+        return CampanhaJogador::where('campanha_id', $this->sessao->campanha_id)
+            ->whereNotNull('ficha_id')
+            ->with(['ficha:id,nome', 'jogador.user:id,name'])
+            ->get();
+    }
+
+    /**
      * $x/$y vêm do centro da câmera do navegador de quem está criando --
      * assim o token novo aparece bem no meio do que a pessoa está vendo, em
      * vez de sempre no mesmo ponto fixo do mundo (que podia estar longe da
@@ -296,7 +312,9 @@ class MesaVirtualBoard extends Component
      *
      * Quando novoTokenTipo é "criatura", o token guarda uma CÓPIA do
      * data_json do item do catálogo (atributos_json) -- editar essa cópia
-     * depois (ex: tirar vida na luta) nunca muda o item original.
+     * depois (ex: tirar vida na luta) nunca muda o item original. Quando é
+     * "jogador", NÃO copia nada -- o token lê/escreve direto na Ficha (ver
+     * App\Models\MesaToken::ehPersonagem() e docs/decisoes-estruturais.md).
      */
     public function criarToken(float $x = 0, float $y = 0): void
     {
@@ -304,6 +322,7 @@ class MesaVirtualBoard extends Component
 
         $nome = trim($this->novoTokenNome);
         $moduloConteudo = null;
+        $jogadorId = null;
 
         if ($this->novoTokenTipo === 'criatura') {
             abort_unless($this->novoTokenConteudoId, 422);
@@ -317,6 +336,23 @@ class MesaVirtualBoard extends Component
 
             if ($nome === '') {
                 $nome = $moduloConteudo->nome;
+            }
+        }
+
+        if ($this->novoTokenTipo === 'jogador') {
+            abort_unless($this->novoTokenFichaId, 422);
+
+            // 404 se a ficha não é do elenco desta campanha -- nunca deixa
+            // criar um token "personagem" a partir de uma ficha qualquer.
+            $vinculo = CampanhaJogador::where('campanha_id', $this->sessao->campanha_id)
+                ->whereNotNull('ficha_id')
+                ->where('ficha_id', $this->novoTokenFichaId)
+                ->firstOrFail();
+
+            $jogadorId = $vinculo->jogador_id;
+
+            if ($nome === '') {
+                $nome = $vinculo->ficha->nome;
             }
         }
 
@@ -334,11 +370,17 @@ class MesaVirtualBoard extends Component
             'pos_y' => $celula['y'],
             'modulo_conteudo_id' => $moduloConteudo?->id,
             'atributos_json' => $moduloConteudo?->data_json,
+            'ficha_id' => $this->novoTokenTipo === 'jogador' ? $this->novoTokenFichaId : null,
+            // o próprio jogador já pode mover o token assim que ele é
+            // criado, reusando MesaToken::podeSerMovidoPor() -- sem
+            // atribuição manual extra do mestre.
+            'controlado_por_jogador_id' => $jogadorId,
         ]);
 
         $this->novoTokenNome = '';
         $this->novoTokenTipo = 'livre';
         $this->novoTokenConteudoId = null;
+        $this->novoTokenFichaId = null;
         $this->criandoToken = false;
     }
 
@@ -465,6 +507,68 @@ class MesaVirtualBoard extends Component
         abort_unless($token->ehCriatura(), 422);
 
         $this->tokenEditAtributos = $token->moduloConteudo?->data_json ?? [];
+    }
+
+    // ── token "personagem" -- recursos rastreia_atual da Ficha ──────────────
+
+    /**
+     * Três ações finas, mesmo formato de App\Livewire\jogador\FichaEditor::
+     * ajustarAtual()/definirAtual()/restaurarAtualParaMaximo(), mas por
+     * token: escrevem DIRETO nas FichaCampo da ficha do jogador (nunca em
+     * atributos_json -- ver App\Models\MesaToken::ehPersonagem() e
+     * docs/decisoes-estruturais.md pelo motivo). Isso é o que deixa
+     * "tomar dano em combate" refletir na ficha de verdade, e vice-versa.
+     */
+    public function ajustarRecursoTokenFicha(int $campoId, float $delta): void
+    {
+        $token = $this->tokenPersonagemAutorizado();
+        $campo = $this->campoRastreavelDaFicha($token->ficha, $campoId);
+
+        $token->ficha->ajustarValorAtual($campo, $delta);
+    }
+
+    public function definirRecursoTokenFicha(int $campoId, float $valor): void
+    {
+        $token = $this->tokenPersonagemAutorizado();
+        $campo = $this->campoRastreavelDaFicha($token->ficha, $campoId);
+
+        $token->ficha->definirValorAtual($campo, $valor);
+    }
+
+    public function restaurarRecursoTokenFicha(int $campoId): void
+    {
+        $token = $this->tokenPersonagemAutorizado();
+        $campo = $this->campoRastreavelDaFicha($token->ficha, $campoId);
+
+        $token->ficha->restaurarValorAtualParaMaximo($campo);
+    }
+
+    protected function tokenPersonagemAutorizado(): MesaToken
+    {
+        abort_unless($this->tokenSelecionadoId, 422);
+
+        $mesa = $this->mesa();
+        $token = MesaToken::where('mesa_id', $mesa->id)->findOrFail($this->tokenSelecionadoId);
+
+        abort_unless($token->podeSerMovidoPor(Auth::user()), 403);
+        abort_unless($token->ehPersonagem(), 422);
+
+        return $token;
+    }
+
+    /**
+     * NUNCA confia num campo_id solto vindo do cliente -- tem que
+     * pertencer de fato aos módulos papel=ficha do SISTEMA desta ficha,
+     * senão um campo rastreia_atual de OUTRO sistema poderia poluir esta
+     * ficha com uma linha FichaCampo fantasma.
+     */
+    protected function campoRastreavelDaFicha(Ficha $ficha, int $campoId): Campo
+    {
+        $campo = $ficha->modulosFicha()->flatMap(fn ($m) => $m->campos)->firstWhere('id', $campoId);
+
+        abort_if(! $campo || ! $campo->rastreia_atual, 422);
+
+        return $campo;
     }
 
     public function enviarImagemToken(): void
@@ -1155,7 +1259,7 @@ class MesaVirtualBoard extends Component
     public function render()
     {
         $mesa = $this->mesa();
-        $tokens = $mesa->tokens()->with(['controladoPor.user:id,name', 'moduloConteudo.modulo.campos'])->get();
+        $tokens = $mesa->tokens()->with(['controladoPor.user:id,name', 'moduloConteudo.modulo.campos', 'ficha.jogador.user:id,name'])->get();
 
         // rolagens ocultas (ver rolarDados()) só aparecem pra quem está
         // logado como mestre nessa sessão -- jogador nunca recebe a linha,
@@ -1208,11 +1312,47 @@ class MesaVirtualBoard extends Component
                 ->get();
         }
 
+        $tokenSelecionado = $this->tokenSelecionadoId ? $tokens->firstWhere('id', $this->tokenSelecionadoId) : null;
+
+        // dados calculados da ficha (fórmula + atual/máximo de cada campo
+        // rastreia_atual) só quando o token aberto é "personagem" -- não
+        // faz sentido gastar essa query em toda mesa renderizada.
+        $dadosFichaToken = null;
+        if ($tokenSelecionado?->ehPersonagem()) {
+            $ficha = $tokenSelecionado->ficha;
+            $modulosFicha = $ficha->modulosFicha();
+            $formula = $ficha->valoresFormula();
+            $porCampoId = $ficha->campos->keyBy('campo_id');
+
+            $valoresPorCampo = [];
+            foreach ($modulosFicha->flatMap(fn ($m) => $m->campos) as $campo) {
+                if ($campo->tipo !== Campo::TIPO_NUMERO) {
+                    continue;
+                }
+
+                $maximo = ($campo->ehFormula() && $campo->formula_travada)
+                    ? ($formula['sugestoes'][$campo->id] ?? null)
+                    : (is_numeric($porCampoId[$campo->id]->valor ?? null) ? (float) $porCampoId[$campo->id]->valor : null);
+
+                $valoresPorCampo[$campo->id] = [
+                    'maximo' => $maximo,
+                    'atual' => $porCampoId[$campo->id]->valor_atual ?? null,
+                ];
+            }
+
+            $dadosFichaToken = [
+                'modulosFicha' => $modulosFicha,
+                'valores' => $valoresPorCampo,
+            ];
+        }
+
         return view('livewire.mesa-virtual-board', [
             'tokens' => $tokens,
             'mesa'   => $mesa,
             'conteudosDisponiveis' => $this->papel === 'mestre' ? $this->conteudosDisponiveis() : collect(),
-            'tokenSelecionado' => $this->tokenSelecionadoId ? $tokens->firstWhere('id', $this->tokenSelecionadoId) : null,
+            'fichasDisponiveis' => $this->papel === 'mestre' ? $this->fichasDisponiveis() : collect(),
+            'tokenSelecionado' => $tokenSelecionado,
+            'dadosFichaToken' => $dadosFichaToken,
             'mensagens' => $mensagens,
             'ordemIniciativa' => $mesa->ordemIniciativa(),
             'fogRevelado' => $fogRevelado,

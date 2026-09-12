@@ -537,6 +537,68 @@ D&D pra este motivo genérico.
 
 ---
 
+## 2026-09-12 -- `MesaToken` ganha o tipo "personagem" (Ficha → mesa virtual)
+
+**O que mudou:** `MesaToken::ehPersonagem(): bool` (`return $this->
+ficha_id !== null`) -- sem migration nova, a coluna `ficha_id` já existia
+desde a criação de `mesa_tokens` (nullable, `nullOnDelete()`), só nunca
+tinha sido usada. `MesaVirtualBoard::criarToken()` ganhou um terceiro
+`novoTokenTipo` ('jogador', além de 'livre'/'criatura'): o mestre escolhe
+uma ficha do ELENCO da campanha desta sessão (`CampanhaJogador` com
+`ficha_id` preenchido) e o token nasce com `ficha_id` setado e
+`controlado_por_jogador_id` = dono da ficha automaticamente (o jogador já
+pode mover o próprio token assim que criado, reusando `MesaToken::
+podeSerMovidoPor()` sem nenhuma atribuição manual extra do mestre).
+
+Três ações novas em `MesaVirtualBoard` (`ajustarRecursoTokenFicha`/
+`definirRecursoTokenFicha`/`restaurarRecursoTokenFicha`) deixam ajustar,
+durante o combate, só os campos `rastreia_atual` da ficha (ver entrada
+anterior) -- os outros atributos do personagem aparecem no painel do
+token como MÁXIMO só-leitura; editar de verdade continua sendo trabalho
+exclusivo de `FichaEditor`, o token nunca duplica essa responsabilidade.
+
+**Por que o padrão `atributos_json` de token "criatura" NÃO foi reusado
+aqui:** criatura copia o `data_json` do catálogo porque o item de
+catálogo é um TEMPLATE compartilhado -- N goblins independentes na mesa,
+nenhum pode corromper a definição original. Uma ficha é o oposto: só
+existe UMA, e ela É a fonte de verdade que o jogador edita em
+`FichaEditor`. Forkar uma cópia no token criaria dois "HP atual"
+divergentes sem nenhuma reconciliação -- alguém erraria qual dos dois é
+o de verdade depois da primeira sessão. Por isso o token-personagem
+escreve DIRETO nas `FichaCampo` da própria ficha (via os métodos de
+`Ficha` da entrada anterior), nunca em `atributos_json`.
+
+**Refatoração de suporte (nenhuma mudança de comportamento):**
+`FichaEditor::modulosFicha()`/`valoresFormula()` foram extraídos pra
+`App\Models\Ficha` (métodos públicos de mesmo nome) -- necessário pra
+`MesaVirtualBoard` conseguir calcular a mesma coisa sem duplicar a lógica
+de resolução de fórmula. `Ficha::valoresFormula()` ganhou um parâmetro
+opcional (`$valoresBrutosPorNome`): omitido, lê os valores JÁ SALVOS
+direto do banco (uso do `MesaVirtualBoard`, só leitura); `FichaEditor`
+continua passando o buffer EM MEMÓRIA explicitamente, preservando a
+sugestão calculada atualizando ao vivo enquanto o jogador digita, antes
+de salvar -- comportamento de antes desta mudança, inalterado.
+
+**Risco de segurança/consistência encontrado e corrigido:** as três ações
+novas nunca confiam num `campo_id` vindo do cliente sem antes confirmar
+que ele pertence de fato aos módulos `papel=ficha` do SISTEMA daquela
+ficha (`campoRastreavelDaFicha()`). Sem essa checagem, seria possível
+mandar o id de um campo `rastreia_atual` de OUTRO sistema/ficha e criar
+uma linha `FichaCampo` fantasma (escopada certo por `ficha_id`, não é
+vazamento entre fichas, mas é dado corrompido -- um "atributo" sem
+nenhuma relação com os módulos de verdade daquela ficha).
+
+**Ficha excluída depois de virar token:** `ficha_id` vira `null`
+(`nullOnDelete`, já existia), o token silenciosamente vira indistinguível
+de um token "livre" -- comportamento intencional, não um bug (não faz
+sentido travar a exclusão de uma ficha por causa de um token numa mesa).
+
+**Por quê:** gap 6 da mesma rodada de avaliação -- sem isso, o mestre não
+tinha como colocar o personagem de verdade do jogador na mesa; só um
+token em branco (nome/cor manuais) ou uma cópia de criatura do catálogo.
+
+---
+
 
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
@@ -578,18 +640,15 @@ plataforma de suportar um sistema d20 "de verdade" até serem endereçadas:
    entrada acima) -- qualquer campo `tipo=numero` de um módulo `papel=
    ficha` pode ter um "atual" gasto/recuperado durante a sessão,
    independente do "máximo" (digitado ou calculado por fórmula).
-6. **Ficha do jogador não vira um token na mesa virtual.**
-   `MesaToken.ficha_id` existe na coluna/fillable, mas hoje nunca é
-   preenchido -- `MesaVirtualBoard::criarToken()` só sabe criar token
-   `'livre'` (em branco) ou `'criatura'` (cópia de um item de catálogo em
-   `atributos_json`); não existe caminho pro mestre (ou pro próprio
-   jogador) colocar o PERSONAGEM do jogador na mesa com os atributos da
-   ficha dele copiados pro token, do jeito que já funciona pra criaturas.
-   Sem isso, o combate na mesa virtual não reflete os atributos de
-   verdade do personagem (força, CA, vida) -- só o nome/cor/tamanho
-   manuais de um token solto.
+6. ~~**Ficha do jogador não vira um token na mesa virtual.**~~ Resolvido em
+   2026-09-12: `MesaToken::ehPersonagem()` + `MesaVirtualBoard::
+   criarToken(novoTokenTipo: 'jogador')` (ver entrada acima) -- o mestre
+   coloca o personagem de verdade do jogador na mesa, com atributos lidos
+   ao vivo da ficha (nunca copiados) e recursos `rastreia_atual` ajustáveis
+   direto no combate.
 7. **Inventário sem quantidade nem moeda.** Um campo `tipo=referencia`
    `multiplo=true` apontando pra um módulo "Itens" guarda só "tenho ou
-   não tenho" cada item -- não existe contagem (3 poções, 20 flechas) nem
-   um conceito de recurso fungível (ouro/PO), comum a praticamente todo
-   sistema d20 com economia de itens.
+   não tenho" cada item -- não existe contagem (3 poções, 20 flechas).
+   ("Moeda" deixou de ser considerado gap de verdade -- um `Campo
+   tipo=numero` comum já cobre um recurso fungível, ainda mais combinado
+   com `rastreia_atual` do item 5.)

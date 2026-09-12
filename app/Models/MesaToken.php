@@ -65,6 +65,18 @@ class MesaToken extends Model
         return $this->modulo_conteudo_id !== null;
     }
 
+    /**
+     * Token "personagem" referencia a Ficha de um jogador -- diferente de
+     * criatura, NÃO copia nada pra atributos_json (a ficha é a única fonte
+     * de verdade); editar durante o combate escreve direto nas
+     * FichaCampo da própria ficha (ver App\Models\Ficha::ajustarValorAtual()
+     * e docs/decisoes-estruturais.md).
+     */
+    public function ehPersonagem(): bool
+    {
+        return $this->ficha_id !== null;
+    }
+
     public function podeSerMovidoPor(User $user): bool
     {
         if ($user->mestre && $this->mesa->sessao->campanha->mestre_id === $user->mestre->id) {

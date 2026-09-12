@@ -716,6 +716,7 @@
                     class="rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
                     <option value="livre" class="bg-ink">Livre</option>
                     <option value="criatura" class="bg-ink">Criatura do catálogo</option>
+                    <option value="jogador" class="bg-ink">Personagem de um jogador</option>
                 </select>
             </div>
 
@@ -738,8 +739,23 @@
                 </div>
             @endif
 
+            @if ($novoTokenTipo === 'jogador')
+                <div>
+                    <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Personagem</label>
+                    <select wire:model="novoTokenFichaId"
+                        class="min-w-[180px] rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                        <option value="" class="bg-ink">Selecione...</option>
+                        @forelse ($fichasDisponiveis as $vinculo)
+                            <option value="{{ $vinculo->ficha_id }}" class="bg-ink">{{ $vinculo->ficha->nome }} ({{ $vinculo->jogador->user->name }})</option>
+                        @empty
+                            <option value="" disabled class="bg-ink">Nenhum jogador com ficha vinculada nesta campanha</option>
+                        @endforelse
+                    </select>
+                </div>
+            @endif
+
             <input type="text" wire:model="novoTokenNome" @keydown.enter="$wire.criarToken(camX, camY)"
-                placeholder="{{ $novoTokenTipo === 'criatura' ? 'Nome (opcional, usa o da criatura)' : 'Nome do token (ex: Aragorn...)' }}"
+                placeholder="{{ $novoTokenTipo === 'criatura' ? 'Nome (opcional, usa o da criatura)' : ($novoTokenTipo === 'jogador' ? 'Nome (opcional, usa o da ficha)' : 'Nome do token (ex: Aragorn...)') }}"
                 class="min-w-[220px] flex-1 rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
             <input type="color" wire:model="novoTokenCor" class="h-9 w-12 cursor-pointer rounded border border-accent/25 bg-transparent">
             <button type="button" @click="$wire.criarToken(camX, camY)"
@@ -754,6 +770,8 @@
                 O token aparece bem no meio do que você está vendo na mesa agora.
                 @if ($novoTokenTipo === 'criatura')
                     Os atributos da criatura ficam disponíveis pra ver/editar clicando no token depois.
+                @elseif ($novoTokenTipo === 'jogador')
+                    O jogador já pode mover o próprio token, e os atributos da ficha aparecem clicando nele.
                 @endif
             </p>
         </div>
@@ -1233,7 +1251,7 @@
             class="order-first max-h-[85vh] w-full overflow-y-auto rounded border border-accent/30 bg-[#14141c] p-6 shadow-2xl lg:w-80">
                 <div class="mb-4 flex items-center justify-between gap-3">
                     <h2 class="font-heading text-lg text-parchment">
-                        {{ $tokenSelecionado->ehCriatura() ? 'Criatura' : 'Token' }}
+                        {{ $tokenSelecionado->ehCriatura() ? 'Criatura' : ($tokenSelecionado->ehPersonagem() ? 'Personagem' : 'Token') }}
                     </h2>
                     <button type="button" wire:click="fecharToken" class="text-parchment/40 hover:text-parchment">
                         <svg class="h-4 w-4" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 2l8 8M10 2l-8 8"/></svg>
@@ -1243,6 +1261,10 @@
                 @if ($tokenSelecionado->ehCriatura())
                     <p class="mb-4 text-[.78rem] italic text-parchment/35">
                         Vem de "{{ $tokenSelecionado->moduloConteudo->nome ?? '?' }}" no catálogo -- editar aqui muda só esse token, não o item original.
+                    </p>
+                @elseif ($tokenSelecionado->ehPersonagem())
+                    <p class="mb-4 text-[.78rem] italic text-parchment/35">
+                        Ficha de {{ $tokenSelecionado->ficha?->nome ?? '?' }} -- editar aqui só ajusta os recursos "atual"; os outros atributos só mudam na ficha do jogador.
                     </p>
                 @endif
 
@@ -1340,6 +1362,34 @@
                                 </div>
                             </div>
                         @endif
+                    @elseif ($tokenSelecionado->ehPersonagem() && $dadosFichaToken)
+                        <div class="mt-2 border-t border-white/10 pt-3">
+                            <span class="mb-2 block font-heading text-[.7rem] uppercase tracking-[.15em] text-accent/50">Atributos da ficha</span>
+
+                            <div class="flex flex-col gap-2.5">
+                                @foreach ($dadosFichaToken['modulosFicha']->flatMap(fn ($m) => $m->campos) as $campo)
+                                    @continue($campo->tipo !== 'numero')
+                                    @php $info = $dadosFichaToken['valores'][$campo->id] ?? ['maximo' => null, 'atual' => null]; @endphp
+                                    <div>
+                                        <label class="mb-1 block text-[.72rem] uppercase tracking-wider text-parchment/40">{{ $campo->nome }}</label>
+
+                                        @if ($campo->rastreia_atual)
+                                            @php $atual = $info['atual'] ?? $info['maximo']; @endphp
+                                            <div class="flex items-center gap-2">
+                                                <button type="button" wire:click="ajustarRecursoTokenFicha({{ $campo->id }}, -1)" class="rounded border border-accent/25 px-2 py-1 text-parchment/70 hover:text-parchment">-1</button>
+                                                <span class="min-w-[2.5rem] text-center text-parchment">{{ $atual ?? 0 }}{{ is_numeric($info['maximo']) ? ' / '.$info['maximo'] : '' }}</span>
+                                                <button type="button" wire:click="ajustarRecursoTokenFicha({{ $campo->id }}, 1)" class="rounded border border-accent/25 px-2 py-1 text-parchment/70 hover:text-parchment">+1</button>
+                                                <button type="button" wire:click="restaurarRecursoTokenFicha({{ $campo->id }})" class="text-[.7rem] text-parchment/35 underline decoration-dotted hover:text-parchment/65">máximo</button>
+                                            </div>
+                                        @else
+                                            <p class="w-full rounded border border-white/10 bg-white/[.02] px-3 py-2 text-[.85rem] text-parchment/70">
+                                                {{ $info['maximo'] ?? '--' }}
+                                            </p>
+                                        @endif
+                                    </div>
+                                @endforeach
+                            </div>
+                        </div>
                     @endif
                 </div>
 

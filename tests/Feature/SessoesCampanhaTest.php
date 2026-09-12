@@ -7,6 +7,8 @@ use App\Models\Campanha;
 use App\Models\CampanhaJogador;
 use App\Models\Campo;
 use App\Models\ChatMensagem;
+use App\Models\Ficha;
+use App\Models\FichaCampo;
 use App\Models\MesaLayout;
 use App\Models\Modulo;
 use App\Models\ModuloConteudo;
@@ -63,6 +65,22 @@ function criarCriaturaNoCatalogo(Sistema $sistema): array
     ]);
 
     return [$conteudo, $campoVida, $campoAtaque];
+}
+
+/**
+ * Cria a Ficha de $jogadorUser pro sistema da campanha e a vincula no
+ * CampanhaJogador já criado por criarCampanhaComJogador() -- elenco da
+ * campanha com ficha, candidato a virar token "personagem".
+ */
+function criarFichaVinculadaNaCampanha(Campanha $campanha, User $jogadorUser): Ficha
+{
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Herói']);
+
+    CampanhaJogador::where('campanha_id', $campanha->id)
+        ->where('jogador_id', $jogadorUser->jogador->id)
+        ->update(['ficha_id' => $ficha->id]);
+
+    return $ficha;
 }
 
 test('mestre prepara sessão e é levado pra mesa', function () {
@@ -1268,4 +1286,208 @@ test('jogador não pode carregar layout na mesa', function () {
     $this->actingAs($jogadorUser);
     Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
         ->call('carregarLayoutSalvo', $layout->id)->assertForbidden();
+});
+
+// ── token "personagem" (Gap 6 -- Ficha → MesaToken) ─────────────────────────
+
+test('mestre cria token personagem a partir de uma ficha do elenco', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')
+        ->set('novoTokenFichaId', $ficha->id)
+        ->call('criarToken', 0, 0);
+
+    $token = $sessao->fresh()->mesa->tokens()->first();
+    expect($token)->not->toBeNull()
+        ->and($token->nome)->toBe('Herói') // sem nome digitado, usa o da ficha
+        ->and($token->ficha_id)->toBe($ficha->id)
+        ->and($token->ehPersonagem())->toBeTrue()
+        ->and($token->controlado_por_jogador_id)->toBe($jogadorUser->jogador->id)
+        ->and($token->modulo_conteudo_id)->toBeNull()
+        ->and($token->atributos_json)->toBeNull();
+});
+
+test('dono da ficha move o token personagem sem precisar de atribuicao manual', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $this->actingAs($mestreUser);
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('moverToken', $token->id, 5.0, 5.0)
+        ->assertOk();
+});
+
+test('outro jogador nao move o token personagem de quem nao e dono', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $this->actingAs($mestreUser);
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $outroJogadorUser = User::factory()->create();
+    CampanhaJogador::create(['campanha_id' => $campanha->id, 'jogador_id' => $outroJogadorUser->jogador->id]);
+
+    $this->actingAs($outroJogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('moverToken', $token->id, 5.0, 5.0)
+        ->assertForbidden();
+});
+
+test('nao deixa criar token personagem com ficha fora do elenco desta campanha', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $outroJogadorUser = User::factory()->create(); // nunca entrou nesta campanha
+    $fichaFora = $outroJogadorUser->jogador->fichas()->create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Estranho']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')
+        ->set('novoTokenFichaId', $fichaFora->id);
+
+    expect(fn () => $mesa->call('criarToken', 0, 0))
+        ->toThrow(\Illuminate\Database\Eloquent\ModelNotFoundException::class);
+
+    expect($sessao->fresh()->mesa->tokens()->count())->toBe(0);
+});
+
+test('painel do token personagem mostra atributo calculado por formula ao vivo', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $destreza = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Destreza', 'tipo' => 'numero', 'ordem' => 1]);
+    $modificador = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Modificador de Destreza', 'tipo' => 'numero', 'ordem' => 2,
+        'modo' => 'formula', 'formula' => 'piso((destreza - 10) / 2)', 'formula_travada' => true,
+    ]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $destreza->id, 'valor' => '16']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id);
+
+    expect($mesa->viewData('dadosFichaToken')['valores'][$modificador->id]['maximo'])->toBe(3.0);
+});
+
+test('ajustar recurso pelo token reflete na FichaEditor da mesma ficha', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $vida = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Vida', 'tipo' => 'numero', 'ordem' => 1, 'rastreia_atual' => true,
+    ]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $vida->id, 'valor' => '20']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)->call('ajustarRecursoTokenFicha', $vida->id, -8.0);
+
+    expect(FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $vida->id)->first()->valor_atual)->toBe('12');
+
+    // a MESMA ficha, olhada por FichaEditor, enxerga o mesmo valor -- fonte
+    // única de verdade, não um fork independente no token.
+    $this->actingAs($jogadorUser);
+    $editor = Livewire::test(\App\Livewire\Jogador\FichaEditor::class, ['ficha' => $ficha]);
+    expect($editor->get('valoresAtuais')[$vida->id])->toBe('12');
+});
+
+test('ajustar recurso via token nao grava em atributos_json', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $vida = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Vida', 'tipo' => 'numero', 'ordem' => 1, 'rastreia_atual' => true,
+    ]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $vida->id, 'valor' => '20']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)->call('ajustarRecursoTokenFicha', $vida->id, -8.0);
+
+    expect($token->fresh()->atributos_json)->toBeNull();
+});
+
+test('campo sem rastreia_atual nao pode ser ajustado via token', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $forca = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Força', 'tipo' => 'numero', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)
+        ->call('ajustarRecursoTokenFicha', $forca->id, -1.0)
+        ->assertStatus(422);
+});
+
+test('campo de outro sistema nao pode ser ajustado via token mesmo com rastreia_atual', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+
+    // campo rastreia_atual de um sistema TOTALMENTE diferente.
+    $outroCriadorUser = User::factory()->create();
+    $outroSistema = Sistema::create(['criador_id' => $outroCriadorUser->criador->id, 'nome' => 'Outro Sistema', 'publico' => true]);
+    $outroModulo = Modulo::create(['sistema_id' => $outroSistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $campoAlheio = Campo::create([
+        'modulo_id' => $outroModulo->id, 'nome' => 'Vida', 'tipo' => 'numero', 'ordem' => 1, 'rastreia_atual' => true,
+    ]);
+
+    $this->actingAs($mestreUser);
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)
+        ->call('ajustarRecursoTokenFicha', $campoAlheio->id, -1.0)
+        ->assertStatus(422);
+
+    expect(FichaCampo::where('campo_id', $campoAlheio->id)->exists())->toBeFalse();
+});
+
+test('ficha excluida depois de virar token nao quebra a mesa', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $ficha->delete();
+
+    $token->refresh();
+    expect($token->ficha_id)->toBeNull()
+        ->and($token->ehPersonagem())->toBeFalse();
+
+    $mesa->call('abrirToken', $token->id)->assertOk();
 });
