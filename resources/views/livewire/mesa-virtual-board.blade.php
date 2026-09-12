@@ -59,10 +59,14 @@
 
         arrastandoTamanho: 1,
 
-        pintandoFog: false,
-        ultimaCelulaFogPintada: null,
         celulasSelecionadas: [],
         fogNomeGrupoNovo: '',
+
+        // pincéis 'ocultar' e 'selecionar': arraste-retângulo em vez de
+        // pintura célula-a-célula (ver iniciarRetanguloFog() e vizinhos).
+        retanguloFogAtivo: false,
+        retanguloFogInicio: null,
+        retanguloFogAtual: null,
 
         desenhandoParede: false,
         paredeInicio: null,
@@ -90,43 +94,84 @@
             this.panInicio = { x: clientX, y: clientY, camX: this.camX, camY: this.camY };
         },
 
-        // névoa de guerra: clique-e-arraste no tabuleiro revela ou oculta 1
-        // unidade de mundo por vez (o servidor decide qual das duas coisas
-        // faz, olhando o pincel atual). Só entra nesse modo quando o painel
-        // de edição da névoa está aberto -- ver o mousedown/touchstart do
-        // viewport logo abaixo.
-        iniciarPinturaFog(event) {
+        // névoa de guerra: os três pincéis usam este arraste-retângulo (ver
+        // finalizarRetanguloFog() logo abaixo pro que acontece ao soltar).
+        // Só entra nesse modo quando o painel de edição da névoa está
+        // aberto -- ver o mousedown/touchstart do viewport logo abaixo.
+        iniciarRetanguloFog(event) {
             event.preventDefault();
-            this.pintandoFog = true;
-            this.ultimaCelulaFogPintada = null;
-            this.pintarFogNaPosicao(event);
-        },
 
-        pintarFogNaPosicao(event) {
             const clientX = event.touches ? event.touches[0].clientX : event.clientX;
             const clientY = event.touches ? event.touches[0].clientY : event.clientY;
             const mundo = this.telaParaMundo(clientX, clientY);
-            const celX = Math.floor(mundo.x);
-            const celY = Math.floor(mundo.y);
-            const chave = celX + '_' + celY;
+            const celula = { x: Math.floor(mundo.x), y: Math.floor(mundo.y) };
 
-            // só processa quando entra numa célula nova -- senão cada pixel
-            // do arraste vira uma requisição (ou uma célula duplicada na
-            // seleção).
-            if (chave === this.ultimaCelulaFogPintada) return;
-            this.ultimaCelulaFogPintada = chave;
+            this.retanguloFogAtivo = true;
+            this.retanguloFogInicio = celula;
+            this.retanguloFogAtual = celula;
+        },
 
-            // pincel 'selecionar': só acumula do lado do cliente, não mexe
-            // no servidor -- vira um grupo quando o mestre salvar (ver
-            // painel de Névoa no blade).
+        atualizarRetanguloFog(event) {
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+            const mundo = this.telaParaMundo(clientX, clientY);
+
+            this.retanguloFogAtual = { x: Math.floor(mundo.x), y: Math.floor(mundo.y) };
+        },
+
+        finalizarRetanguloFog() {
+            const inicio = this.retanguloFogInicio;
+            const fim = this.retanguloFogAtual;
+            this.retanguloFogAtivo = false;
+            this.retanguloFogInicio = null;
+            this.retanguloFogAtual = null;
+
+            if (!inicio || !fim) return;
+
+            const x1 = Math.min(inicio.x, fim.x);
+            const x2 = Math.max(inicio.x, fim.x);
+            const y1 = Math.min(inicio.y, fim.y);
+            const y2 = Math.max(inicio.y, fim.y);
+
             if ($wire.fogPincel === 'selecionar') {
-                if (! this.celulasSelecionadas.some(c => c.x === celX && c.y === celY)) {
-                    this.celulasSelecionadas.push({ x: celX, y: celY });
+                // puramente local -- inverte cada célula na seleção que só
+                // vira grupo quando o mestre clicar 'Salvar grupo'. Não mexe
+                // no estado revelado/oculto de nenhuma célula no banco.
+                for (let x = x1; x <= x2; x++) {
+                    for (let y = y1; y <= y2; y++) {
+                        const idx = this.celulasSelecionadas.findIndex(c => c.x === x && c.y === y);
+                        if (idx === -1) {
+                            this.celulasSelecionadas.push({ x, y });
+                        } else {
+                            this.celulasSelecionadas.splice(idx, 1);
+                        }
+                    }
                 }
                 return;
             }
 
-            $wire.pintarCelulaFog(celX, celY);
+            // 'revelar' ou 'ocultar' -- a área inteira passa a refletir o
+            // pincel escolhido no banco (ver
+            // MesaVirtualBoard::aplicarRetanguloFog()), nunca um mix dos
+            // dois estados dentro do mesmo retângulo.
+            $wire.aplicarRetanguloFog(x1, y1, x2, y2);
+        },
+
+        // retângulo de prévia (1 div só, não célula por célula) enquanto o
+        // mestre arrasta -- cresce/encolhe seguindo o mouse em tempo real.
+        estiloRetanguloFog(inicio, atual) {
+            if (!inicio || !atual) return 'display:none;';
+
+            const escala = this.escalaAtual();
+            const x1 = Math.min(inicio.x, atual.x);
+            const x2 = Math.max(inicio.x, atual.x) + 1;
+            const y1 = Math.min(inicio.y, atual.y);
+            const y2 = Math.max(inicio.y, atual.y) + 1;
+
+            const screenX = (x1 - this.camX) * escala;
+            const screenY = (y1 - this.camY) * escala;
+
+            return `left: calc(50% + ${screenX}px); top: calc(50% + ${screenY}px); width: ${(x2 - x1) * escala}px; height: ${(y2 - y1) * escala}px;`;
         },
 
         // paredes: clique-e-arraste desenha 1 segmento, encaixando as duas
@@ -228,8 +273,8 @@
                 return;
             }
 
-            if (this.pintandoFog) {
-                this.pintarFogNaPosicao(event);
+            if (this.retanguloFogAtivo) {
+                this.atualizarRetanguloFog(event);
                 return;
             }
 
@@ -296,9 +341,8 @@
                 return;
             }
 
-            if (this.pintandoFog) {
-                this.pintandoFog = false;
-                this.ultimaCelulaFogPintada = null;
+            if (this.retanguloFogAtivo) {
+                this.finalizarRetanguloFog();
                 return;
             }
 
@@ -355,14 +399,25 @@
             return estilo;
         },
 
-        // Lista as células (1 unidade de mundo cada) que estão dentro do
-        // viewport atual e NÃO foram reveladas ainda -- usado pra desenhar
-        // a névoa por cima delas. reveladas vem como argumento (lista de
+        // Lista FAIXAS horizontais (1 célula de altura, várias de largura)
+        // dentro do viewport atual que estão ocultas -- usado pra desenhar a
+        // névoa por cima delas. reveladas vem como argumento (lista de
         // 'x_y') pelo mesmo motivo do estiloFundo(): o Livewire precisa ver
         // o texto da expressão mudar pra saber que precisa reavaliar.
-        // LIMITE é só uma trava de segurança -- dar muito zoom out com a
-        // névoa ligada não trava o navegador tentando desenhar célula
-        // demais.
+        //
+        // Por que faixa, não célula por célula (era assim antes): dar zoom
+        // out no mínimo (0.2, ver ajustarZoom()) com o tabuleiro no
+        // max-w-5xl (1024px) precisa cobrir uns 80x80 = 6400 células. Uma
+        // <div> por célula oculta nesse tamanho todo -- e recalculado a
+        // cada pixel de mouse enquanto arrasta a câmera, porque camX/camY
+        // mudam a cada frame -- travava o navegador (o sintoma era 'mexer a
+        // câmera com zoom bem aberto fica lento'). Como célula oculta quase
+        // sempre aparece em sequência (tudo que o mestre não revelou ainda
+        // é uma área contígua, não intercalada com reveladas), fundir cada
+        // sequência horizontal de células ocultas numa faixa só derruba a
+        // quantidade de <div> de centenas/milhares pra poucas dezenas no
+        // caso comum (mapa com pouca coisa revelada) -- mesmo resultado
+        // visual, muito menos trabalho de DOM a cada frame do arraste.
         celulasFogOcultas(reveladas) {
             const jaReveladas = new Set(reveladas);
             const escala = this.escalaAtual();
@@ -373,19 +428,27 @@
             const minY = Math.floor(this.camY - (this.viewportH / 2) / escala) - 1;
             const maxY = Math.ceil(this.camY + (this.viewportH / 2) / escala) + 1;
 
-            const LIMITE = 3000;
-            const celulas = [];
+            const faixas = [];
 
             for (let y = minY; y <= maxY; y++) {
-                for (let x = minX; x <= maxX; x++) {
-                    if (!jaReveladas.has(x + '_' + y)) {
-                        celulas.push({ x, y });
-                        if (celulas.length >= LIMITE) return celulas;
+                let inicioX = null;
+
+                // maxX + 1 de propósito -- uma volta extra além do fim pra
+                // fechar (empurrar pra 'faixas') uma faixa que estivesse
+                // aberta bem na última célula da linha.
+                for (let x = minX; x <= maxX + 1; x++) {
+                    const oculta = x <= maxX && !jaReveladas.has(x + '_' + y);
+
+                    if (oculta && inicioX === null) {
+                        inicioX = x;
+                    } else if (!oculta && inicioX !== null) {
+                        faixas.push({ x: inicioX, y, largura: x - inicioX });
+                        inicioX = null;
                     }
                 }
             }
 
-            return celulas;
+            return faixas;
         },
 
         estiloCelulaFog(celX, celY) {
@@ -394,6 +457,29 @@
             const screenY = (celY + 0.5 - this.camY) * escala;
 
             return `left: calc(50% + ${screenX}px); top: calc(50% + ${screenY}px); width: ${escala + 1}px; height: ${escala + 1}px;`;
+        },
+
+        // mesma ideia de estiloCelulaFog(), só que pra uma FAIXA de 'largura'
+        // células de largura por 1 de altura (ver celulasFogOcultas()) --
+        // usado só pra névoa oculta, nunca pro destaque de seleção (que
+        // continua célula a célula, um retângulo por vez, ver
+        // estiloCelulaFog() acima).
+        estiloFaixaFog(faixa) {
+            const escala = this.escalaAtual();
+            const screenX = (faixa.x + faixa.largura / 2 - this.camX) * escala;
+            const screenY = (faixa.y + 0.5 - this.camY) * escala;
+
+            return `left: calc(50% + ${screenX}px); top: calc(50% + ${screenY}px); width: ${faixa.largura * escala + 1}px; height: ${escala + 1}px;`;
+        },
+
+        // true quando uma célula marcada pelo pincel 'selecionar' já está
+        // oculta pela névoa agora -- usado só pra trocar a cor do destaque
+        // de seleção (ver o x-for de celulasSelecionadas no template), pra
+        // ficar visualmente óbvio que aquela parte da sala escolhida já
+        // está escondida dos jogadores, sem precisar abrir o pincel
+        // 'ocultar' pra descobrir.
+        celulaSelecaoJaOculta(celX, celY, reveladas) {
+            return ! reveladas.includes(celX + '_' + celY);
         },
 
         hexSvgDataUri() {
@@ -426,8 +512,30 @@
         // que precisava recalcular.
         estiloFundo(gridTipo, imagemUrl) {
             const escala = this.escalaAtual();
-            const offsetX = this.viewportW / 2 - this.camX * escala;
-            const offsetY = this.viewportH / 2 - this.camY * escala;
+
+            // calc(50% + Npx) -- igual estiloCelulaFog()/estiloToken() usam
+            // pra 'left'/'top' -- não um offset em pixel puro medido uma
+            // vez (nem via this.viewportW/H, nem via getBoundingClientRect
+            // na hora): um valor medido só fica certo até a PRÓXIMA vez que
+            // o tamanho do elemento mudar sem chamar estiloFundo() de novo.
+            // E isso acontece com qualquer ação que dispara um round-trip
+            // Livewire sem mexer em zoom/câmera -- ocultar uma área, por
+            // exemplo, só muda $fogRevelado, que nem é argumento desta
+            // função; nada aqui reavalia, mas o layout da página pode
+            // deslocar o tabuleiro alguns pixels de qualquer jeito (o
+            // Livewire re-renderiza o componente inteiro). Com um offset em
+            // calc(%), o PRÓPRIO NAVEGADOR resolve a porcentagem de novo a
+            // cada pintura de tela, usando a largura atual de verdade --
+            // sempre certo, sem precisar que o Alpine chame esta função de
+            // novo. estiloCelulaFog()/estiloToken() já se comportam assim;
+            // só não dava pra copiar o mesmo calc(50% + Npx) direto pra
+            // background-position -- porcentagem nesse contexto tem outro
+            // significado: alinha o CENTRO do próprio ladrilho com aquele
+            // ponto do container, não a origem dele (o que deslocava a
+            // grade em meia célula). Somando metade do tile ao offset
+            // (abaixo) cancela exatamente esse deslocamento.
+            const offsetX = -this.camX * escala;
+            const offsetY = -this.camY * escala;
 
             const camadas = [];
             const tamanhos = [];
@@ -436,7 +544,7 @@
             if (imagemUrl) {
                 camadas.push(`url('${imagemUrl}')`);
                 tamanhos.push(`${escala}px ${escala}px`);
-                posicoes.push(`${offsetX}px ${offsetY}px`);
+                posicoes.push(`calc(50% + ${escala / 2 + offsetX}px) calc(50% + ${escala / 2 + offsetY}px)`);
             }
 
             if (gridTipo === 'quadrado') {
@@ -445,7 +553,10 @@
                     'linear-gradient(90deg, rgba(201,168,76,.12) 1px, transparent 1px)'
                 );
                 tamanhos.push(`${escala}px ${escala}px`, `${escala}px ${escala}px`);
-                posicoes.push(`${offsetX}px ${offsetY}px`, `${offsetX}px ${offsetY}px`);
+                posicoes.push(
+                    `calc(50% + ${escala / 2 + offsetX}px) calc(50% + ${escala / 2 + offsetY}px)`,
+                    `calc(50% + ${escala / 2 + offsetX}px) calc(50% + ${escala / 2 + offsetY}px)`
+                );
             } else if (gridTipo === 'hexagonal') {
                 // a altura do ladrilho também precisa ser um inteiro, pelo
                 // mesmo motivo do escalaAtual() -- senão as LINHAS do
@@ -454,7 +565,10 @@
                 const alturaTile = Math.round(escala * 1.1547005383792517);
                 camadas.push(`url(&quot;${this.hexSvgDataUri()}&quot;)`);
                 tamanhos.push(`${escala}px ${alturaTile}px`);
-                posicoes.push(`${offsetX}px ${offsetY}px`);
+                // metade da ALTURA do tile aqui (não escala/2) -- o tile
+                // hexagonal não é quadrado, então a compensação em Y tem
+                // que usar a dimensão real dele nesse eixo.
+                posicoes.push(`calc(50% + ${escala / 2 + offsetX}px) calc(50% + ${alturaTile / 2 + offsetY}px)`);
             }
 
             let estilo = 'background-color: #0d0d14;';
@@ -542,7 +656,6 @@
             @endif
         </div>
     </div>
-
     @if ($editandoLayout)
         <div class="mb-4 flex flex-wrap items-end gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
             <div>
@@ -707,16 +820,28 @@
 
             @if ($mesa->fog_ativo)
                 <div class="flex items-center gap-1.5">
+                    {{-- border-emerald (fixo) pelo mesmo motivo do "Selecionar área" abaixo
+                         -- accent varia por papel e coincide com ember pro mestre. --}}
                     <button type="button" @click="celulasSelecionadas = []" wire:click="$set('fogPincel', 'revelar')"
-                        class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors {{ $fogPincel === 'revelar' ? 'border-accent/50 bg-accent/15 text-accent' : 'border-white/10 text-parchment/50 hover:border-white/20' }}">
+                        class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors {{ $fogPincel === 'revelar' ? 'border-emerald-400/50 bg-emerald-400/15 text-emerald-400' : 'border-white/10 text-parchment/50 hover:border-white/20' }}">
                         Revelar
                     </button>
                     <button type="button" @click="celulasSelecionadas = []" wire:click="$set('fogPincel', 'ocultar')"
                         class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors {{ $fogPincel === 'ocultar' ? 'border-ember/50 bg-ember/15 text-ember' : 'border-white/10 text-parchment/50 hover:border-white/20' }}">
                         Ocultar
                     </button>
+                    {{--
+                        border-lore (azul fixo) em vez de border-accent de propósito
+                        aqui: "accent" é uma CSS custom property que muda por papel
+                        (ver components/layouts/app.blade.php), e pro mestre --
+                        único papel que vê este painel -- ela resolve pra exatamente
+                        a mesma cor do ember. Usando accent aqui, o botão "Selecionar
+                        área" ativo ficava visualmente idêntico ao "Ocultar" ativo,
+                        mesmo sendo classes diferentes no código -- daí o pedido de
+                        "cor diferente" nunca aparecia de verdade na tela.
+                    --}}
                     <button type="button" @click="celulasSelecionadas = []" wire:click="$set('fogPincel', 'selecionar')"
-                        class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors {{ $fogPincel === 'selecionar' ? 'border-accent/50 bg-accent/15 text-accent' : 'border-white/10 text-parchment/50 hover:border-white/20' }}">
+                        class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors {{ $fogPincel === 'selecionar' ? 'border-lore/50 bg-lore/15 text-lore' : 'border-white/10 text-parchment/50 hover:border-white/20' }}">
                         Selecionar área
                     </button>
                 </div>
@@ -729,15 +854,15 @@
 
                 @if ($fogPincel === 'selecionar')
                     <p class="w-full text-[.75rem] italic text-parchment/30">
-                        Clique e arraste no tabuleiro pra marcar uma área (fica destacada em dourado) -- dê um nome e salve como grupo pra poder revelar ou ocultar aquele cômodo inteiro com um clique só, depois.
+                        Segure e arraste no tabuleiro pra desenhar um retângulo -- ele marca (ou desmarca, se já estava marcada) cada célula dentro dele ao soltar. Dê um nome e salve como grupo pra poder revelar ou ocultar aquele cômodo inteiro com um clique só, depois.
                     </p>
 
                     <div class="flex w-full flex-wrap items-center gap-2" x-show="celulasSelecionadas.length > 0" x-cloak>
                         <input type="text" x-model="fogNomeGrupoNovo" placeholder="Nome do grupo (ex: Casa, Sala de estar)"
-                            class="min-w-[220px] flex-1 rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+                            class="min-w-[220px] flex-1 rounded border border-lore/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-lore/50 focus:outline-none">
                         <button type="button"
                             @click="if (fogNomeGrupoNovo.trim() === '') return; $wire.criarGrupoFog(fogNomeGrupoNovo, celulasSelecionadas.map(c => [c.x, c.y])).then(() => { celulasSelecionadas = []; fogNomeGrupoNovo = ''; })"
-                            class="shrink-0 rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
+                            class="shrink-0 rounded border border-lore/50 bg-lore/20 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment transition-colors hover:bg-lore/30">
                             Salvar grupo (<span x-text="celulasSelecionadas.length"></span> células)
                         </button>
                         <button type="button" @click="celulasSelecionadas = []"
@@ -745,9 +870,14 @@
                             Limpar seleção
                         </button>
                     </div>
+                @elseif ($fogPincel === 'ocultar')
+                    <p class="w-full text-[.75rem] italic text-parchment/30">
+                        Segure e arraste no tabuleiro pra desenhar um retângulo -- toda a área dentro dele fica oculta ao soltar, não importa se já estava revelada antes.
+                        Você sempre vê tudo (a névoa fica esmaecida por cima pra você); os jogadores só veem o que já foi revelado -- exceto o personagem que cada um controla, que sempre aparece pra ele.
+                    </p>
                 @else
                     <p class="w-full text-[.75rem] italic text-parchment/30">
-                        Clique e arraste no tabuleiro pra {{ $fogPincel === 'revelar' ? 'revelar' : 'ocultar' }} áreas pros jogadores.
+                        Segure e arraste no tabuleiro pra desenhar um retângulo -- toda a área dentro dele é revelada pros jogadores ao soltar, não importa se já estava oculta antes.
                         Você sempre vê tudo (a névoa fica esmaecida por cima pra você); os jogadores só veem o que já foi revelado -- exceto o personagem que cada um controla, que sempre aparece pra ele.
                     </p>
                 @endif
@@ -906,6 +1036,7 @@
     @endif
 
     <div class="flex flex-col items-start gap-4 lg:flex-row">
+
     <div class="min-w-0 flex-1">
     <div class="mb-2 flex items-center justify-end gap-1.5">
         <button type="button" @click="ajustarZoom(-0.2)"
@@ -926,11 +1057,19 @@
     <div
         x-ref="viewport"
         @wheel.prevent="ajustarZoom($event.deltaY < 0 ? 0.15 : -0.15)"
-        @mousedown="$wire.editandoParedes ? iniciarDesenhoParede($event) : ($wire.editandoFog ? iniciarPinturaFog($event) : iniciarPanCamera($event))"
-        @touchstart="$wire.editandoParedes ? iniciarDesenhoParede($event) : ($wire.editandoFog ? iniciarPinturaFog($event) : iniciarPanCamera($event))"
+        {{--
+            Névoa: os três pincéis ("revelar", "ocultar", "selecionar") usam
+            o mesmo arraste-retângulo (iniciarRetanguloFog) -- ao soltar,
+            "revelar"/"ocultar" fazem a área virar exatamente o estado do
+            pincel escolhido (ver finalizarRetanguloFog() e
+            MesaVirtualBoard::aplicarRetanguloFog()); "selecionar" só
+            acumula do lado do cliente pra formar um grupo nomeado depois.
+        --}}
+        @mousedown="$wire.editandoParedes ? iniciarDesenhoParede($event) : ($wire.editandoFog ? iniciarRetanguloFog($event) : iniciarPanCamera($event))"
+        @touchstart="$wire.editandoParedes ? iniciarDesenhoParede($event) : ($wire.editandoFog ? iniciarRetanguloFog($event) : iniciarPanCamera($event))"
         :style="estiloFundo('{{ $mesa->grid_tipo }}', {!! $imagemFundoUrl ? "'" . addslashes($imagemFundoUrl) . "'" : 'null' !!})"
-        class="relative aspect-square w-full max-w-3xl overflow-hidden rounded border border-accent/25 shadow-inner"
-        :class="$wire.editandoParedes ? 'cursor-crosshair' : ($wire.editandoFog ? ($wire.fogPincel === 'ocultar' ? 'cursor-not-allowed' : 'cursor-cell') : 'cursor-grab active:cursor-grabbing')"
+        class="relative aspect-square w-full max-w-5xl overflow-hidden rounded border border-accent/25 shadow-inner"
+        :class="$wire.editandoParedes ? 'cursor-crosshair' : ($wire.editandoFog ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing')"
     >
         {{--
             Paredes: barrinhas <div> rotacionadas via CSS (transform: rotate),
@@ -1038,8 +1177,8 @@
                  duplas literais, que fechariam esse atributo x-for="..." (também
                  delimitado por aspas duplas) no meio. O Blade escapa pra &quot; e o
                  navegador decodifica de volta antes do Alpine ler o atributo. --}}
-            <template x-for="celula in celulasFogOcultas({{ json_encode($fogRevelado) }})" :key="celula.x + '_' + celula.y">
-                <div :style="estiloCelulaFog(celula.x, celula.y)"
+            <template x-for="faixa in celulasFogOcultas({{ json_encode($fogRevelado) }})" :key="faixa.x + '_' + faixa.y + '_' + faixa.largura">
+                <div :style="estiloFaixaFog(faixa)"
                     class="pointer-events-none absolute z-[5] -translate-x-1/2 -translate-y-1/2 {{ $papel === 'mestre' ? 'border border-ember/20 bg-ember/25' : 'bg-black' }}"
                 ></div>
             </template>
@@ -1050,11 +1189,31 @@
                  puramente local (celulasSelecionadas nunca vai pro servidor até
                  o mestre salvar como grupo), por isso não precisa de nenhum
                  dado vindo do Blade aqui. --}}
+            {{--
+                border-lore (não border-accent -- mesmo motivo do botão
+                "Selecionar área" acima) pra célula recém-marcada; quando ela
+                já estava oculta pela névoa (bg-ember por baixo, no bloco
+                acima), some pra uma terceira cor (violeta) em vez de só
+                empilhar dois retângulos translúcidos por cima um do outro --
+                assim fica claro, de relance, quais células da sala que está
+                sendo desenhada já estavam escondidas dos jogadores.
+            --}}
             <template x-for="celula in celulasSelecionadas" :key="'sel-' + celula.x + '_' + celula.y">
                 <div :style="estiloCelulaFog(celula.x, celula.y)"
-                    class="pointer-events-none absolute z-[6] -translate-x-1/2 -translate-y-1/2 border-2 border-accent bg-accent/30"
+                    :class="celulaSelecaoJaOculta(celula.x, celula.y, {{ json_encode($fogRevelado) }}) ? 'border-violet-400 bg-violet-500/40' : 'border-lore bg-lore/30'"
+                    class="pointer-events-none absolute z-[6] -translate-x-1/2 -translate-y-1/2 border-2"
                 ></div>
             </template>
+
+            {{-- retângulo sendo arrastado agora pelos pincéis "ocultar" e
+                 "selecionar" -- cresce/encolhe seguindo o mouse; a cor muda
+                 conforme o pincel ativo pra ficar claro o que vai acontecer
+                 ao soltar. --}}
+            <div x-show="retanguloFogAtivo" x-cloak
+                :style="estiloRetanguloFog(retanguloFogInicio, retanguloFogAtual)"
+                :class="$wire.fogPincel === 'ocultar' ? 'border-ember bg-ember/20' : ($wire.fogPincel === 'revelar' ? 'border-emerald-400 bg-emerald-400/20' : 'border-lore bg-lore/20')"
+                class="pointer-events-none absolute z-[7] border-2"
+            ></div>
         @endif
     </div>
 
@@ -1256,7 +1415,10 @@
                             {{ $msg->autor_nome }}
                         </span>
                         @if ($msg->ehRolagem())
-                            <span class="italic text-parchment/70">rolou 🎲 {{ $msg->texto }}</span>
+                            <span class="italic {{ $msg->oculta ? 'text-ember/70' : 'text-parchment/70' }}">rolou 🎲 {{ $msg->texto }}</span>
+                            @if ($msg->oculta)
+                                <span title="Visível só pra você" class="ml-1 rounded-full border border-ember/30 px-1.5 py-0.5 font-heading text-[.55rem] uppercase tracking-wider text-ember/70">🔒 oculto</span>
+                            @endif
                         @else
                             <span class="text-parchment/80">: {{ $msg->texto }}</span>
                         @endif
@@ -1286,6 +1448,17 @@
             @error('novaRolagem')
                 <p class="mt-1 text-[.72rem] text-ember">{{ $message }}</p>
             @enderror
+
+            @if ($papel === 'mestre')
+                <label class="mt-2 flex w-fit cursor-pointer items-center gap-2" title="Enquanto ligado, suas rolagens ficam visíveis só pra você">
+                    <span class="relative">
+                        <input type="checkbox" wire:model="rolagemOculta" class="peer sr-only">
+                        <span class="block h-4 w-8 rounded-full bg-white/10 transition-colors peer-checked:bg-ember/60"></span>
+                        <span class="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-parchment/70 transition-transform peer-checked:translate-x-4 peer-checked:bg-[rgb(var(--accent-fg))]"></span>
+                    </span>
+                    <span class="text-[.72rem] uppercase tracking-wider text-parchment/45">🔒 Rolar oculto</span>
+                </label>
+            @endif
         </div>
     </div>
 

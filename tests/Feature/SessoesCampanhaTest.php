@@ -613,6 +613,63 @@ test('chat só mostra mensagens da própria sessão', function () {
     $componenteB->assertDontSee('mensagem da sessão A');
 });
 
+test('mestre rola oculto e só ele vê a mensagem no chat', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('rolagemOculta', true)
+        ->set('novaRolagem', '1d20')
+        ->call('rolarDados');
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->first();
+    expect($mensagem->oculta)->toBeTrue();
+
+    // o mestre vê a própria rolagem oculta...
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->assertSee($mensagem->texto);
+
+    // ...mas o jogador da mesma sessão não vê nada.
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->assertDontSee($mensagem->texto);
+});
+
+test('sem o modo oculto ligado a rolagem do mestre aparece pra todo mundo normalmente', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novaRolagem', '1d20')
+        ->call('rolarDados');
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->first();
+    expect($mensagem->oculta)->toBeFalse();
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->assertSee($mensagem->texto);
+});
+
+test('jogador não consegue rolar oculto mesmo forçando a propriedade no componente', function () {
+    [, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $this->actingAs($jogadorUser);
+
+    // rolarDados() ignora $rolagemOculta quando quem chama não é mestre --
+    // não importa o que o navegador mande, só o papel autenticado decide.
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->set('rolagemOculta', true)
+        ->set('novaRolagem', '1d20')
+        ->call('rolarDados');
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->first();
+    expect($mensagem->oculta)->toBeFalse();
+});
+
 test('RolagemDados::rolar respeita os limites de quantidade e lados', function () {
     expect(fn () => RolagemDados::rolar('999d6'))->toThrow(InvalidArgumentException::class);
     expect(fn () => RolagemDados::rolar('1d99999'))->toThrow(InvalidArgumentException::class);
@@ -822,6 +879,68 @@ test('ocultar tudo apaga todas as células reveladas de uma vez', function () {
 
     $mesaComponente->call('ocultarTudoFog');
     expect(\App\Models\MesaFogCelula::where('mesa_id', $mesa->id)->count())->toBe(0);
+});
+
+test('aplicarRetanguloFog com pincel revelar revela o retângulo inteiro, mesmo já todo revelado antes (idempotente)', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesaComponente = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+    $mesa = $sessao->fresh()->mesa;
+
+    // pincel padrão é 'revelar' -- retângulo 3x3 (0,0)-(2,2) começa todo oculto.
+    $mesaComponente->call('aplicarRetanguloFog', 0, 0, 2, 2);
+    expect(\App\Models\MesaFogCelula::where('mesa_id', $mesa->id)->count())->toBe(9);
+
+    // repetir a mesma área com o mesmo pincel não inverte nem duplica -- continua revelada.
+    $mesaComponente->call('aplicarRetanguloFog', 0, 0, 2, 2);
+    expect(\App\Models\MesaFogCelula::where('mesa_id', $mesa->id)->count())->toBe(9);
+});
+
+test('aplicarRetanguloFog com pincel ocultar esconde o retângulo inteiro, mesmo com mistura de reveladas e ocultas', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesaComponente = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+    $mesa = $sessao->fresh()->mesa;
+
+    // só a célula (0,0) já revelada de antemão, dentro de um retângulo 2x2 -- mistura de estados.
+    $mesaComponente->call('pintarCelulaFog', 0, 0);
+
+    $mesaComponente->set('fogPincel', 'ocultar')->call('aplicarRetanguloFog', 0, 0, 1, 1);
+
+    // com o pincel 'ocultar', a área inteira termina oculta -- não fica um mix
+    // dependendo do estado anterior de cada célula (comportamento antigo, de inverter).
+    expect(\App\Models\MesaFogCelula::where('mesa_id', $mesa->id)->where('cel_x', 0)->where('cel_y', 0)->exists())->toBeFalse();
+    expect(\App\Models\MesaFogCelula::where('mesa_id', $mesa->id)->where('cel_x', 1)->where('cel_y', 0)->exists())->toBeFalse();
+    expect(\App\Models\MesaFogCelula::where('mesa_id', $mesa->id)->where('cel_x', 0)->where('cel_y', 1)->exists())->toBeFalse();
+    expect(\App\Models\MesaFogCelula::where('mesa_id', $mesa->id)->where('cel_x', 1)->where('cel_y', 1)->exists())->toBeFalse();
+});
+
+test('aplicarRetanguloFog recusa retângulo grande demais', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesaComponente = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+    $mesa = $sessao->fresh()->mesa;
+
+    $mesaComponente->call('aplicarRetanguloFog', 0, 0, 200, 200)->assertStatus(422);
+
+    // abortou antes de mexer no banco -- nenhuma célula foi criada.
+    expect(\App\Models\MesaFogCelula::where('mesa_id', $mesa->id)->count())->toBe(0);
+});
+
+test('jogador não pode aplicar retângulo de névoa', function () {
+    [, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('aplicarRetanguloFog', 0, 0, 1, 1)
+        ->assertForbidden();
 });
 
 test('jogador não vê token numa célula ainda não revelada, mas mestre vê', function () {

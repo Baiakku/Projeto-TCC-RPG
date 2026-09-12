@@ -21,6 +21,7 @@ use App\Models\Sessao;
 use App\Models\SessaoJogador;
 use App\Support\RolagemDados;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Attributes\On;
 use Livewire\Component;
@@ -65,6 +66,10 @@ class MesaVirtualBoard extends Component
 
     public string $novaMensagem = '';
     public string $novaRolagem = '';
+    // "modo oculto" do mestre -- enquanto ligado, toda rolagem feita fica
+    // visível só pra ele (ver rolarDados()/render()). Só tem efeito quando
+    // $this->papel === 'mestre'; jogador nem vê essa opção.
+    public bool $rolagemOculta = false;
 
     public function mount(Sessao $sessao, string $papel): void
     {
@@ -169,11 +174,32 @@ class MesaVirtualBoard extends Component
         abort_if($this->papel !== 'mestre', 403);
     }
 
+    /**
+     * Fecha todos os painéis de ferramenta do mestre (Layout, Token,
+     * Iniciativa, Névoa, Paredes, Carregar Mapa). Chamado no início de cada
+     * iniciarXxx() antes de abrir o painel pedido, pra manter só um aberto
+     * por vez -- necessário desde que esses painéis moraram pra barra
+     * lateral esquerda (antes, cada um empilhava embaixo do anterior no
+     * topo da tela, então dava pra ter mais de um aberto sem problema
+     * visual; numa coluna estreita, dois painéis abertos ao mesmo tempo
+     * ficam confusos).
+     */
+    protected function fecharPaineisLaterais(): void
+    {
+        $this->editandoLayout = false;
+        $this->criandoToken = false;
+        $this->editandoIniciativa = false;
+        $this->editandoFog = false;
+        $this->editandoParedes = false;
+        $this->carregandoLayoutSalvo = false;
+    }
+
     // ── layout da mesa (grade quadrada, hexagonal ou livre) ─────────────────
 
     public function iniciarEdicaoLayout(): void
     {
         $this->autorizarMestre();
+        $this->fecharPaineisLaterais();
         $this->editandoLayout = true;
     }
 
@@ -241,6 +267,7 @@ class MesaVirtualBoard extends Component
     public function iniciarCriacaoToken(): void
     {
         $this->autorizarMestre();
+        $this->fecharPaineisLaterais();
         $this->criandoToken = true;
     }
 
@@ -482,8 +509,8 @@ class MesaVirtualBoard extends Component
     public function iniciarEdicaoFog(): void
     {
         $this->autorizarMestre();
+        $this->fecharPaineisLaterais();
         $this->editandoFog = true;
-        $this->editandoParedes = false;
     }
 
     /**
@@ -523,6 +550,75 @@ class MesaVirtualBoard extends Component
                 ->delete();
         } else {
             MesaFogCelula::firstOrCreate(['mesa_id' => $mesa->id, 'cel_x' => $celX, 'cel_y' => $celY]);
+        }
+
+        $this->avisarFogAtualizada();
+    }
+
+    /**
+     * Pincéis "ocultar" e "revelar" com arraste-retângulo: o mestre arrasta
+     * um retângulo do ponto inicial até o ponto atual (ver
+     * iniciarRetanguloFog()/atualizarRetanguloFog() no blade) e cada célula
+     * ali dentro passa a refletir o pincel ATUAL ao soltar -- 'ocultar'
+     * esconde todas, qualquer outro pincel ('revelar') revela todas.
+     *
+     * Antes, este método sempre INVERTIA cada célula (já revelada virava
+     * oculta e vice-versa) não importa qual pincel estivesse ativo. Isso
+     * confundia o mestre: com um retângulo cobrindo uma mistura de células
+     * já reveladas e já ocultas, o resultado do "Ocultar" dependia do estado
+     * anterior de cada célula individual, não do botão escolhido -- parte da
+     * área que devia sumir continuava visível, e vice-versa. Como a tela só
+     * tem duas opções (Revelar / Ocultar), o esperado é que a área
+     * selecionada sempre termine no estado do pincel escolhido, sem exceção.
+     */
+    public function aplicarRetanguloFog(int $x1, int $y1, int $x2, int $y2): void
+    {
+        $this->autorizarMestre();
+
+        $mesa = $this->mesa();
+
+        $minX = min($x1, $x2);
+        $maxX = max($x1, $x2);
+        $minY = min($y1, $y2);
+        $maxY = max($y1, $y2);
+
+        // limite de segurança -- um retângulo gigantesco não pode virar
+        // milhares de queries numa única requisição.
+        abort_if(($maxX - $minX + 1) * ($maxY - $minY + 1) > 10000, 422, 'Área selecionada grande demais.');
+
+        if ($this->fogPincel === 'ocultar') {
+            MesaFogCelula::where('mesa_id', $mesa->id)
+                ->whereBetween('cel_x', [$minX, $maxX])
+                ->whereBetween('cel_y', [$minY, $maxY])
+                ->delete();
+
+            $this->avisarFogAtualizada();
+
+            return;
+        }
+
+        // 'revelar' -- só insere as células que ainda não existem (a coluna
+        // tem unique(mesa_id, cel_x, cel_y); inserir de novo uma célula já
+        // revelada estouraria a constraint).
+        $existentes = MesaFogCelula::where('mesa_id', $mesa->id)
+            ->whereBetween('cel_x', [$minX, $maxX])
+            ->whereBetween('cel_y', [$minY, $maxY])
+            ->get(['cel_x', 'cel_y'])
+            ->map(fn ($c) => $c->cel_x.'_'.$c->cel_y)
+            ->flip();
+
+        $novasLinhas = [];
+
+        for ($x = $minX; $x <= $maxX; $x++) {
+            for ($y = $minY; $y <= $maxY; $y++) {
+                if (! $existentes->has($x.'_'.$y)) {
+                    $novasLinhas[] = ['mesa_id' => $mesa->id, 'cel_x' => $x, 'cel_y' => $y];
+                }
+            }
+        }
+
+        if ($novasLinhas !== []) {
+            MesaFogCelula::insert($novasLinhas);
         }
 
         $this->avisarFogAtualizada();
@@ -599,18 +695,24 @@ class MesaVirtualBoard extends Component
         $mesa = $this->mesa();
         $grupo = MesaFogGrupo::where('mesa_id', $mesa->id)->findOrFail($grupoId);
 
-        foreach ($grupo->celulas as $celula) {
-            if ($revelar) {
-                MesaFogCelula::firstOrCreate([
-                    'mesa_id' => $mesa->id, 'cel_x' => $celula->cel_x, 'cel_y' => $celula->cel_y,
-                ]);
-            } else {
-                MesaFogCelula::where('mesa_id', $mesa->id)
-                    ->where('cel_x', $celula->cel_x)
-                    ->where('cel_y', $celula->cel_y)
-                    ->delete();
+        // 1 transação só pro grupo inteiro -- em vez de 1 lock de escrita
+        // por célula (grupo grande = muitas idas e vindas disputando o
+        // mesmo arquivo SQLite com outros jogadores conectados na mesma
+        // mesa), o SQLite só precisa segurar o lock uma vez.
+        DB::transaction(function () use ($grupo, $mesa, $revelar) {
+            foreach ($grupo->celulas as $celula) {
+                if ($revelar) {
+                    MesaFogCelula::firstOrCreate([
+                        'mesa_id' => $mesa->id, 'cel_x' => $celula->cel_x, 'cel_y' => $celula->cel_y,
+                    ]);
+                } else {
+                    MesaFogCelula::where('mesa_id', $mesa->id)
+                        ->where('cel_x', $celula->cel_x)
+                        ->where('cel_y', $celula->cel_y)
+                        ->delete();
+                }
             }
-        }
+        });
 
         $this->avisarFogAtualizada();
     }
@@ -648,8 +750,8 @@ class MesaVirtualBoard extends Component
     public function iniciarEdicaoParedes(): void
     {
         $this->autorizarMestre();
+        $this->fecharPaineisLaterais();
         $this->editandoParedes = true;
-        $this->editandoFog = false;
     }
 
     /**
@@ -711,6 +813,7 @@ class MesaVirtualBoard extends Component
     public function iniciarEdicaoIniciativa(): void
     {
         $this->autorizarMestre();
+        $this->fecharPaineisLaterais();
         $this->editandoIniciativa = true;
     }
 
@@ -942,12 +1045,18 @@ class MesaVirtualBoard extends Component
             return;
         }
 
+        // só o mestre pode rolar oculto -- se um jogador de alguma forma
+        // mandar essa flag como true (ex: adulterando o payload do
+        // Livewire), ela é ignorada aqui.
+        $oculta = $this->papel === 'mestre' && $this->rolagemOculta;
+
         $mensagem = ChatMensagem::create([
             ...$this->autorEChat(),
             'sessao_id' => $this->sessao->id,
             'tipo' => ChatMensagem::TIPO_ROLAGEM,
             'texto' => $resultado['formatado'],
             'rolagem_total' => $resultado['total'],
+            'oculta' => $oculta,
         ]);
 
         $this->novaRolagem = '';
@@ -977,6 +1086,7 @@ class MesaVirtualBoard extends Component
     public function iniciarCarregarLayoutSalvo(): void
     {
         $this->autorizarMestre();
+        $this->fecharPaineisLaterais();
         $this->carregandoLayoutSalvo = true;
     }
 
@@ -1047,7 +1157,12 @@ class MesaVirtualBoard extends Component
         $mesa = $this->mesa();
         $tokens = $mesa->tokens()->with(['controladoPor.user:id,name', 'moduloConteudo.modulo.campos'])->get();
 
+        // rolagens ocultas (ver rolarDados()) só aparecem pra quem está
+        // logado como mestre nessa sessão -- jogador nunca recebe a linha,
+        // nem via este SELECT nem pelo broadcast (que só avisa "recarregue",
+        // quem decide o que volta é esse filtro, por instância de componente).
         $mensagens = ChatMensagem::where('sessao_id', $this->sessao->id)
+            ->when($this->papel !== 'mestre', fn ($q) => $q->where('oculta', false))
             ->orderBy('created_at')
             ->orderBy('id')
             ->limit(200)
