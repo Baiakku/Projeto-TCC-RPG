@@ -71,6 +71,26 @@
         <input type="text" wire:model="valoresCampos.{{ $campo->id }}" placeholder="ex: 1d6+2"
             class="w-full rounded border border-accent/25 bg-white/[.04] px-3 py-2 text-[.88rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
 
+    @elseif ($campo->tipo === 'referencia' && $campo->multiplo && $campo->quantificavel)
+        {{-- input de quantidade por item, em vez de checkbox+quantidade
+             separados -- menos estado inválido possível (não tem como
+             ficar "marcado mas com 0"). Vazio/0 = não tem o item; qualquer
+             positivo = tem essa quantidade. Mutuamente exclusivo com
+             modo=orcamento (ver CamposManager::validarQuantificavel()). --}}
+        @php $opcoesReferencia = $opcoesReferenciaPorCampo[$campo->id] ?? collect(); @endphp
+        <div class="flex flex-col gap-2">
+            @forelse ($opcoesReferencia as $opcao)
+                <div class="flex items-center justify-between gap-3">
+                    <span class="text-[.85rem] text-parchment/80">{{ $opcao->nome }}</span>
+                    <input type="number" min="0" step="1" placeholder="0"
+                        wire:model="valoresCampos.{{ $campo->id }}.{{ $opcao->id }}"
+                        class="w-20 rounded border border-accent/25 bg-white/[.04] px-2 py-1 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                </div>
+            @empty
+                <p class="text-[.7rem] italic text-parchment/25">Nenhum item público em "{{ $campo->referenciaModulo?->nome }}" ainda.</p>
+            @endforelse
+        </div>
+
     @elseif ($campo->tipo === 'referencia' && $campo->modo === 'orcamento')
         {{-- sempre multiplo=true (garantido por CamposManager::
              validarModoOrcamento()) -- mesmo <select multiple> de um

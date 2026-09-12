@@ -76,7 +76,16 @@
                                     <input type="checkbox" wire:model.live="editMultiplo" class="rounded border-white/20 bg-white/5 text-accent focus:ring-accent/30">
                                     Permite mais de um
                                 </label>
+                                @if ($editMultiplo && $modulo->ehFicha() && $editModo !== 'orcamento')
+                                    {{-- mutuamente exclusivo com modo=orcamento (ver
+                                         CamposManager::validarQuantificavel()) --}}
+                                    <label class="flex items-center gap-1.5 text-[.8rem] text-parchment/50">
+                                        <input type="checkbox" wire:model="editQuantificavel" class="rounded border-white/20 bg-white/5 text-accent focus:ring-accent/30">
+                                        Quantidade por item (ex: 3 poções)
+                                    </label>
+                                @endif
                                 @error('editReferenciaModuloId') <span class="w-full text-[.75rem] text-red-400">{{ $message }}</span> @enderror
+                                @error('editQuantificavel') <span class="w-full text-[.75rem] text-red-400">{{ $message }}</span> @enderror
                             @endif
 
                             @php
@@ -277,7 +286,14 @@
                     <input type="checkbox" wire:model.live="novoMultiplo" class="rounded border-white/20 bg-white/5 text-accent focus:ring-accent/30">
                     Permite mais de um
                 </label>
+                @if ($novoMultiplo && $modulo->ehFicha() && $novoModo !== 'orcamento')
+                    <label class="flex items-center gap-1.5 text-[.8rem] text-parchment/50">
+                        <input type="checkbox" wire:model="novoQuantificavel" class="rounded border-white/20 bg-white/5 text-accent focus:ring-accent/30">
+                        Quantidade por item (ex: 3 poções)
+                    </label>
+                @endif
                 @error('novoReferenciaModuloId') <span class="w-full text-[.78rem] text-red-400">{{ $message }}</span> @enderror
+                @error('novoQuantificavel') <span class="w-full text-[.78rem] text-red-400">{{ $message }}</span> @enderror
             @endif
 
             @php

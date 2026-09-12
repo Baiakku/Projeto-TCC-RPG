@@ -599,6 +599,52 @@ token em branco (nome/cor manuais) ou uma cópia de criatura do catálogo.
 
 ---
 
+## 2026-09-12 -- `Campo.quantificavel` (quantidade em referência múltipla)
+
+**O que mudou:** nova coluna `campos.quantificavel` (boolean, default
+`false`). Válida só em cima de `tipo=referencia` + `multiplo=true`, num
+módulo `papel=ficha` (mesmo escopo de `modo=orcamento`, com quem é
+mutuamente exclusivo no mesmo campo -- ver abaixo). Muda o FORMATO salvo
+em `FichaCampo.valor` (e seria o mesmo em `ModuloConteudo.data_json`, mas
+esse campo só é usado em ficha, nunca em catálogo): `quantificavel=false`
+(padrão) continua exatamente como sempre foi, uma lista JSON de ids
+(`[3,7,9]`, "tenho ou não tenho" cada item); `quantificavel=true` passa a
+ser um MAPA JSON `id => quantidade` (`{"3":2,"7":1}`, `JSON_FORCE_OBJECT`).
+A UI muda de um `<select multiple>` pra um input numérico por item (0/
+vazio = não tem; qualquer positivo = tem essa quantidade) -- mais simples
+que um par checkbox+quantidade, que permitiria estado inválido tipo
+"marcado mas com 0".
+
+**Por que "moeda" NÃO virou uma feature nova:** um `Campo tipo=numero`
+comum já cobre um recurso fungível (ouro, PO) sem nenhuma estrutura nova
+-- ainda mais combinado com `Campo.rastreia_atual` (entrada anterior),
+que já dá "quanto tenho no total" vs. "quanto me sobra agora". Só a
+CONTAGEM por item (3 poções, 20 flechas) exigia algo novo.
+
+**Por que orçamento + quantidade ficam fora de escopo juntos nesta
+rodada:** `CamposManager::validarQuantificavel()` recusa `quantificavel`
+no mesmo campo que já é `modo=orcamento`. Calcular "gastei 5 pontos
+carregando 3 poções a 1 ponto cada mais 1 espada a 2 pontos" é uma
+extensão razoável, mas juntar as duas coisas de uma vez alargava demais
+o escopo desta rodada -- aceito como limitação por ora, mesma postura já
+usada pra outras lacunas registradas aqui (ex: a de duplo-orçamento no
+mesmo item, na entrada de `Campo.modo=orcamento`).
+
+**Trava contra corrupção silenciosa:** alternar o flag num campo que JÁ
+tem `FichaCampo` salvo reinterpretaria o dado antigo do jeito errado (uma
+lista `[3,7,9]` vira um "mapa" sem sentido `{0:3,1:7,2:9}`, e vice-versa)
+-- `validarQuantificavel()` recusa a edição com mensagem clara pedindo pra
+criar um campo novo em vez de mudar este, mesmo padrão de
+`restrictOnDelete` já usado noutros lugares deste arquivo (não é uma
+trava de banco, é uma trava de aplicação, porque o "erro" aqui é semântico
+-- os dados salvos continuam válidos como JSON, só passam a significar
+outra coisa).
+
+**Por quê:** gap 7 (rescoped) da rodada de avaliação -- inventário com
+apenas "tenho/não tenho" não cobre a maioria dos sistemas d20, que quase
+sempre precisam contar munição, poções, materiais componentes etc.
+
+---
 
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
@@ -646,9 +692,11 @@ plataforma de suportar um sistema d20 "de verdade" até serem endereçadas:
    coloca o personagem de verdade do jogador na mesa, com atributos lidos
    ao vivo da ficha (nunca copiados) e recursos `rastreia_atual` ajustáveis
    direto no combate.
-7. **Inventário sem quantidade nem moeda.** Um campo `tipo=referencia`
-   `multiplo=true` apontando pra um módulo "Itens" guarda só "tenho ou
-   não tenho" cada item -- não existe contagem (3 poções, 20 flechas).
-   ("Moeda" deixou de ser considerado gap de verdade -- um `Campo
-   tipo=numero` comum já cobre um recurso fungível, ainda mais combinado
-   com `rastreia_atual` do item 5.)
+7. ~~**Inventário sem quantidade nem moeda.**~~ Resolvido em 2026-09-12:
+   `Campo.quantificavel` (ver entrada acima) -- um campo `referencia+
+   multiplo` pode guardar quantidade por item em vez de só "tem ou não
+   tem". "Moeda" deixou de ser considerado gap de verdade nessa mesma
+   avaliação -- um `Campo tipo=numero` comum já cobre um recurso fungível,
+   ainda mais combinado com `rastreia_atual` do item 5. Orçamento +
+   quantidade no MESMO campo continua fora de escopo (limitação aceita,
+   ver a entrada acima).

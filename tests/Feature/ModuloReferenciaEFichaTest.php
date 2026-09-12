@@ -969,3 +969,178 @@ test('ajustarAtual recusa campo sem rastreia_atual', function () {
         ->call('ajustarAtual', $forca->id, -1.0)
         ->assertStatus(422);
 });
+
+// ── Campo referencia+multiplo quantificavel (Gap 7 -- inventário com quantidade) ──
+
+function criarCampoInventarioQuantificavel(Sistema $sistema): array
+{
+    $pericias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Inventário', 'papel' => 'ficha']);
+    $itens = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Itens']);
+
+    $campo = Campo::create([
+        'modulo_id' => $pericias->id, 'nome' => 'Itens Carregados', 'tipo' => 'referencia',
+        'referencia_modulo_id' => $itens->id, 'multiplo' => true, 'quantificavel' => true, 'ordem' => 1,
+    ]);
+
+    return [$pericias, $itens, $campo];
+}
+
+test('criador habilita quantificavel num campo referencia multiplo valido', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $pericias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Inventário', 'papel' => 'ficha']);
+    $itens = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Itens']);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $pericias])
+        ->set('novoNome', 'Itens Carregados')
+        ->set('novoTipo', 'referencia')
+        ->set('novoReferenciaModuloId', $itens->id)
+        ->set('novoMultiplo', true)
+        ->set('novoQuantificavel', true)
+        ->call('adicionar')
+        ->assertHasNoErrors();
+
+    expect(Campo::where('modulo_id', $pericias->id)->first()->quantificavel)->toBeTrue();
+});
+
+test('quantificavel so vale com multiplo marcado', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $pericias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Inventário', 'papel' => 'ficha']);
+    $itens = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Itens']);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $pericias])
+        ->set('novoNome', 'Item Único')
+        ->set('novoTipo', 'referencia')
+        ->set('novoReferenciaModuloId', $itens->id)
+        ->set('novoMultiplo', false)
+        ->set('novoQuantificavel', true)
+        ->call('adicionar')
+        ->assertHasErrors('novoQuantificavel');
+
+    expect(Campo::where('modulo_id', $pericias->id)->count())->toBe(0);
+});
+
+test('quantificavel so vale em modulo papel=ficha', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Classes']); // papel=catalogo
+    $itens = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Itens']);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $classes])
+        ->set('novoNome', 'Itens Iniciais')
+        ->set('novoTipo', 'referencia')
+        ->set('novoReferenciaModuloId', $itens->id)
+        ->set('novoMultiplo', true)
+        ->set('novoQuantificavel', true)
+        ->call('adicionar')
+        ->assertHasErrors('novoQuantificavel');
+
+    expect(Campo::where('modulo_id', $classes->id)->count())->toBe(0);
+});
+
+test('quantificavel nao pode ser combinado com modo=orcamento', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $pericias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Perícias', 'papel' => 'ficha']);
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades e Magias']);
+    $custo = Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Custo', 'tipo' => 'numero', 'ordem' => 1]);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $pericias])
+        ->set('novoNome', 'Habilidades Escolhidas')
+        ->set('novoTipo', 'referencia')
+        ->set('novoReferenciaModuloId', $habilidades->id)
+        ->set('novoMultiplo', true)
+        ->set('novoModo', 'orcamento')
+        ->set('novoOrcamentoMaximo', '7')
+        ->set('novoOrcamentoCampoCustoId', $custo->id)
+        ->set('novoQuantificavel', true)
+        ->call('adicionar')
+        ->assertHasErrors('novoQuantificavel');
+
+    expect(Campo::where('modulo_id', $pericias->id)->count())->toBe(0);
+});
+
+test('jogador escolhe itens com quantidade e salva o mapa id=>quantidade', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    [, $itensModulo, $campo] = criarCampoInventarioQuantificavel($sistema);
+
+    $pocao = ModuloConteudo::create(['modulo_id' => $itensModulo->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Poção de Cura', 'visibilidade' => 'publico']);
+    $flecha = ModuloConteudo::create(['modulo_id' => $itensModulo->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Flecha', 'visibilidade' => 'publico']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$campo->id}.{$pocao->id}", 3)
+        ->set("valoresCampos.{$campo->id}.{$flecha->id}", 20)
+        ->call('salvarAtributos')
+        ->assertHasNoErrors();
+
+    $salvo = json_decode(FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $campo->id)->first()->valor, true);
+    expect($salvo)->toBe([(string) $pocao->id => 3, (string) $flecha->id => 20]);
+});
+
+test('quantidade zerada remove o item do mapa salvo', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    [, $itensModulo, $campo] = criarCampoInventarioQuantificavel($sistema);
+    $pocao = ModuloConteudo::create(['modulo_id' => $itensModulo->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Poção de Cura', 'visibilidade' => 'publico']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$campo->id}.{$pocao->id}", 2)
+        ->call('salvarAtributos');
+    expect(FichaCampo::where('campo_id', $campo->id)->exists())->toBeTrue();
+
+    $editor->set("valoresCampos.{$campo->id}.{$pocao->id}", 0)->call('salvarAtributos');
+    expect(FichaCampo::where('campo_id', $campo->id)->exists())->toBeFalse();
+});
+
+test('nao deixa alternar quantificavel depois que a ficha ja tem dado salvo no campo', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    [$pericias, $itensModulo, $campo] = criarCampoInventarioQuantificavel($sistema);
+    $pocao = ModuloConteudo::create(['modulo_id' => $itensModulo->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Poção de Cura', 'visibilidade' => 'publico']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$campo->id}.{$pocao->id}", 3)
+        ->call('salvarAtributos');
+
+    $this->actingAs($criadorUser);
+    Livewire::test(CamposManager::class, ['modulo' => $pericias])
+        ->call('editar', $campo->id)
+        ->set('editQuantificavel', false)
+        ->call('salvarEdicao')
+        ->assertHasErrors('editQuantificavel');
+
+    expect($campo->fresh()->quantificavel)->toBeTrue();
+});
+
+test('campo referencia multiplo comum sem quantificavel continua salvando lista simples de ids', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $pericias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Perícias', 'papel' => 'ficha']);
+    $magias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Magias']);
+    $campo = Campo::create([
+        'modulo_id' => $pericias->id, 'nome' => 'Magias Conhecidas', 'tipo' => 'referencia',
+        'referencia_modulo_id' => $magias->id, 'multiplo' => true, 'ordem' => 1,
+    ]);
+    $bola = ModuloConteudo::create(['modulo_id' => $magias->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Bola de Fogo', 'visibilidade' => 'publico']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$campo->id}", [$bola->id])
+        ->call('salvarAtributos');
+
+    $salvo = json_decode(FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $campo->id)->first()->valor, true);
+    expect($salvo)->toBe([$bola->id]);
+});

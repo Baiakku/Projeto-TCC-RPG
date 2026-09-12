@@ -184,7 +184,7 @@ class FichaEditor extends Component
                     Campo::TIPO_BOOLEANO => $bruto ? '1' : '0',
                     Campo::TIPO_NUMERO   => ($bruto !== null && $bruto !== '') ? (string) (float) $bruto : null,
                     Campo::TIPO_REFERENCIA => $campo->multiplo
-                        ? (empty($bruto) ? null : json_encode(array_values(array_filter(array_map('intval', (array) $bruto)))))
+                        ? $this->serializarReferenciaMultipla($campo, (array) $bruto)
                         : (($bruto !== null && $bruto !== '') ? (string) (int) $bruto : null),
                     default => ($bruto !== null && $bruto !== '') ? (string) $bruto : null,
                 };
@@ -210,6 +210,34 @@ class FichaEditor extends Component
         }
 
         $this->dispatch('atributos-salvos');
+    }
+
+    /**
+     * Formato salvo em FichaCampo.valor pra tipo=referencia+multiplo --
+     * padrão (quantificavel=false): lista JSON de ids ([3,7,9]), igual
+     * sempre foi. quantificavel=true: mapa JSON id => quantidade
+     * ({"3":2,"7":1}) -- só entradas com quantidade > 0 persistem (zerar a
+     * quantidade de um item remove ele do mapa, mesma filha de "campo
+     * ficou vazio" do resto desta tela).
+     */
+    protected function serializarReferenciaMultipla(Campo $campo, array $bruto): ?string
+    {
+        if ($campo->quantificavel) {
+            $mapa = [];
+            foreach ($bruto as $itemId => $quantidade) {
+                $itemId = (int) $itemId;
+                $quantidade = (int) $quantidade;
+                if ($itemId > 0 && $quantidade > 0) {
+                    $mapa[$itemId] = $quantidade;
+                }
+            }
+
+            return $mapa === [] ? null : json_encode($mapa, JSON_FORCE_OBJECT);
+        }
+
+        $ids = array_values(array_filter(array_map('intval', $bruto)));
+
+        return $ids === [] ? null : json_encode($ids);
     }
 
     // ── Campo::rastreia_atual (valor atual vs. máximo) ──────────────────────

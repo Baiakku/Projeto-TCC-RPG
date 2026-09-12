@@ -3,6 +3,7 @@
 namespace App\Livewire\Criador;
 
 use App\Models\Campo;
+use App\Models\FichaCampo;
 use App\Models\Modulo;
 use App\Support\FormulaCampo;
 use Livewire\Component;
@@ -24,6 +25,7 @@ class CamposManager extends Component
     public string $novoOrcamentoMaximo = '';    // só usado quando novoModo === 'orcamento' (exige referencia+multiplo)
     public ?int $novoOrcamentoCampoCustoId = null;
     public bool $novoRastreiaAtual = false;     // exige tipo=numero, só em módulo papel=ficha
+    public bool $novoQuantificavel = false;     // exige referencia+multiplo, papel=ficha, modo != orcamento
 
     // edição inline de um campo já existente
     public ?int $editandoId = null;
@@ -39,6 +41,7 @@ class CamposManager extends Component
     public string $editOrcamentoMaximo = '';
     public ?int $editOrcamentoCampoCustoId = null;
     public bool $editRastreiaAtual = false;
+    public bool $editQuantificavel = false;
 
     protected function camposQuery()
     {
@@ -97,6 +100,9 @@ class CamposManager extends Component
             $this->novoMultiplo, $this->novoReferenciaModuloId, $this->novoOrcamentoCampoCustoId,
         );
         $this->validarRastreiaAtual('novoRastreiaAtual', $this->novoRastreiaAtual, $this->novoTipo);
+        $this->validarQuantificavel(
+            'novoQuantificavel', $this->novoQuantificavel, $this->novoTipo, $this->novoMultiplo, $this->novoModo, null,
+        );
 
         $proximaOrdem = ($this->modulo->campos()->max('ordem') ?? 0) + 1;
 
@@ -115,12 +121,13 @@ class CamposManager extends Component
             'orcamento_maximo' => $this->novoModo === 'orcamento' ? (int) $this->novoOrcamentoMaximo : null,
             'orcamento_campo_custo_id' => $this->novoModo === 'orcamento' ? $this->novoOrcamentoCampoCustoId : null,
             'rastreia_atual' => $this->novoTipo === 'numero' ? $this->novoRastreiaAtual : false,
+            'quantificavel' => $this->novoTipo === Campo::TIPO_REFERENCIA && $this->novoMultiplo ? $this->novoQuantificavel : false,
         ]);
 
         $this->reset([
             'novoNome', 'novoNecessario', 'novoOpcoes', 'novoReferenciaModuloId', 'novoMultiplo',
             'novoModo', 'novoFormula', 'novoFormulaTravada', 'novoOrcamentoMaximo', 'novoOrcamentoCampoCustoId',
-            'novoRastreiaAtual',
+            'novoRastreiaAtual', 'novoQuantificavel',
         ]);
         $this->novoTipo = 'texto';
     }
@@ -234,6 +241,61 @@ class CamposManager extends Component
         }
     }
 
+    /**
+     * quantificavel só faz sentido em cima de tipo=referencia+multiplo
+     * (mesmo raciocínio de modo=orcamento: o jogador escolhe VÁRIOS itens)
+     * dentro de um módulo papel=ficha, e é mutuamente exclusivo com
+     * modo=orcamento nesta rodada (combinar as duas coisas -- "quantidade"
+     * E "custo em pontos" no mesmo campo -- fica de fora de propósito, ver
+     * docs/decisoes-estruturais.md).
+     *
+     * Trava extra: alternar o flag num campo que JÁ tem FichaCampo salvo
+     * reinterpretaria o formato salvo errado (lista de ids vira "mapa"
+     * sem sentido, ou vice-versa) -- recusa a edição em vez de corromper
+     * dado silenciosamente, mesmo padrão de restrictOnDelete já usado
+     * noutros lugares deste arquivo.
+     */
+    protected function validarQuantificavel(
+        string $propQuantificavel,
+        bool $quantificavel,
+        string $tipo,
+        bool $multiplo,
+        string $modo,
+        ?int $campoId,
+    ): void {
+        if ($campoId !== null) {
+            $campoAtual = Campo::find($campoId);
+
+            if ($campoAtual && $campoAtual->quantificavel !== $quantificavel && FichaCampo::where('campo_id', $campoId)->exists()) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    $propQuantificavel => 'Já existem fichas com dado salvo neste campo -- alternar "quantidade por item" mudaria como esse dado é lido. Crie um campo novo em vez de mudar este.',
+                ]);
+            }
+        }
+
+        if (! $quantificavel) {
+            return;
+        }
+
+        if ($tipo !== Campo::TIPO_REFERENCIA || ! $multiplo) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                $propQuantificavel => 'Quantidade por item só é válida pra campos do tipo Referência com "Permite mais de um" marcado.',
+            ]);
+        }
+
+        if (! $this->modulo->ehFicha()) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                $propQuantificavel => 'Quantidade por item só é válida em módulos de ficha (atributos do personagem).',
+            ]);
+        }
+
+        if ($modo === Campo::MODO_ORCAMENTO) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                $propQuantificavel => 'Quantidade por item não pode ser combinada com Orçamento de pontos no mesmo campo.',
+            ]);
+        }
+    }
+
     protected function parseOpcoes(string $texto): array
     {
         return collect(explode(',', $texto))
@@ -260,6 +322,7 @@ class CamposManager extends Component
         $this->editOrcamentoMaximo = $campo->orcamento_maximo !== null ? (string) $campo->orcamento_maximo : '';
         $this->editOrcamentoCampoCustoId = $campo->orcamento_campo_custo_id;
         $this->editRastreiaAtual = $campo->rastreia_atual;
+        $this->editQuantificavel = $campo->quantificavel;
     }
 
     public function cancelarEdicao(): void
@@ -290,6 +353,9 @@ class CamposManager extends Component
             $this->editMultiplo, $this->editReferenciaModuloId, $this->editOrcamentoCampoCustoId,
         );
         $this->validarRastreiaAtual('editRastreiaAtual', $this->editRastreiaAtual, $this->editTipo);
+        $this->validarQuantificavel(
+            'editQuantificavel', $this->editQuantificavel, $this->editTipo, $this->editMultiplo, $this->editModo, $this->editandoId,
+        );
 
         $campo = $this->modulo->campos()->findOrFail($this->editandoId);
 
@@ -306,6 +372,7 @@ class CamposManager extends Component
             'orcamento_maximo' => $this->editModo === 'orcamento' ? (int) $this->editOrcamentoMaximo : null,
             'orcamento_campo_custo_id' => $this->editModo === 'orcamento' ? $this->editOrcamentoCampoCustoId : null,
             'rastreia_atual' => $this->editTipo === Campo::TIPO_NUMERO ? $this->editRastreiaAtual : false,
+            'quantificavel' => $this->editTipo === Campo::TIPO_REFERENCIA && $this->editMultiplo ? $this->editQuantificavel : false,
         ]);
 
         $this->editandoId = null;
