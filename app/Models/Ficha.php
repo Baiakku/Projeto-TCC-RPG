@@ -55,19 +55,21 @@ class Ficha extends Model
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /**
-     * Pega a "classe" atual da ficha procurando, entre os conteúdos escolhidos,
-     * o que pertence a um módulo chamado "classes". Usa a coleção já carregada
-     * em memória (firstWhere com dot notation) em vez de rodar outra query --
-     * por isso é importante ter feito ->with('conteudos.modulo') antes de chamar.
+     * Pega a "classe" atual da ficha procurando, entre os conteúdos
+     * escolhidos, o que pertence a um módulo identificado como classe
+     * (Modulo::ehClasse() -- papel_catalogo=classe explícito, ou, sem
+     * marcação, a convenção antiga de nome "classes"). Usa a coleção já
+     * carregada em memória (em vez de rodar outra query) -- por isso é
+     * importante ter feito ->with('conteudos.modulo') antes de chamar.
      */
     public function classeAtual(): ?ModuloConteudo
     {
-        return $this->conteudos->firstWhere('modulo.nome', 'classes');
+        return $this->conteudos->first(fn (ModuloConteudo $c) => $c->modulo->ehClasse());
     }
 
     public function racaAtual(): ?ModuloConteudo
     {
-        return $this->conteudos->firstWhere('modulo.nome', 'racas');
+        return $this->conteudos->first(fn (ModuloConteudo $c) => $c->modulo->ehRaca());
     }
 
     /**
@@ -79,7 +81,7 @@ class Ficha extends Model
      */
     public function nivel(): int
     {
-        $classes = $this->conteudos->where('modulo.nome', 'classes');
+        $classes = $this->conteudos->filter(fn (ModuloConteudo $c) => $c->modulo->ehClasse());
 
         if ($classes->isEmpty()) {
             return 1;

@@ -38,6 +38,7 @@ class ModuloController extends Controller
         $validated = $request->validate([
             'nome'  => ['required', 'string', 'min:2', 'max:80'],
             'papel' => ['required', 'in:catalogo,ficha'],
+            'papel_catalogo' => ['nullable', 'in:classe,raca', 'prohibited_unless:papel,catalogo'],
         ], [
             'nome.required' => 'O nome do módulo é obrigatório.',
             'nome.min'      => 'O nome deve ter pelo menos 2 caracteres.',
@@ -47,6 +48,7 @@ class ModuloController extends Controller
         $modulo = $sistema->modulos()->create([
             'nome'  => $validated['nome'],
             'papel' => $validated['papel'],
+            'papel_catalogo' => $validated['papel_catalogo'] ?? null,
             'ativo' => true,
         ]);
 
@@ -71,12 +73,14 @@ class ModuloController extends Controller
         $validated = $request->validate([
             'nome'  => ['required', 'string', 'min:2', 'max:80'],
             'papel' => ['required', 'in:catalogo,ficha'],
+            'papel_catalogo' => ['nullable', 'in:classe,raca', 'prohibited_unless:papel,catalogo'],
             'ativo' => ['boolean'],
         ]);
 
         $modulo->update([
             'nome'  => $validated['nome'],
             'papel' => $validated['papel'],
+            'papel_catalogo' => $validated['papel_catalogo'] ?? null,
             'ativo' => $request->boolean('ativo'),
         ]);
 

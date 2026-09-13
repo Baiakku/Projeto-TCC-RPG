@@ -23,7 +23,7 @@
     <div class="mb-6 rounded border border-accent/20 bg-ink/60 p-6 backdrop-blur-sm">
         <form
             method="POST" action="{{ route('criador.sistemas.modulos.update', [$sistema, $modulo]) }}"
-            x-data="{}"
+            x-data="{ papel: {{ Js::from(old('papel', $modulo->papel)) }} }"
             class="flex flex-wrap items-end gap-4"
         >
             @csrf
@@ -46,10 +46,22 @@
                 <label for="papel" class="mb-1.5 block font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">
                     Tipo
                 </label>
-                <select id="papel" name="papel"
+                <select id="papel" name="papel" x-model="papel"
                     class="w-full rounded border border-accent/25 bg-white/[.04] px-3.5 py-2.5 text-parchment focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/10">
                     <option value="catalogo" class="bg-ink" {{ old('papel', $modulo->papel) === 'catalogo' ? 'selected' : '' }}>Catálogo</option>
                     <option value="ficha" class="bg-ink" {{ old('papel', $modulo->papel) === 'ficha' ? 'selected' : '' }}>Atributos da Ficha</option>
+                </select>
+            </div>
+
+            <div class="min-w-[220px]" x-show="papel === 'catalogo'" x-cloak>
+                <label for="papel_catalogo" class="mb-1.5 block font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">
+                    Papel no catálogo
+                </label>
+                <select id="papel_catalogo" name="papel_catalogo"
+                    class="w-full rounded border border-accent/25 bg-white/[.04] px-3.5 py-2.5 text-parchment focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/10">
+                    <option value="" class="bg-ink" {{ old('papel_catalogo', $modulo->papel_catalogo) === null ? 'selected' : '' }}>Genérico</option>
+                    <option value="classe" class="bg-ink" {{ old('papel_catalogo', $modulo->papel_catalogo) === 'classe' ? 'selected' : '' }}>Classe (concede nível)</option>
+                    <option value="raca" class="bg-ink" {{ old('papel_catalogo', $modulo->papel_catalogo) === 'raca' ? 'selected' : '' }}>Raça / Linhagem</option>
                 </select>
             </div>
 

@@ -52,17 +52,30 @@ class DndSistemaSeeder extends Seeder
         );
     }
 
-    private function moduloCatalogo(Sistema $sistema, string $nome): Modulo
+    private function moduloCatalogo(Sistema $sistema, string $nome, ?string $papelCatalogo = null): Modulo
     {
         $modulo = Modulo::firstOrCreate(
             ['sistema_id' => $sistema->id, 'nome' => $nome],
-            ['papel' => Modulo::PAPEL_CATALOGO, 'ativo' => true]
+            ['papel' => Modulo::PAPEL_CATALOGO, 'ativo' => true, 'papel_catalogo' => $papelCatalogo]
         );
+
+        $atualizacoes = [];
 
         // módulo já existia de antes do papel existir (ex: seed anterior) --
         // garante que fica marcado como catálogo mesmo assim.
         if ($modulo->papel !== Modulo::PAPEL_CATALOGO) {
-            $modulo->update(['papel' => Modulo::PAPEL_CATALOGO]);
+            $atualizacoes['papel'] = Modulo::PAPEL_CATALOGO;
+        }
+
+        // idem pra papel_catalogo -- classes/racas passam a se identificar
+        // pelo campo explícito, não só pelo nome "classes"/"racas" (ver
+        // Modulo::ehClasse()/ehRaca() e docs/decisoes-estruturais.md).
+        if ($papelCatalogo !== null && $modulo->papel_catalogo !== $papelCatalogo) {
+            $atualizacoes['papel_catalogo'] = $papelCatalogo;
+        }
+
+        if ($atualizacoes !== []) {
+            $modulo->update($atualizacoes);
         }
 
         return $modulo;
@@ -164,7 +177,7 @@ class DndSistemaSeeder extends Seeder
 
     private function seedClasses(Sistema $sistema, Criador $criador, Modulo $magias): Modulo
     {
-        $modulo = $this->moduloCatalogo($sistema, 'classes');
+        $modulo = $this->moduloCatalogo($sistema, 'classes', Modulo::PAPEL_CATALOGO_CLASSE);
 
         $dadoVida = $this->campo($modulo, 'Dado de Vida', Campo::TIPO_DADO, 1);
         $atributoConjuracao = $this->campo($modulo, 'Atributo de Conjuração', Campo::TIPO_LISTA, 2, [
@@ -199,7 +212,7 @@ class DndSistemaSeeder extends Seeder
 
     private function seedRacas(Sistema $sistema, Criador $criador): Modulo
     {
-        $modulo = $this->moduloCatalogo($sistema, 'racas');
+        $modulo = $this->moduloCatalogo($sistema, 'racas', Modulo::PAPEL_CATALOGO_RACA);
 
         $deslocamento = $this->campo($modulo, 'Deslocamento (m)', Campo::TIPO_NUMERO, 1);
         $bonus = $this->campo($modulo, 'Bônus de Atributo', Campo::TIPO_TEXTO, 2);

@@ -19,6 +19,15 @@ class Modulo extends Model
     const PAPEL_CATALOGO = 'catalogo';
     const PAPEL_FICHA    = 'ficha';
 
+    // Ortogonal a 'papel' -- só faz sentido em papel=catalogo. Identifica
+    // qual papel DENTRO DO CATÁLOGO este módulo tem, pra Ficha::
+    // classeAtual()/racaAtual()/nivel() não precisarem mais adivinhar pelo
+    // NOME do módulo ('classes'/'racas', convenção antiga e frágil -- ver
+    // ehClasse()/ehRaca() abaixo e docs/decisoes-estruturais.md). null =
+    // catálogo genérico (magias, itens, talentos...).
+    const PAPEL_CATALOGO_CLASSE = 'classe';
+    const PAPEL_CATALOGO_RACA   = 'raca';
+
     // Eloquent não relê o default do banco num create() que omite a coluna
     // (fica null em memória até um refresh) -- declarar aqui evita esse
     // gotcha pra quem criar um Modulo sem passar 'papel' explicitamente.
@@ -30,6 +39,7 @@ class Modulo extends Model
         'sistema_id',
         'nome',
         'papel',
+        'papel_catalogo',
         'ativo',
         'config_json',
     ];
@@ -76,5 +86,25 @@ class Modulo extends Model
     public function ehFicha(): bool
     {
         return $this->papel === self::PAPEL_FICHA;
+    }
+
+    /**
+     * true se este módulo é explicitamente marcado papel_catalogo=classe,
+     * OU (sem marcação nenhuma) se o nome é exatamente "classes" --
+     * convenção antiga, mantida como fallback pra módulo já existente que
+     * o Criador ainda não migrou pro campo explícito (sem backfill
+     * automático, ver a migration). Uma marcação explícita SEMPRE vence:
+     * só cai pro nome quando papel_catalogo está null.
+     */
+    public function ehClasse(): bool
+    {
+        return $this->papel_catalogo === self::PAPEL_CATALOGO_CLASSE
+            || ($this->papel_catalogo === null && $this->nome === 'classes');
+    }
+
+    public function ehRaca(): bool
+    {
+        return $this->papel_catalogo === self::PAPEL_CATALOGO_RACA
+            || ($this->papel_catalogo === null && $this->nome === 'racas');
     }
 }

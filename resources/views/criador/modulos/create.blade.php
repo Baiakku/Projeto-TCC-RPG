@@ -92,6 +92,22 @@
                 </p>
             </div>
 
+            <div x-show="papel === 'catalogo'" x-cloak>
+                <label for="papel_catalogo" class="mb-1.5 block font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">
+                    Papel dentro do catálogo (opcional)
+                </label>
+                <select id="papel_catalogo" name="papel_catalogo"
+                    class="w-full rounded border border-accent/25 bg-white/[.04] px-3.5 py-2.5 text-parchment focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/10">
+                    <option value="" class="bg-ink" {{ old('papel_catalogo') === null ? 'selected' : '' }}>Genérico (magias, itens, talentos...)</option>
+                    <option value="classe" class="bg-ink" {{ old('papel_catalogo') === 'classe' ? 'selected' : '' }}>Classe (concede nível ao personagem)</option>
+                    <option value="raca" class="bg-ink" {{ old('papel_catalogo') === 'raca' ? 'selected' : '' }}>Raça / Linhagem</option>
+                </select>
+                <p class="mt-2 text-[.8rem] italic text-parchment/30">
+                    Marcar "Classe"/"Raça" identifica esse módulo pra ficha (nível do personagem, etc.)
+                    sem depender do nome do módulo ser exatamente "classes"/"racas".
+                </p>
+            </div>
+
             <div class="flex items-center gap-3">
                 <button type="submit"
                     class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-6 py-2.5 font-heading text-[.7rem] uppercase tracking-[.15em] text-[rgb(var(--accent-fg))] transition-all hover:brightness-110 hover:shadow-[0_0_20px_rgb(var(--accent)/0.4)]">

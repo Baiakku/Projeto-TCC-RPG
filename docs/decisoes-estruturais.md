@@ -785,10 +785,61 @@ cresce com o nível) é um gap à parte, mencionado desde a entrada de
 
 ---
 
+## 2026-09-12 -- `Modulo.papel_catalogo` (classe/raça sem depender do nome do módulo)
+
+**O que mudou:** nova coluna `modulos.papel_catalogo` (string, nullable,
+`after('papel')`). Ortogonal a `papel` -- só faz sentido em `papel=
+catalogo`; `ModuloController` valida isso (`prohibited_unless:papel,
+catalogo`). Valores: `'classe'`, `'raca'`, ou `null` (catálogo genérico --
+magias, itens, talentos...). `Modulo::ehClasse()`/`ehRaca()` (novos):
+`papel_catalogo` explícito bate primeiro; SÓ quando ele é `null`, cai pra
+convenção antiga de nome (`nome === 'classes'`/`'racas'`) -- uma marcação
+explícita sempre vence, nunca soma com o nome (evita contar duas vezes se
+alguém tiver as duas coisas ao mesmo tempo por acidente).
+`Ficha::classeAtual()`/`racaAtual()`/`nivel()` passaram a chamar esses
+métodos em vez de comparar `modulo.nome` diretamente.
+
+**Sem backfill nos dados já existentes, de propósito:** um módulo já
+seedado/criado com `papel_catalogo` null continua funcionando EXATAMENTE
+como antes via o fallback de nome -- não migramos automaticamente nenhum
+módulo existente pra marcação explícita, porque isso seria uma suposição
+("todo módulo chamado 'classes' É de fato uma classe") que o sistema não
+tem como confirmar sozinho. O Criador migra manualmente pela tela de
+editar módulo (novo select "Papel no catálogo", só aparece quando
+`papel=catalogo`) quando quiser -- inclusive pra dar ao módulo um nome
+qualquer, livre da convenção (`Ficha::nivel()` já funciona nesse caso, ver
+teste "Ficha::nivel() soma classes identificadas por papel_catalogo=classe
+com nome qualquer"). `DndSistemaSeeder` foi atualizado pra já marcar
+`classes`/`racas` explicitamente (`moduloCatalogo()` ganhou um parâmetro
+opcional `$papelCatalogo`) -- de demonstração, o sistema de referência
+passa a usar a forma robusta desde já.
+
+**Por quê:** gap 4 (o último da rodada de avaliação de suporte a d20) --
+identificar "qual módulo é a classe" só pelo nome funcionava mas era
+frágil (dependia do Criador nomear o módulo exatamente "classes"/"racas");
+`Modulo.papel` (catálogo vs. ficha) não resolvia isso porque `papel=
+catalogo` é compartilhado por vários módulos (classes, raças, magias,
+itens são todos `catalogo`) -- faltava um jeito de dizer QUAL catálogo é
+qual coisa dentro do papel catálogo, exatamente como a entrada de
+`Modulo.papel` já tinha previsto que seria a solução se algum dia isso
+virasse um problema real.
+
+**Gaps que esta mudança NÃO resolve:** só cobre `classe`/`raca` -- outras
+convenções de nome que porventura existam noutro lugar do código
+continuam por nome (nenhuma outra foi encontrada nesta revisão, ver grep
+em `app/` por `'classes'`/`'racas'` antes desta mudança).
+
+---
+
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
 Registrado aqui pra não se perder -- são lacunas reais que impedem a
-plataforma de suportar um sistema d20 "de verdade" até serem endereçadas:
+plataforma de suportar um sistema d20 "de verdade" até serem endereçadas.
+**Os 7 itens abaixo, encontrados na avaliação de suporte a d20 em geral
+(2026-09-12), foram todos resolvidos** -- a lista fica como registro
+histórico do que foi encontrado e corrigido, não como lacunas em aberto;
+uma PRÓXIMA avaliação (não feita ainda) pode encontrar lacunas novas, que
+entram como itens 8+ quando existirem:
 
 1. ~~**Nenhum valor derivado/calculado.**~~ Resolvido em 2026-09-12: valor
    calculado por `Campo.modo=formula` (com comparação e `se()` desde a
@@ -809,17 +860,11 @@ plataforma de suportar um sistema d20 "de verdade" até serem endereçadas:
    multiclasse específica do D&D 5e -- soma simples por Campo é o padrão
    genérico, exato pra sistemas sem essa regra especial, aproximado pra
    esse caso específico do D&D.
-4. `Ficha::classeAtual()`/`racaAtual()` continuam identificando "qual é a
-   classe/raça" só pelo **nome do módulo** (`'classes'`/`'racas'`, uma
-   convenção, não uma coluna) -- funciona, mas é frágil (depende do Criador
-   nomear o módulo exatamente assim). O novo `Modulo.papel` não resolve
-   isso porque `papel=catalogo` é compartilhado por vários módulos
-   (classes, raças, magias, itens são todos `catalogo`); `papel` só separa
-   "catálogo" de "atributo de ficha", não identifica qual catálogo é qual
-   coisa dentro do papel catálogo. Se algum dia isso virar um problema
-   real, a solução seria um campo mais específico tipo `Modulo.papel_catalogo`
-   (`'classe' | 'raca' | 'generico'`, opcional) -- não fizemos isso agora
-   pra não especular sobre uma necessidade que ainda não apareceu.
+4. ~~**`Ficha::classeAtual()`/`racaAtual()` identificam por nome do
+   módulo.**~~ Resolvido em 2026-09-12: `Modulo.papel_catalogo` (ver
+   entrada acima) -- marcação explícita `'classe'`/`'raca'`, com a
+   convenção de nome como fallback só quando não marcado (sem backfill
+   automático nos módulos já existentes).
 5. ~~**Sem estado "atual" separado do calculado/máximo.**~~ Resolvido em
    2026-09-12: `Campo.rastreia_atual` + `FichaCampo.valor_atual` (ver
    entrada acima) -- qualquer campo `tipo=numero` de um módulo `papel=

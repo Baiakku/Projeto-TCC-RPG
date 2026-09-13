@@ -47,6 +47,56 @@ test('criador cria um modulo do tipo ficha (atributos)', function () {
     expect($modulo->papel)->toBe(Modulo::PAPEL_FICHA);
 });
 
+// ── Modulo::papel_catalogo (Gap 4 -- identificação de classe/raça sem depender do nome) ──
+
+test('criador marca modulo catalogo como classe com nome qualquer', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $this->actingAs($criadorUser);
+
+    $this->post(route('criador.sistemas.modulos.store', $sistema), [
+        'nome' => 'Arquétipos', // nome QUALQUER, não "classes"
+        'papel' => 'catalogo',
+        'papel_catalogo' => 'classe',
+    ])->assertSessionHasNoErrors();
+
+    $modulo = Modulo::where('sistema_id', $sistema->id)->where('nome', 'Arquétipos')->first();
+    expect($modulo->papel_catalogo)->toBe('classe');
+    expect($modulo->ehClasse())->toBeTrue();
+});
+
+test('papel_catalogo nao pode ser preenchido num modulo papel=ficha', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $this->actingAs($criadorUser);
+
+    $this->post(route('criador.sistemas.modulos.store', $sistema), [
+        'nome' => 'Atributos',
+        'papel' => 'ficha',
+        'papel_catalogo' => 'classe',
+    ])->assertSessionHasErrors('papel_catalogo');
+
+    expect(Modulo::where('sistema_id', $sistema->id)->where('nome', 'Atributos')->exists())->toBeFalse();
+});
+
+test('modulo sem papel_catalogo explicito ainda e identificado pelo nome (convencao antiga)', function () {
+    [, $sistema] = criarSistemaComCriador();
+
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $outroCatalogo = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Itens']);
+
+    expect($classes->papel_catalogo)->toBeNull()
+        ->and($classes->ehClasse())->toBeTrue()
+        ->and($outroCatalogo->ehClasse())->toBeFalse();
+});
+
+test('papel_catalogo explicito vence mesmo se o nome nao bater com a convencao antiga', function () {
+    [, $sistema] = criarSistemaComCriador();
+
+    $modulo = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Linhagens', 'papel_catalogo' => 'raca']);
+
+    expect($modulo->ehRaca())->toBeTrue()
+        ->and($modulo->ehClasse())->toBeFalse();
+});
+
 // ── Campo::TIPO_REFERENCIA ───────────────────────────────────────────────────
 
 test('criador cria campo do tipo referencia apontando pra outro modulo', function () {
@@ -1492,4 +1542,20 @@ test('conteudo sem nivel proprio usa o nivel total da ficha como fallback pra ta
 
     // nível total = 5 -- bate a chave 5 da tabela racial (2.0), não a chave 1.
     expect(Livewire::test(FichaEditor::class, ['ficha' => $ficha])->viewData('valoresFormulaCalculados')[$usaBonus->id])->toBe(2.0);
+});
+
+test('Ficha::nivel() soma classes identificadas por papel_catalogo=classe com nome qualquer', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    // nome NÃO é "classes" -- só a marcação explícita identifica.
+    $arquetipos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Arquétipos', 'papel_catalogo' => 'classe']);
+    $guerreiro = ModuloConteudo::create(['modulo_id' => $arquetipos->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Guerreiro', 'visibilidade' => 'publico']);
+    $mago = ModuloConteudo::create(['modulo_id' => $arquetipos->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Mago', 'visibilidade' => 'publico']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach([$guerreiro->id => ['level' => 3], $mago->id => ['level' => 2]]);
+    $ficha->load('conteudos.modulo');
+
+    expect($ficha->nivel())->toBe(5);
+    expect(in_array($ficha->classeAtual()?->id, [$guerreiro->id, $mago->id], true))->toBeTrue();
 });
