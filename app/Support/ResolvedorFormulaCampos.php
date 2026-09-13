@@ -60,11 +60,11 @@ class ResolvedorFormulaCampos
      * @param  array<string, float>  $variaveisEspeciais  nome JÁ
      *         normalizado => valor -- variáveis embutidas que não são
      *         Campo nenhum (hoje 'nivel', vindo de Ficha::nivel(), e o
-     *         valor resolvido de cada campo modo=tabela escolhido pela
-     *         ficha, vindo de Ficha::variaveisDeTabelaPorNivel() -- nem um
-     *         nem outro vem do sistema Campo/FichaCampo). Só é consultado
-     *         quando o nome NÃO existe em $camposEscopo (nem como Campo
-     *         real, nem como
+     *         valor resolvido de cada campo numero/booleano escolhido
+     *         pela ficha via algum conteúdo, vindo de Ficha::
+     *         variaveisDeConteudosEscolhidos() -- nem um nem outro vem do
+     *         sistema Campo/FichaCampo). Só é consultado quando o nome
+     *         NÃO existe em $camposEscopo (nem como Campo real, nem como
      *         ambíguo) -- um Campo de verdade sempre vence o embutido, e
      *         um nome ambíguo entre Campos nunca cai pro embutido (ver o
      *         closure $resolverNome dentro de resolverCampo()).

@@ -136,9 +136,9 @@
                                         <p class="w-full text-[.72rem] text-parchment/30">
                                             Também disponível: <code>nivel</code> (nível total do personagem, soma de todas as classes)
                                         </p>
-                                        @if ($slugsTabelaDoSistema->isNotEmpty())
+                                        @if ($slugsConteudoDoSistema->isNotEmpty())
                                             <p class="w-full text-[.72rem] text-parchment/30">
-                                                E, se a ficha tiver escolhido o conteúdo correspondente: {{ $slugsTabelaDoSistema->implode(', ') }}
+                                                E, se a ficha tiver escolhido o conteúdo correspondente: {{ $slugsConteudoDoSistema->implode(', ') }}
                                             </p>
                                         @endif
                                     @endif
@@ -359,9 +359,9 @@
                         <p class="w-full text-[.72rem] text-parchment/30">
                             Também disponível: <code>nivel</code> (nível total do personagem, soma de todas as classes)
                         </p>
-                        @if ($slugsTabelaDoSistema->isNotEmpty())
+                        @if ($slugsConteudoDoSistema->isNotEmpty())
                             <p class="w-full text-[.72rem] text-parchment/30">
-                                E, se a ficha tiver escolhido o conteúdo correspondente: {{ $slugsTabelaDoSistema->implode(', ') }}
+                                E, se a ficha tiver escolhido o conteúdo correspondente: {{ $slugsConteudoDoSistema->implode(', ') }}
                             </p>
                         @endif
                     @endif

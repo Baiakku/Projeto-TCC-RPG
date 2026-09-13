@@ -1559,3 +1559,221 @@ test('Ficha::nivel() soma classes identificadas por papel_catalogo=classe com no
     expect($ficha->nivel())->toBe(5);
     expect(in_array($ficha->classeAtual()?->id, [$guerreiro->id, $mago->id], true))->toBeTrue();
 });
+
+// ── Atributo simples de conteúdo escolhido em fórmula da ficha ──────────────
+
+test('ficha resolve bonus numerico plano de conteudo escolhido via formula', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $racas = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'racas']);
+    $bonusForca = Campo::create(['modulo_id' => $racas->id, 'nome' => 'Bônus de Força', 'tipo' => 'numero', 'ordem' => 1]);
+    $anao = ModuloConteudo::create([
+        'modulo_id' => $racas->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Anão', 'visibilidade' => 'publico',
+        'data_json' => [$bonusForca->id => 2.0],
+    ]);
+
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $forcaBase = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Força Base', 'tipo' => 'numero', 'ordem' => 1]);
+    $forcaTotal = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Força Total', 'tipo' => 'numero', 'ordem' => 2,
+        'modo' => 'formula', 'formula' => 'forca_base + bonus_de_forca', 'formula_travada' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($anao->id);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$forcaBase->id}", 14);
+
+    expect($editor->viewData('valoresFormulaCalculados')[$forcaTotal->id])->toBe(16.0);
+});
+
+test('ficha soma bonus numerico plano entre dois conteudos escolhidos com o mesmo campo', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $pvBase = Campo::create(['modulo_id' => $classes->id, 'nome' => 'PV Base', 'tipo' => 'numero', 'ordem' => 1]);
+    $guerreiro = ModuloConteudo::create([
+        'modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Guerreiro', 'visibilidade' => 'publico',
+        'data_json' => [$pvBase->id => 10.0],
+    ]);
+    $mago = ModuloConteudo::create([
+        'modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Mago', 'visibilidade' => 'publico',
+        'data_json' => [$pvBase->id => 6.0],
+    ]);
+
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $usaPvBase = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Usa PV Base', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'formula', 'formula' => 'pv_base', 'formula_travada' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach([$guerreiro->id => ['level' => 1], $mago->id => ['level' => 1]]);
+    $this->actingAs($jogadorUser);
+
+    expect(Livewire::test(FichaEditor::class, ['ficha' => $ficha])->viewData('valoresFormulaCalculados')[$usaPvBase->id])->toBe(16.0);
+});
+
+test('ficha resolve booleano plano de conteudo escolhido via se()', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $racas = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'racas']);
+    $visao = Campo::create(['modulo_id' => $racas->id, 'nome' => 'Visão no Escuro', 'tipo' => 'booleano', 'ordem' => 1]);
+    $anao = ModuloConteudo::create([
+        'modulo_id' => $racas->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Anão', 'visibilidade' => 'publico',
+        'data_json' => [$visao->id => true],
+    ]);
+    $humano = ModuloConteudo::create([
+        'modulo_id' => $racas->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Humano', 'visibilidade' => 'publico',
+        'data_json' => [$visao->id => false],
+    ]);
+
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $usaVisao = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Enxerga no Escuro', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'formula', 'formula' => 'se(visao_no_escuro, 1, 0)', 'formula_travada' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $fichaAnao = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói Anão']);
+    $fichaAnao->conteudos()->attach($anao->id);
+    $fichaHumano = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói Humano']);
+    $fichaHumano->conteudos()->attach($humano->id);
+    $this->actingAs($jogadorUser);
+
+    expect(Livewire::test(FichaEditor::class, ['ficha' => $fichaAnao])->viewData('valoresFormulaCalculados')[$usaVisao->id])->toBe(1.0);
+    expect(Livewire::test(FichaEditor::class, ['ficha' => $fichaHumano])->viewData('valoresFormulaCalculados')[$usaVisao->id])->toBe(0.0);
+});
+
+test('dois conteudos escolhidos com o mesmo campo booleano nao dobram o valor -- OR, nao soma', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $visao = Campo::create(['modulo_id' => $classes->id, 'nome' => 'Visão no Escuro', 'tipo' => 'booleano', 'ordem' => 1]);
+    $classeA = ModuloConteudo::create([
+        'modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Classe A', 'visibilidade' => 'publico',
+        'data_json' => [$visao->id => true],
+    ]);
+    $classeB = ModuloConteudo::create([
+        'modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Classe B', 'visibilidade' => 'publico',
+        'data_json' => [$visao->id => true],
+    ]);
+
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    // multiplica em vez de usar se() -- se() só testaria "!= 0", o que
+    // mascararia o bug de somar 2.0 em vez de manter 1.0 (ver docs).
+    $bonusVisao = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Bônus de Visão', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'formula', 'formula' => 'visao_no_escuro * 5', 'formula_travada' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach([$classeA->id => ['level' => 1], $classeB->id => ['level' => 1]]);
+    $this->actingAs($jogadorUser);
+
+    expect(Livewire::test(FichaEditor::class, ['ficha' => $ficha])->viewData('valoresFormulaCalculados')[$bonusVisao->id])->toBe(5.0);
+});
+
+test('resultado de campo modo formula de item de catalogo fica exposto pra formula da ficha', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $dadoVida = Campo::create(['modulo_id' => $classes->id, 'nome' => 'Dado de Vida Numero', 'tipo' => 'numero', 'ordem' => 1]);
+    $pvBase = Campo::create([
+        'modulo_id' => $classes->id, 'nome' => 'PV Base', 'tipo' => 'numero', 'ordem' => 2,
+        'modo' => 'formula', 'formula' => 'dado_de_vida_numero * 2',
+    ]);
+    $guerreiro = ModuloConteudo::create([
+        'modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Guerreiro', 'visibilidade' => 'publico',
+        'data_json' => [$dadoVida->id => 10.0, $pvBase->id => 20.0], // já calculado por ConteudoController::montarDataJson()
+    ]);
+
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $usaPvBase = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Usa PV Base', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'formula', 'formula' => 'pv_base + 5', 'formula_travada' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($guerreiro->id);
+    $this->actingAs($jogadorUser);
+
+    expect(Livewire::test(FichaEditor::class, ['ficha' => $ficha])->viewData('valoresFormulaCalculados')[$usaPvBase->id])->toBe(25.0);
+});
+
+test('campo novo adicionado ao modulo depois que o conteudo ja existia nao quebra formula da ficha', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $racas = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'racas']);
+    $humano = ModuloConteudo::create(['modulo_id' => $racas->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Humano', 'visibilidade' => 'publico']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($humano->id);
+    $this->actingAs($jogadorUser);
+
+    // campo criado DEPOIS do conteúdo já ter sido escolhido -- data_json
+    // do Humano nunca teve essa chave.
+    $bonusForca = Campo::create(['modulo_id' => $racas->id, 'nome' => 'Bônus de Força', 'tipo' => 'numero', 'ordem' => 1]);
+
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $usaBonus = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Usa Bônus', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'formula', 'formula' => 'bonus_de_forca + 10', 'formula_travada' => true,
+    ]);
+
+    expect(Livewire::test(FichaEditor::class, ['ficha' => $ficha])->viewData('valoresFormulaCalculados')[$usaBonus->id])->toBe(10.0);
+});
+
+test('dois campos planos de modulos diferentes com o mesmo nome normalizado nao sao somados', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $talentos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Talentos']);
+    $bonusClasse = Campo::create(['modulo_id' => $classes->id, 'nome' => 'Bônus', 'tipo' => 'numero', 'ordem' => 1]);
+    $bonusTalento = Campo::create(['modulo_id' => $talentos->id, 'nome' => 'Bônus', 'tipo' => 'numero', 'ordem' => 1]);
+
+    $guerreiro = ModuloConteudo::create([
+        'modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Guerreiro', 'visibilidade' => 'publico',
+        'data_json' => [$bonusClasse->id => 5.0],
+    ]);
+    $duro = ModuloConteudo::create([
+        'modulo_id' => $talentos->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Durão', 'visibilidade' => 'publico',
+        'data_json' => [$bonusTalento->id => 10.0],
+    ]);
+
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $usaBonus = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Usa Bônus', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'formula', 'formula' => 'bonus', 'formula_travada' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($guerreiro->id);
+    $ficha->conteudos()->attach($duro->id);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha]);
+
+    expect($editor->viewData('errosFormula')[$usaBonus->id])->toContain('desconhecido');
+});
+
+test('ficha editor mostra atributos do conteudo escolhido', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $racas = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'racas']);
+    $bonusForca = Campo::create(['modulo_id' => $racas->id, 'nome' => 'Bônus de Força', 'tipo' => 'numero', 'ordem' => 1]);
+    $bonusExtra = Campo::create(['modulo_id' => $racas->id, 'nome' => 'Bônus Nunca Preenchido', 'tipo' => 'numero', 'ordem' => 2]);
+    $anao = ModuloConteudo::create([
+        'modulo_id' => $racas->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Anão', 'visibilidade' => 'publico',
+        'data_json' => [$bonusForca->id => 2.0],
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($anao->id);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->assertSee('Bônus de Força: 2')
+        ->assertDontSee('Bônus Nunca Preenchido');
+});

@@ -713,8 +713,10 @@ tabela sem erro nenhum. Erro de sintaxe vira `ValidationException` clara,
 mesmo padrão de fórmula inválida.
 
 **Exposição pra fórmulas da ficha:** `Ficha::variaveisDeTabelaPorNivel()`
-(nova) resolve, pra cada conteúdo escolhido pela ficha, o valor de cada
-campo `modo=tabela` do módulo dele no nível DESSE conteúdo
+(nova -- renomeada pra `variaveisDeConteudosEscolhidos()` e ampliada em
+2026-09-13, ver entrada mais recente) resolve, pra cada conteúdo escolhido
+pela ficha, o valor de cada campo `modo=tabela` do módulo dele no nível
+DESSE conteúdo
 (`pivot->level`, o próprio nível da classe -- multiclasse; sem nível
 próprio, ex. uma raça, usa o nível TOTAL da ficha como fallback) e expõe
 sob o nome normalizado do Campo, junto de `nivel` no terceiro parâmetro
@@ -763,9 +765,10 @@ uma regra bem específica daquele sistema). Soma simples por Campo é o
 comportamento genérico correto pra sistemas sem essa regra especial, e
 uma aproximação (não exata) pra D&D multiclasse com conjuradores de tipos
 diferentes -- mesma postura já usada aqui pra outras lacunas aceitas.
-Também aceita: o fallback de nível de `variaveisDeTabelaPorNivel()`
-(conteúdo sem nível próprio usa o total da ficha) é sutilmente diferente
-do fallback que `Ficha::nivel()` já usa PRA CLASSE sem nível definido
+Também aceita: o fallback de nível de `variaveisDeConteudosEscolhidos()`
+(nome atual desde 2026-09-13, ver entrada mais recente -- conteúdo sem
+nível próprio usa o total da ficha) é sutilmente diferente do fallback
+que `Ficha::nivel()` já usa PRA CLASSE sem nível definido
 (`?? 1`, não o total) -- os dois códigos leem o "mesmo" estado (pivot
 nulo) de formas levemente diferentes; não vale abrir uma segunda detecção
 por nome de módulo só pra unificar isso (mesma postura já aceita pro gap 4).
@@ -828,6 +831,74 @@ virasse um problema real.
 convenções de nome que porventura existam noutro lugar do código
 continuam por nome (nenhuma outra foi encontrada nesta revisão, ver grep
 em `app/` por `'classes'`/`'racas'` antes desta mudança).
+
+---
+
+## 2026-09-13 -- Fórmula da ficha lê atributo simples de conteúdo escolhido
+
+**O que mudou:** `Ficha::variaveisDeTabelaPorNivel()` foi renomeado pra
+`variaveisDeConteudosEscolhidos()` (só uso interno, `protected` -- grep
+confirmou nenhum teste ou outra classe chamando pelo nome antigo) e
+ampliado: antes só expunha campo `modo=tabela` de um conteúdo escolhido
+pra fórmulas da ficha; agora expõe QUALQUER campo `tipo=numero`/
+`booleano` do módulo desse conteúdo, qualquer que seja o `modo` --
+`modo=livre` (Criador digitou direto, ex: "Bônus de Força" de uma raça,
+"PV Base" de uma classe) e `modo=formula` (resultado já calculado e
+gravado em `data_json` desde `ConteudoController::montarDataJson()`, veja
+a ressalva abaixo) também ficam resolvíveis por nome, do mesmo jeito que
+`nivel` e campo tabela já eram. `CamposManager::slugsTabelaDoSistema()`
+virou `slugsConteudoDoSistema()`, com o mesmo filtro ampliado, pro hint
+"também disponível" da tela de fórmula continuar completo.
+
+**Correção real feita ANTES de existir em produção (achada numa revisão
+de design):** ao agregar o mesmo Campo escolhido por mais de um conteúdo
+(multiclasse), `tipo=numero` soma normalmente, mas `tipo=booleano` passou
+a ser OR (`min(1.0, max(atual, novo))`), nunca soma aritmética. Motivo:
+`ResolvedorFormulaCampos::valorBruto()` já garante que um valor booleano
+resolvido numa fórmula é SEMPRE exatamente `0.0` ou `1.0` -- e esse
+projeto já trata "booleano como multiplicador" (ex: `bonus *
+visao_no_escuro`) como idioma de primeira classe, não uso indevido (tem
+teste próprio disso). Se dois conteúdos escolhidos somassem pra `2.0`,
+esse idioma quebraria silenciosamente -- só sobreviveria por sorte quando
+alguém usasse `se()` (que só testa `!= 0`). Coberto por teste dedicado
+que usa multiplicação, não `se()`, de propósito (pra não mascarar o bug).
+
+**Exibição:** a ficha já buscava o `data_json` de cada conteúdo escolhido
+mas nunca mostrava nada além do nome -- `FichaEditor::render()` ganhou
+`$atributosExibiveisPorConteudo` (mesmo universo de campos exposto às
+fórmulas, mas por-conteúdo em vez de agregado) e a tela agora mostra uma
+linha discreta tipo "Bônus de Força: 2" abaixo de cada item escolhido.
+Avaliado e recusado reusar `criador/conteudos/campo-valor.blade.php`
+(parcial já existente pra isso na tela "Ver" do Criador) -- layout errado
+pro contexto: aquele parcial é um bloco por campo com label em linha
+própria, pensado pra uma página inteira; dentro da lista compacta de
+conteúdo escolhido da ficha viraria um cartão de várias linhas por item.
+Escrita formatação compacta nova, local ao componente.
+
+**Limitação aceita, já existente, só mais visível agora:** o resultado de
+um campo `modo=formula` de item de catálogo é calculado UMA VEZ ao salvar,
+nunca recalculado ao vivo (ver entrada de `Campo.modo=formula`) -- se o
+Criador editar a fórmula depois, itens já salvos ficam com o valor antigo
+até serem salvos de novo manualmente. Já era assim pra exibição do
+próprio item; esta mudança só significa que uma fórmula da ficha também
+pode agora consumir esse valor potencialmente desatualizado. Não é um bug
+novo desta mudança, é extensão de uma ressalva já aceita antes.
+
+**Por quê:** avaliação de suporte a d20 comparando com outros sistemas
+além do D&D (Tormenta20, Pathfinder) -- bônus racial de atributo e
+estatística base de classe são mecânicas praticamente universais em
+sistemas d20, e não tinham NENHUM caminho até uma fórmula da ficha (só
+`nivel` e campo tabela tinham).
+
+**Achados desta mesma avaliação, registrados mas NÃO implementados agora**
+(não foram pedidos): (1) a ficha e a mesa virtual continuam desconectadas
+-- nenhum valor calculado na ficha tem um botão de "rolar" ligado ao
+rolador de dados do chat, o jogador precisa ler o número e digitar a
+notação manualmente; (2) nenhum antecedente/conteúdo escolhido "concede"
+treino automaticamente num campo booleano da ficha -- o jogador sempre
+marca à mão (`Treinado em X` continua 100% manual, mesmo que o
+antecedente escolhido "devesse" implicar nisso). Ambos ficam como
+candidatos pra uma próxima rodada, se pedido.
 
 ---
 

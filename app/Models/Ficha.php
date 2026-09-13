@@ -135,27 +135,36 @@ class Ficha extends Model
         $this->loadMissing('conteudos.modulo.campos');
 
         // 'nivel' é atribuído POR ÚLTIMO -- sempre vence, mesmo no caso
-        // raro de um Criador nomear um campo tabela de um jeito que
-        // também normalize pra "nivel" (ver variaveisDeTabelaPorNivel()).
+        // raro de um Criador nomear um campo de um jeito que também
+        // normalize pra "nivel" (ver variaveisDeConteudosEscolhidos()).
         return ResolvedorFormulaCampos::resolver($todosCampos, $valoresBrutosPorNome, [
-            ...$this->variaveisDeTabelaPorNivel(),
+            ...$this->variaveisDeConteudosEscolhidos(),
             'nivel' => (float) $this->nivel(),
         ]);
     }
 
     /**
-     * Resolve o valor de todo campo modo=tabela dos conteúdos escolhidos
-     * (ex: espaços de magia de nível 1 da classe escolhida), pelo nível
-     * DESSE conteúdo (pivot->level -- o próprio nível da classe, pra
-     * multiclasse; sem nível próprio, ex. uma raça, usa o nível TOTAL da
-     * ficha) -- expõe cada um sob o nome normalizado do Campo, pra uma
-     * fórmula da ficha poder referenciar (ver App\Support\TabelaPorNivel e
-     * docs/decisoes-estruturais.md).
+     * Resolve o valor de todo campo tipo=numero/booleano dos conteúdos
+     * escolhidos (ex: "Bônus de Força" de uma raça, "PV Base" de uma
+     * classe, "Espaços de Magia Nível 1" via modo=tabela) -- expõe cada
+     * um sob o nome normalizado do Campo, pra uma fórmula da ficha poder
+     * referenciar. modo=tabela é resolvido pelo nível DESSE conteúdo
+     * (pivot->level -- o próprio nível da classe, pra multiclasse; sem
+     * nível próprio, ex. uma raça, usa o nível TOTAL da ficha); qualquer
+     * outro modo (livre, ou formula -- já calculado e gravado em
+     * data_json desde ConteudoController::montarDataJson(), nunca
+     * recalculado ao vivo pro item de catálogo) é lido como valor bruto
+     * direto. Ver App\Support\TabelaPorNivel e docs/decisoes-estruturais.md.
      *
-     * Fase 1: soma por campo_id -- o MESMO Campo, preenchido por mais de
-     * um conteúdo escolhido (multiclasse: dois conteúdos do módulo
-     * "Classes" com o mesmo Campo "Espaços de Magia Nível 1", cada um no
-     * seu próprio nível).
+     * Fase 1: agrega por campo_id -- o MESMO Campo, preenchido por mais
+     * de um conteúdo escolhido (multiclasse: dois conteúdos do módulo
+     * "Classes" com o mesmo Campo, cada um no seu próprio nível).
+     * tipo=numero SOMA; tipo=booleano faz OR (min(1.0, max(...)), nunca
+     * soma) -- ResolvedorFormulaCampos::valorBruto() garante que um
+     * booleano resolvido numa fórmula é sempre exatamente 0.0 ou 1.0
+     * (esse projeto já trata "booleano como multiplicador", ex.
+     * `bonus * treinado`, como idioma de primeira classe -- somar dois
+     * conteúdos booleanos pra 2.0 quebraria esse idioma silenciosamente).
      *
      * Fase 2: agrupa por nome normalizado -- só combina quando é
      * literalmente o MESMO Campo (mesmo campo_id). Dois Campos
@@ -168,7 +177,7 @@ class Ficha extends Model
      *
      * @return array<string, float>
      */
-    protected function variaveisDeTabelaPorNivel(): array
+    protected function variaveisDeConteudosEscolhidos(): array
     {
         $porCampoId = [];
 
@@ -176,14 +185,23 @@ class Ficha extends Model
             $nivelBusca = $conteudo->pivot->level ?? $this->nivel();
 
             foreach ($conteudo->modulo->campos as $campo) {
-                if (! $campo->ehTabela()) {
+                if (! in_array($campo->tipo, [Campo::TIPO_NUMERO, Campo::TIPO_BOOLEANO], true)) {
                     continue;
                 }
 
-                $valor = TabelaPorNivel::valorNoNivel($conteudo->data_json[$campo->id] ?? [], (int) $nivelBusca);
+                if ($campo->ehTabela()) {
+                    $valor = TabelaPorNivel::valorNoNivel($conteudo->data_json[$campo->id] ?? [], (int) $nivelBusca);
+                } else {
+                    $bruto = $conteudo->data_json[$campo->id] ?? null;
+                    $valor = $campo->tipo === Campo::TIPO_BOOLEANO
+                        ? ($bruto === true ? 1.0 : 0.0)
+                        : (is_numeric($bruto) ? (float) $bruto : 0.0);
+                }
 
-                $porCampoId[$campo->id] ??= ['nome' => $campo->nome, 'total' => 0.0];
-                $porCampoId[$campo->id]['total'] += $valor;
+                $porCampoId[$campo->id] ??= ['nome' => $campo->nome, 'tipo' => $campo->tipo, 'total' => 0.0];
+                $porCampoId[$campo->id]['total'] = $campo->tipo === Campo::TIPO_BOOLEANO
+                    ? min(1.0, max($porCampoId[$campo->id]['total'], $valor))
+                    : $porCampoId[$campo->id]['total'] + $valor;
             }
         }
 

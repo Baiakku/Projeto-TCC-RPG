@@ -7,6 +7,7 @@ use App\Models\Ficha;
 use App\Models\FichaCampo;
 use App\Models\Modulo;
 use App\Models\ModuloConteudo;
+use App\Support\TabelaPorNivel;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Component;
 
@@ -393,8 +394,47 @@ class FichaEditor extends Component
         $modulosFicha = $this->modulosFicha();
         $modulosCatalogo = $this->modulosCatalogo();
 
-        $fichaConteudosPorModulo = $this->ficha->conteudos()->orderBy('nome')->get()->groupBy('modulo_id');
+        // with('modulo.campos') -- sem isso, montar $atributosExibiveisPorConteudo
+        // logo abaixo faria uma query por conteúdo escolhido (N+1).
+        $fichaConteudosPorModulo = $this->ficha->conteudos()->with('modulo.campos')->orderBy('nome')->get()->groupBy('modulo_id');
         $visibilidadesPermitidas = $this->visibilidadesPermitidas();
+
+        // Atributos do PRÓPRIO conteúdo escolhido (ex: "Bônus de Força" de
+        // uma raça, "Espaços de Magia Nível 1" de uma classe) pra mostrar
+        // na lista -- antes disso a ficha buscava data_json mas nunca
+        // exibia nada além do nome. Mesmo universo de campos que Ficha::
+        // variaveisDeConteudosEscolhidos() expõe pra fórmula (tipo=numero/
+        // booleano), só que aqui é por-conteúdo (não agregado), pra
+        // mostrar ao lado de cada item escolhido. Ver docs/decisoes-
+        // estruturais.md.
+        $atributosExibiveisPorConteudo = [];
+        foreach ($fichaConteudosPorModulo->flatten() as $conteudo) {
+            $linhas = [];
+
+            foreach ($conteudo->modulo->campos as $campo) {
+                if (! in_array($campo->tipo, [Campo::TIPO_NUMERO, Campo::TIPO_BOOLEANO], true)) {
+                    continue;
+                }
+
+                if ($campo->ehTabela()) {
+                    $formatado = TabelaPorNivel::formatar((array) ($conteudo->data_json[$campo->id] ?? []));
+                    if ($formatado === '') {
+                        continue;
+                    }
+                    $linhas[$campo->nome] = $formatado;
+                } elseif ($campo->tipo === Campo::TIPO_BOOLEANO) {
+                    $linhas[$campo->nome] = ($conteudo->data_json[$campo->id] ?? false) ? 'Sim' : 'Não';
+                } else {
+                    $valor = $conteudo->data_json[$campo->id] ?? null;
+                    if ($valor === null) {
+                        continue;
+                    }
+                    $linhas[$campo->nome] = $valor;
+                }
+            }
+
+            $atributosExibiveisPorConteudo[$conteudo->id] = $linhas;
+        }
 
         $conteudosDisponiveisPorModulo = [];
         foreach ($modulosCatalogo as $modulo) {
@@ -445,6 +485,7 @@ class FichaEditor extends Component
             'modulosFicha' => $modulosFicha,
             'modulosCatalogo' => $modulosCatalogo,
             'fichaConteudosPorModulo' => $fichaConteudosPorModulo,
+            'atributosExibiveisPorConteudo' => $atributosExibiveisPorConteudo,
             'conteudosDisponiveisPorModulo' => $conteudosDisponiveisPorModulo,
             'opcoesReferenciaPorCampo' => $opcoesReferenciaPorCampo,
             'orcamentoInfoPorCampo' => $orcamentoInfoPorCampo,

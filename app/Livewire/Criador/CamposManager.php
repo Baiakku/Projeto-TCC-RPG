@@ -67,8 +67,8 @@ class CamposManager extends Component
         // nível=>valor, nunca resolvível por nome como um Campo comum
         // (ver ResolvedorFormulaCampos::resolver()); só entra numa
         // fórmula via a variável embutida que Ficha::
-        // variaveisDeTabelaPorNivel() expõe, daí o hint separado logo
-        // abaixo em vez de aparecer nesta lista.
+        // variaveisDeConteudosEscolhidos() expõe, daí o hint separado
+        // logo abaixo em vez de aparecer nesta lista.
         $tipos = [Campo::TIPO_NUMERO, Campo::TIPO_BOOLEANO];
 
         if ($this->modulo->ehFicha()) {
@@ -82,19 +82,20 @@ class CamposManager extends Component
     }
 
     /**
-     * Slugs de todo campo modo=tabela de qualquer módulo papel=catalogo
-     * deste sistema -- exibido como hint (junto do de `nivel`) na tela de
-     * fórmula de um módulo ficha, já que esses nomes só ficam
-     * resolvíveis via Ficha::variaveisDeTabelaPorNivel() quando a ficha
-     * tiver escolhido o conteúdo correspondente (ver escopoFormula()).
+     * Slugs de todo campo tipo=numero/booleano de qualquer módulo
+     * papel=catalogo deste sistema -- exibido como hint (junto do de
+     * `nivel`) na tela de fórmula de um módulo ficha, já que esses nomes
+     * só ficam resolvíveis via Ficha::variaveisDeConteudosEscolhidos()
+     * quando a ficha tiver escolhido o conteúdo correspondente (ver
+     * escopoFormula()).
      */
-    protected function slugsTabelaDoSistema()
+    protected function slugsConteudoDoSistema()
     {
         return Campo::whereIn(
             'modulo_id',
             $this->modulo->sistema->modulos()->where('papel', Modulo::PAPEL_CATALOGO)->pluck('id')
         )
-            ->where('modo', Campo::MODO_TABELA)
+            ->whereIn('tipo', [Campo::TIPO_NUMERO, Campo::TIPO_BOOLEANO])
             ->get()
             ->map(fn (Campo $c) => FormulaCampo::normalizarNome($c->nome))
             ->unique()
@@ -491,11 +492,12 @@ class CamposManager extends Component
             'variaveisDisponiveis' => $this->escopoFormula()
                 ->map(fn (Campo $c) => ['nome' => $c->nome, 'slug' => FormulaCampo::normalizarNome($c->nome)])
                 ->values(),
-            // slugs de campo modo=tabela do sistema -- só ficam resolvíveis
-            // se a ficha tiver escolhido o conteúdo correspondente (ver
-            // Ficha::variaveisDeTabelaPorNivel()), por isso é um hint à
+            // slugs de campo numero/booleano de módulo catálogo do sistema
+            // -- só ficam resolvíveis se a ficha tiver escolhido o
+            // conteúdo correspondente (ver Ficha::
+            // variaveisDeConteudosEscolhidos()), por isso é um hint à
             // parte de variaveisDisponiveis, não incluído nela.
-            'slugsTabelaDoSistema' => $this->slugsTabelaDoSistema(),
+            'slugsConteudoDoSistema' => $this->slugsConteudoDoSistema(),
             // campos tipo=numero do módulo escolhido como "referencia_modulo_id"
             // (no form de adicionar/editar, respectivamente) -- candidatos a
             // guardar o custo de cada item, pro select de orcamento_campo_custo_id.

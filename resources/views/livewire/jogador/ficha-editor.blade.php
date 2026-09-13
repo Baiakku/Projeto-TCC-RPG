@@ -87,6 +87,15 @@
                                 class="text-[.7rem] text-parchment/35 underline decoration-dotted hover:text-ember">
                                 remover
                             </button>
+                            @if (! empty($atributosExibiveisPorConteudo[$conteudo->id] ?? []))
+                                {{-- atributos do PRÓPRIO conteúdo (ex: bônus racial, PV
+                                     base de classe) -- data_json já era buscado antes,
+                                     só nunca tinha sido mostrado. Ver docs/decisoes-
+                                     estruturais.md. --}}
+                                <div class="mt-0.5 w-full basis-full text-[.72rem] text-parchment/40">
+                                    {{ collect($atributosExibiveisPorConteudo[$conteudo->id])->map(fn ($v, $k) => "{$k}: {$v}")->implode(' · ') }}
+                                </div>
+                            @endif
                         </div>
                     @endforeach
                 </div>
