@@ -208,3 +208,18 @@ test('fórmula quebrada só dentro do ramo não escolhido de um se() ainda estou
     expect($resultado['erros'][1])->toContain('desconhecido')
         ->and($resultado['sugestoes'])->not->toHaveKey(1);
 });
+
+test('campo modo=tabela nao entra no mapa de resolucao por nome -- referenciar da erro, nao 0.0 silencioso', function () {
+    // modo=tabela guarda um mapa nível=>valor (array), não um escalar --
+    // se ficasse resolvível por nome, isNumeric($array) seria false e
+    // valorBruto() resolveria pra 0.0 silenciosamente. Precisa dar erro
+    // de "campo desconhecido" igual a qualquer nome que não existe.
+    $tabela = new Campo(['nome' => 'Espaços de Magia Nível 1', 'tipo' => Campo::TIPO_NUMERO, 'modo' => Campo::MODO_TABELA]);
+    $tabela->id = 1;
+    $usaTabela = campoEmMemoria(2, 'Usa Tabela', formula: 'espacos_de_magia_nivel_1 + 1');
+
+    $resultado = ResolvedorFormulaCampos::resolver([$tabela, $usaTabela], []);
+
+    expect($resultado['erros'][2])->toContain('desconhecido')
+        ->and($resultado['sugestoes'])->not->toHaveKey(2);
+});

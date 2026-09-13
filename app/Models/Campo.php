@@ -31,6 +31,12 @@ class Campo extends Model
     // escolhe vários itens de um catálogo, e a soma do custo de cada um
     // (ver orcamento_campo_custo_id) não pode passar de orcamento_maximo.
     const MODO_ORCAMENTO = 'orcamento';
+    // Só faz sentido com tipo=numero num módulo papel=catalogo (oposto de
+    // orcamento/rastreia_atual, que exigem papel=ficha) -- o valor de cada
+    // item não é um número solto, é uma tabela nível=>valor (guardada em
+    // ModuloConteudo.data_json, não numa coluna nova aqui -- ver
+    // App\Support\TabelaPorNivel e docs/decisoes-estruturais.md).
+    const MODO_TABELA = 'tabela';
 
     protected $fillable = [
         'modulo_id',
@@ -70,6 +76,11 @@ class Campo extends Model
     public function ehOrcamento(): bool
     {
         return $this->modo === self::MODO_ORCAMENTO;
+    }
+
+    public function ehTabela(): bool
+    {
+        return $this->modo === self::MODO_TABELA;
     }
 
     public function modulo()

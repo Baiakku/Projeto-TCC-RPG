@@ -46,7 +46,10 @@ class ResolvedorFormulaCampos
      * @param  iterable<Campo>  $camposEscopo  campos candidatos a serem
      *         referenciados numa fórmula (só tipo=numero e tipo=booleano
      *         entram no mapa de resolução -- os outros tipos nunca fazem
-     *         sentido numa conta e são ignorados em silêncio, não é erro)
+     *         sentido numa conta e são ignorados em silêncio, não é erro;
+     *         modo=tabela também nunca entra, mesmo sendo tipo=numero --
+     *         o valor bruto dele é um mapa nível=>valor, não um escalar,
+     *         ver App\Support\TabelaPorNivel)
      * @param  array<string, mixed>  $valoresBrutos  Campo->nome ORIGINAL
      *         (não normalizado) => valor bruto já digitado/salvo -- só
      *         precisa cobrir os campos que NÃO são modo=formula+travada
@@ -56,9 +59,12 @@ class ResolvedorFormulaCampos
      *         em "sugestoes" com o que a fórmula dele calcularia)
      * @param  array<string, float>  $variaveisEspeciais  nome JÁ
      *         normalizado => valor -- variáveis embutidas que não são
-     *         Campo nenhum (hoje só 'nivel', vindo de Ficha::nivel(), não
-     *         do sistema Campo/FichaCampo). Só é consultado quando o nome
-     *         NÃO existe em $camposEscopo (nem como Campo real, nem como
+     *         Campo nenhum (hoje 'nivel', vindo de Ficha::nivel(), e o
+     *         valor resolvido de cada campo modo=tabela escolhido pela
+     *         ficha, vindo de Ficha::variaveisDeTabelaPorNivel() -- nem um
+     *         nem outro vem do sistema Campo/FichaCampo). Só é consultado
+     *         quando o nome NÃO existe em $camposEscopo (nem como Campo
+     *         real, nem como
      *         ambíguo) -- um Campo de verdade sempre vence o embutido, e
      *         um nome ambíguo entre Campos nunca cai pro embutido (ver o
      *         closure $resolverNome dentro de resolverCampo()).
@@ -75,7 +81,13 @@ class ResolvedorFormulaCampos
         $campos = is_array($camposEscopo) ? $camposEscopo : iterator_to_array($camposEscopo);
         $campos = array_values(array_filter(
             $campos,
-            fn (Campo $c) => in_array($c->tipo, [Campo::TIPO_NUMERO, Campo::TIPO_BOOLEANO], true)
+            // modo=tabela nunca entra aqui -- o valor bruto dele é um
+            // ARRAY (mapa nível=>valor), não um escalar. Se ficasse
+            // resolvível por nome, uma fórmula que o referenciasse
+            // passaria por valorBruto()'s is_numeric() e resolveria pra
+            // 0.0 silenciosamente em vez de dar um erro claro de "campo
+            // desconhecido". Ver App\Support\TabelaPorNivel.
+            fn (Campo $c) => in_array($c->tipo, [Campo::TIPO_NUMERO, Campo::TIPO_BOOLEANO], true) && ! $c->ehTabela()
         ));
 
         $porNome = self::agruparPorNomeNormalizado($campos);

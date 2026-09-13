@@ -2,7 +2,9 @@
 
 namespace App\Models;
 
+use App\Support\FormulaCampo;
 use App\Support\ResolvedorFormulaCampos;
+use App\Support\TabelaPorNivel;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
@@ -128,11 +130,79 @@ class Ficha extends Model
             }
         }
 
-        $this->loadMissing('conteudos.modulo');
+        $this->loadMissing('conteudos.modulo.campos');
 
+        // 'nivel' é atribuído POR ÚLTIMO -- sempre vence, mesmo no caso
+        // raro de um Criador nomear um campo tabela de um jeito que
+        // também normalize pra "nivel" (ver variaveisDeTabelaPorNivel()).
         return ResolvedorFormulaCampos::resolver($todosCampos, $valoresBrutosPorNome, [
+            ...$this->variaveisDeTabelaPorNivel(),
             'nivel' => (float) $this->nivel(),
         ]);
+    }
+
+    /**
+     * Resolve o valor de todo campo modo=tabela dos conteúdos escolhidos
+     * (ex: espaços de magia de nível 1 da classe escolhida), pelo nível
+     * DESSE conteúdo (pivot->level -- o próprio nível da classe, pra
+     * multiclasse; sem nível próprio, ex. uma raça, usa o nível TOTAL da
+     * ficha) -- expõe cada um sob o nome normalizado do Campo, pra uma
+     * fórmula da ficha poder referenciar (ver App\Support\TabelaPorNivel e
+     * docs/decisoes-estruturais.md).
+     *
+     * Fase 1: soma por campo_id -- o MESMO Campo, preenchido por mais de
+     * um conteúdo escolhido (multiclasse: dois conteúdos do módulo
+     * "Classes" com o mesmo Campo "Espaços de Magia Nível 1", cada um no
+     * seu próprio nível).
+     *
+     * Fase 2: agrupa por nome normalizado -- só combina quando é
+     * literalmente o MESMO Campo (mesmo campo_id). Dois Campos
+     * DIFERENTES que só coincidem de nome (ex: "Bônus" no módulo Classes
+     * E "Bônus" no módulo Talentos) NÃO são somados -- ficam de fora do
+     * mapa, e uma fórmula que referenciar esse nome cai no erro normal de
+     * "campo desconhecido" em vez de um valor calculado por coincidência.
+     * Mesmo espírito de ambiguidade já aplicado a Campo de verdade em
+     * ResolvedorFormulaCampos.
+     *
+     * @return array<string, float>
+     */
+    protected function variaveisDeTabelaPorNivel(): array
+    {
+        $porCampoId = [];
+
+        foreach ($this->conteudos as $conteudo) {
+            $nivelBusca = $conteudo->pivot->level ?? $this->nivel();
+
+            foreach ($conteudo->modulo->campos as $campo) {
+                if (! $campo->ehTabela()) {
+                    continue;
+                }
+
+                $valor = TabelaPorNivel::valorNoNivel($conteudo->data_json[$campo->id] ?? [], (int) $nivelBusca);
+
+                $porCampoId[$campo->id] ??= ['nome' => $campo->nome, 'total' => 0.0];
+                $porCampoId[$campo->id]['total'] += $valor;
+            }
+        }
+
+        $porSlug = [];
+        $ambiguos = [];
+
+        foreach ($porCampoId as $campoId => $info) {
+            $slug = FormulaCampo::normalizarNome($info['nome']);
+
+            if (array_key_exists($slug, $porSlug) && $porSlug[$slug]['campo_id'] !== $campoId) {
+                $ambiguos[$slug] = true;
+                continue;
+            }
+
+            $porSlug[$slug] = ['campo_id' => $campoId, 'total' => $info['total']];
+        }
+
+        return collect($porSlug)
+            ->reject(fn ($info, $slug) => isset($ambiguos[$slug]))
+            ->map(fn ($info) => $info['total'])
+            ->all();
     }
 
     // ── Campo::rastreia_atual (valor atual vs. máximo) ──────────────────────────

@@ -7,6 +7,7 @@ use App\Models\Modulo;
 use App\Models\ModuloConteudo;
 use App\Models\Sistema;
 use App\Support\ResolvedorFormulaCampos;
+use App\Support\TabelaPorNivel;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\ValidationException;
@@ -169,6 +170,22 @@ class ConteudoController extends Controller
             }
 
             $valor = $valoresCampos[$campo->id] ?? null;
+
+            // Tem que rodar ANTES do match($campo->tipo) -- senão o texto
+            // bruto "1:2, 3:3" cai no branch 'numero' => (float) $valor,
+            // que o PHP converte pra 1.0 sem erro nenhum, corrompendo a
+            // tabela silenciosamente.
+            if ($campo->ehTabela()) {
+                try {
+                    $resultado[$campo->id] = TabelaPorNivel::parse((string) ($valor ?? ''));
+                } catch (\InvalidArgumentException $e) {
+                    throw ValidationException::withMessages([
+                        'campos' => 'Tabela por nível inválida: '.$e->getMessage(),
+                    ]);
+                }
+
+                continue;
+            }
 
             $resultado[$campo->id] = match ($campo->tipo) {
                 'booleano' => (bool) $valor,

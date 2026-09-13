@@ -45,6 +45,19 @@
             {{ $valorAtual !== null ? rtrim(rtrim(number_format((float) $valorAtual, 2, '.', ''), '0'), '.') : 'Calculado ao salvar' }}
         </p>
 
+    @elseif ($campo->tipo === 'numero' && $campo->modo === 'tabela')
+        {{-- tabela nível=>valor -- ex: espaços de magia por nível de uma
+             Classe. Digitado como texto simples "nível:valor, ..."
+             (mesmo espírito minimalista da lista de opções de tipo=lista),
+             parseado no servidor (ver App\Support\TabelaPorNivel e
+             ConteudoController::montarDataJson()). --}}
+        @php
+            $valorTabela = old("campos.{$campo->id}", \App\Support\TabelaPorNivel::formatar($valorAtual ?? []));
+        @endphp
+        <input type="text" name="campos[{{ $campo->id }}]" value="{{ $valorTabela }}" placeholder="ex: 1:2, 3:3, 5:4"
+            class="w-full rounded border border-accent/25 bg-white/[.04] px-3.5 py-2.5 font-mono text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/10">
+        <p class="mt-1 text-[.72rem] italic text-parchment/30">Nível:valor separados por vírgula -- segura o valor até o próximo nível definido (não precisa preencher todo nível).</p>
+
     @elseif ($campo->tipo === 'numero')
         <input type="number" step="any" name="campos[{{ $campo->id }}]" value="{{ $valor }}"
             class="w-full rounded border border-accent/25 bg-white/[.04] px-3.5 py-2.5 text-parchment focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/10">

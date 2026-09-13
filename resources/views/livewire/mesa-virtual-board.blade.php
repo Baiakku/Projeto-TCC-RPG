@@ -1331,6 +1331,11 @@
 
                                 <div class="flex flex-col gap-2.5">
                                     @foreach ($campos as $campo)
+                                        {{-- modo=tabela guarda um mapa nível=>valor -- um token não tem
+                                             "nível" pra resolver a tabela, então não tem o que
+                                             mostrar/editar aqui (ver salvarToken(), que preserva o
+                                             valor original em vez de tentar corrigir isto). --}}
+                                        @continue($campo->ehTabela())
                                         <div>
                                             <label class="mb-1 block text-[.72rem] uppercase tracking-wider text-parchment/40">{{ $campo->nome }}</label>
 

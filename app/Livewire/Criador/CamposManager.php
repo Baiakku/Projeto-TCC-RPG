@@ -63,16 +63,42 @@ class CamposManager extends Component
         // Além de numero, inclui booleano -- não pode SER fórmula (só
         // Número pode, ver validarModoFormula() abaixo), mas pode ser
         // REFERENCIADO por uma (ex.: se(treinado_em_furtividade, ..., ...)).
+        // modo=tabela é excluído -- o valor bruto dele é um mapa
+        // nível=>valor, nunca resolvível por nome como um Campo comum
+        // (ver ResolvedorFormulaCampos::resolver()); só entra numa
+        // fórmula via a variável embutida que Ficha::
+        // variaveisDeTabelaPorNivel() expõe, daí o hint separado logo
+        // abaixo em vez de aparecer nesta lista.
         $tipos = [Campo::TIPO_NUMERO, Campo::TIPO_BOOLEANO];
 
         if ($this->modulo->ehFicha()) {
             return Campo::whereIn(
                 'modulo_id',
                 $this->modulo->sistema->modulos()->where('papel', Modulo::PAPEL_FICHA)->pluck('id')
-            )->whereIn('tipo', $tipos)->get();
+            )->whereIn('tipo', $tipos)->where('modo', '!=', Campo::MODO_TABELA)->get();
         }
 
-        return $this->modulo->campos()->whereIn('tipo', $tipos)->get();
+        return $this->modulo->campos()->whereIn('tipo', $tipos)->where('modo', '!=', Campo::MODO_TABELA)->get();
+    }
+
+    /**
+     * Slugs de todo campo modo=tabela de qualquer módulo papel=catalogo
+     * deste sistema -- exibido como hint (junto do de `nivel`) na tela de
+     * fórmula de um módulo ficha, já que esses nomes só ficam
+     * resolvíveis via Ficha::variaveisDeTabelaPorNivel() quando a ficha
+     * tiver escolhido o conteúdo correspondente (ver escopoFormula()).
+     */
+    protected function slugsTabelaDoSistema()
+    {
+        return Campo::whereIn(
+            'modulo_id',
+            $this->modulo->sistema->modulos()->where('papel', Modulo::PAPEL_CATALOGO)->pluck('id')
+        )
+            ->where('modo', Campo::MODO_TABELA)
+            ->get()
+            ->map(fn (Campo $c) => FormulaCampo::normalizarNome($c->nome))
+            ->unique()
+            ->values();
     }
 
     public function adicionar(): void
@@ -81,7 +107,7 @@ class CamposManager extends Component
             'novoNome' => ['required', 'string', 'min:2', 'max:80'],
             'novoTipo' => ['required', 'in:texto,numero,lista,booleano,dado,referencia'],
             'novoReferenciaModuloId' => ['required_if:novoTipo,referencia', 'nullable', 'exists:modulos,id'],
-            'novoModo' => ['required', 'in:livre,formula,orcamento'],
+            'novoModo' => ['required', 'in:livre,formula,orcamento,tabela'],
             'novoFormula' => ['required_if:novoModo,formula', 'nullable', 'string', 'max:'.FormulaCampo::MAX_EXPRESSAO_LENGTH],
             'novoOrcamentoMaximo' => ['required_if:novoModo,orcamento', 'nullable', 'integer', 'min:1'],
             'novoOrcamentoCampoCustoId' => ['required_if:novoModo,orcamento', 'nullable', 'integer'],
@@ -103,6 +129,7 @@ class CamposManager extends Component
         $this->validarQuantificavel(
             'novoQuantificavel', $this->novoQuantificavel, $this->novoTipo, $this->novoMultiplo, $this->novoModo, null,
         );
+        $this->validarModoTabela('novoModo', $this->novoModo, $this->novoTipo);
 
         $proximaOrdem = ($this->modulo->campos()->max('ordem') ?? 0) + 1;
 
@@ -296,6 +323,35 @@ class CamposManager extends Component
         }
     }
 
+    /**
+     * modo=tabela só faz sentido em cima de tipo=numero e só num módulo
+     * papel=catalogo -- é o OPOSTO de rastreia_atual/orcamento (que
+     * exigem papel=ficha): uma tabela de progressão é propriedade do
+     * ITEM DE CATÁLOGO (ex: espaços de magia por nível de uma Classe),
+     * não um atributo pessoal da ficha do jogador. Estruturalmente já
+     * impossível de coexistir com os outros modos (colunas `tipo`/`papel`
+     * mutuamente exclusivas), mas ainda dá uma mensagem clara em vez de
+     * um erro confuso mais adiante.
+     */
+    protected function validarModoTabela(string $propModo, string $modo, string $tipo): void
+    {
+        if ($modo !== Campo::MODO_TABELA) {
+            return;
+        }
+
+        if ($tipo !== Campo::TIPO_NUMERO) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                $propModo => 'Modo Tabela só é válido para campos do tipo Número.',
+            ]);
+        }
+
+        if (! $this->modulo->ehCatalogo()) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                $propModo => 'Modo Tabela só é válido em módulos de catálogo (ex: uma Classe) -- é uma propriedade do item, não da ficha do jogador.',
+            ]);
+        }
+    }
+
     protected function parseOpcoes(string $texto): array
     {
         return collect(explode(',', $texto))
@@ -336,7 +392,7 @@ class CamposManager extends Component
             'editNome' => ['required', 'string', 'min:2', 'max:80'],
             'editTipo' => ['required', 'in:texto,numero,lista,booleano,dado,referencia'],
             'editReferenciaModuloId' => ['required_if:editTipo,referencia', 'nullable', 'exists:modulos,id'],
-            'editModo' => ['required', 'in:livre,formula,orcamento'],
+            'editModo' => ['required', 'in:livre,formula,orcamento,tabela'],
             'editFormula' => ['required_if:editModo,formula', 'nullable', 'string', 'max:'.FormulaCampo::MAX_EXPRESSAO_LENGTH],
             'editOrcamentoMaximo' => ['required_if:editModo,orcamento', 'nullable', 'integer', 'min:1'],
             'editOrcamentoCampoCustoId' => ['required_if:editModo,orcamento', 'nullable', 'integer'],
@@ -356,6 +412,7 @@ class CamposManager extends Component
         $this->validarQuantificavel(
             'editQuantificavel', $this->editQuantificavel, $this->editTipo, $this->editMultiplo, $this->editModo, $this->editandoId,
         );
+        $this->validarModoTabela('editModo', $this->editModo, $this->editTipo);
 
         $campo = $this->modulo->campos()->findOrFail($this->editandoId);
 
@@ -434,6 +491,11 @@ class CamposManager extends Component
             'variaveisDisponiveis' => $this->escopoFormula()
                 ->map(fn (Campo $c) => ['nome' => $c->nome, 'slug' => FormulaCampo::normalizarNome($c->nome)])
                 ->values(),
+            // slugs de campo modo=tabela do sistema -- só ficam resolvíveis
+            // se a ficha tiver escolhido o conteúdo correspondente (ver
+            // Ficha::variaveisDeTabelaPorNivel()), por isso é um hint à
+            // parte de variaveisDisponiveis, não incluído nela.
+            'slugsTabelaDoSistema' => $this->slugsTabelaDoSistema(),
             // campos tipo=numero do módulo escolhido como "referencia_modulo_id"
             // (no form de adicionar/editar, respectivamente) -- candidatos a
             // guardar o custo de cada item, pro select de orcamento_campo_custo_id.

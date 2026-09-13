@@ -1248,3 +1248,248 @@ test('campo referencia multiplo comum sem quantificavel continua salvando lista 
     $salvo = json_decode(FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $campo->id)->first()->valor, true);
     expect($salvo)->toBe([$bola->id]);
 });
+
+// ── Campo::modo=tabela (Gap 3 -- progressão por nível) ──────────────────────
+
+test('criador cria campo modo tabela num modulo catalogo', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']); // papel=catalogo (padrão)
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $classes])
+        ->set('novoNome', 'Espaços de Magia Nível 1')
+        ->set('novoTipo', 'numero')
+        ->set('novoModo', 'tabela')
+        ->call('adicionar')
+        ->assertHasNoErrors();
+
+    expect(Campo::where('modulo_id', $classes->id)->first()->ehTabela())->toBeTrue();
+});
+
+test('modo tabela exige tipo numero', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $classes])
+        ->set('novoNome', 'Descrição')
+        ->set('novoTipo', 'texto')
+        ->set('novoModo', 'tabela')
+        ->call('adicionar')
+        ->assertHasErrors('novoModo');
+
+    expect(Campo::where('modulo_id', $classes->id)->count())->toBe(0);
+});
+
+test('modo tabela nao vale em modulo papel=ficha', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->set('novoNome', 'Vida')
+        ->set('novoTipo', 'numero')
+        ->set('novoModo', 'tabela')
+        ->call('adicionar')
+        ->assertHasErrors('novoModo');
+
+    expect(Campo::where('modulo_id', $atributos->id)->count())->toBe(0);
+});
+
+test('item de catalogo com campo tabela grava mapa nivel=>valor em data_json', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $espacos = Campo::create([
+        'modulo_id' => $classes->id, 'nome' => 'Espaços de Magia Nível 1', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'tabela',
+    ]);
+    $this->actingAs($criadorUser);
+
+    $this->post(route('criador.sistemas.modulos.conteudos.store', [$sistema, $classes]), [
+        'nome' => 'Mago', 'visibilidade' => 'publico',
+        'campos' => [$espacos->id => '1:2, 3:3, 5:4'],
+    ])->assertSessionHasNoErrors();
+
+    $conteudo = ModuloConteudo::where('nome', 'Mago')->first();
+    expect($conteudo->data_json[$espacos->id])->toEqual([1 => 2.0, 3 => 3.0, 5 => 4.0]);
+
+    // tela "Ver" precisa mostrar a tabela sem quebrar (campo-valor.blade.php).
+    $this->get(route('criador.sistemas.modulos.conteudos.show', [$sistema, $classes, $conteudo]))
+        ->assertOk()
+        ->assertSee('1:2, 3:3, 5:4');
+});
+
+test('salvar item de catalogo com tabela malformada falha com mensagem clara em vez de gravar valor errado', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $espacos = Campo::create([
+        'modulo_id' => $classes->id, 'nome' => 'Espaços de Magia Nível 1', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'tabela',
+    ]);
+    $this->actingAs($criadorUser);
+
+    $this->post(route('criador.sistemas.modulos.conteudos.store', [$sistema, $classes]), [
+        'nome' => 'Mago', 'visibilidade' => 'publico',
+        'campos' => [$espacos->id => 'lixo sem sentido'],
+    ])->assertSessionHasErrors('campos');
+
+    expect(ModuloConteudo::where('nome', 'Mago')->exists())->toBeFalse();
+});
+
+test('ficha resolve valor de tabela por nivel via formula', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $espacos = Campo::create([
+        'modulo_id' => $classes->id, 'nome' => 'Espaços de Magia Nível 1', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'tabela',
+    ]);
+    $mago = ModuloConteudo::create([
+        'modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Mago', 'visibilidade' => 'publico',
+        'data_json' => [$espacos->id => [1 => 2.0, 3 => 3.0, 5 => 4.0]],
+    ]);
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $espacosFicha = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Espaços Disponíveis', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'formula', 'formula' => 'espacos_de_magia_nivel_1', 'formula_travada' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($mago->id, ['level' => 2]);
+    $this->actingAs($jogadorUser);
+
+    // nível 2 -- entre a chave 1 (valor 2) e a chave 3 -- segura em 2.
+    expect(Livewire::test(FichaEditor::class, ['ficha' => $ficha])->viewData('valoresFormulaCalculados')[$espacosFicha->id])->toBe(2.0);
+
+    $ficha->conteudos()->updateExistingPivot($mago->id, ['level' => 3]);
+    // unsetRelation -- Livewire::test() reusa a MESMA instância de $ficha
+    // passada, e "conteudos" já ficou em cache da chamada anterior; sem
+    // isso o segundo Livewire::test() enxergaria o pivot ANTIGO (nível 2),
+    // não o valor recém-atualizado -- um artefato só deste teste reusar a
+    // mesma instância, não um bug de produção (uma requisição de verdade
+    // sempre busca a Ficha do zero).
+    $ficha->unsetRelation('conteudos');
+    expect(Livewire::test(FichaEditor::class, ['ficha' => $ficha])->viewData('valoresFormulaCalculados')[$espacosFicha->id])->toBe(3.0);
+});
+
+test('ficha soma tabela por nivel entre conteudos que usam o mesmo campo (multiclasse)', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $espacos = Campo::create([
+        'modulo_id' => $classes->id, 'nome' => 'Espaços de Magia Nível 1', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'tabela',
+    ]);
+    $mago = ModuloConteudo::create([
+        'modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Mago', 'visibilidade' => 'publico',
+        'data_json' => [$espacos->id => [1 => 2.0, 3 => 3.0]],
+    ]);
+    $bruxo = ModuloConteudo::create([
+        'modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Bruxo', 'visibilidade' => 'publico',
+        'data_json' => [$espacos->id => [1 => 1.0, 2 => 2.0]],
+    ]);
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $espacosFicha = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Espaços Disponíveis', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'formula', 'formula' => 'espacos_de_magia_nivel_1', 'formula_travada' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($mago->id, ['level' => 3]); // 3.0
+    $ficha->conteudos()->attach($bruxo->id, ['level' => 2]); // 2.0
+    $this->actingAs($jogadorUser);
+
+    expect(Livewire::test(FichaEditor::class, ['ficha' => $ficha])->viewData('valoresFormulaCalculados')[$espacosFicha->id])->toBe(5.0);
+});
+
+test('dois campos tabela de modulos diferentes com o mesmo nome normalizado nao sao somados', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $talentos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Talentos']);
+    $bonusClasse = Campo::create(['modulo_id' => $classes->id, 'nome' => 'Bônus', 'tipo' => 'numero', 'ordem' => 1, 'modo' => 'tabela']);
+    $bonusTalento = Campo::create(['modulo_id' => $talentos->id, 'nome' => 'Bônus', 'tipo' => 'numero', 'ordem' => 1, 'modo' => 'tabela']);
+
+    $mago = ModuloConteudo::create([
+        'modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Mago', 'visibilidade' => 'publico',
+        'data_json' => [$bonusClasse->id => [1 => 5.0]],
+    ]);
+    $duro = ModuloConteudo::create([
+        'modulo_id' => $talentos->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Durão', 'visibilidade' => 'publico',
+        'data_json' => [$bonusTalento->id => [1 => 10.0]],
+    ]);
+
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $usaBonus = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Usa Bônus', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'formula', 'formula' => 'bonus', 'formula_travada' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($mago->id, ['level' => 1]);
+    $ficha->conteudos()->attach($duro->id, ['level' => 1]);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha]);
+
+    // nem 5.0, nem 10.0, nem 15.0 -- o nome é ambíguo entre dois Campos
+    // DIFERENTES, então fica de fora do mapa e vira erro de campo
+    // desconhecido, nunca um valor calculado por coincidência de nome.
+    expect($editor->viewData('errosFormula')[$usaBonus->id])->toContain('desconhecido');
+});
+
+test('variavel embutida nivel sempre vence um campo tabela cujo nome tambem normaliza pra nivel', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $campoNivel = Campo::create(['modulo_id' => $classes->id, 'nome' => 'Nível', 'tipo' => 'numero', 'ordem' => 1, 'modo' => 'tabela']);
+    $guerreiro = ModuloConteudo::create([
+        'modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Guerreiro', 'visibilidade' => 'publico',
+        'data_json' => [$campoNivel->id => [1 => 99.0]], // se isso vencesse, a fórmula abaixo daria 100
+    ]);
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $usaNivel = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Usa Nível', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'formula', 'formula' => 'nivel + 1', 'formula_travada' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($guerreiro->id, ['level' => 3]);
+    $this->actingAs($jogadorUser);
+
+    // nivel embutido (nível total = 3) + 1 = 4 -- não 99 + 1.
+    expect(Livewire::test(FichaEditor::class, ['ficha' => $ficha])->viewData('valoresFormulaCalculados')[$usaNivel->id])->toBe(4.0);
+});
+
+test('conteudo sem nivel proprio usa o nivel total da ficha como fallback pra tabela', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $racas = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'racas']);
+    $bonusRacial = Campo::create(['modulo_id' => $racas->id, 'nome' => 'Bônus Racial', 'tipo' => 'numero', 'ordem' => 1, 'modo' => 'tabela']);
+
+    $guerreiro = ModuloConteudo::create(['modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Guerreiro', 'visibilidade' => 'publico']);
+    $anao = ModuloConteudo::create([
+        'modulo_id' => $racas->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Anão', 'visibilidade' => 'publico',
+        'data_json' => [$bonusRacial->id => [1 => 1.0, 5 => 2.0]],
+    ]);
+
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $usaBonus = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Usa Bônus Racial', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'formula', 'formula' => 'bonus_racial', 'formula_travada' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($guerreiro->id, ['level' => 5]); // nível TOTAL da ficha = 5
+    // 'level' explicitamente null -- mesmo formato que FichaEditor::
+    // adicionarConteudo() grava quando nenhum nível é digitado (attach()
+    // sem nenhum array de pivot deixaria a coluna de fora do INSERT e o
+    // DEFAULT(1) do banco entraria em ação, o que não é o caso real de
+    // "sem nível" que queremos testar aqui).
+    $ficha->conteudos()->attach($anao->id, ['level' => null]);
+    $this->actingAs($jogadorUser);
+
+    // nível total = 5 -- bate a chave 5 da tabela racial (2.0), não a chave 1.
+    expect(Livewire::test(FichaEditor::class, ['ficha' => $ficha])->viewData('valoresFormulaCalculados')[$usaBonus->id])->toBe(2.0);
+});

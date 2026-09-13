@@ -688,6 +688,103 @@ campanha dele.
 
 ---
 
+## 2026-09-12 -- `Campo.modo=tabela` (progressão por nível)
+
+**O que mudou:** novo valor de `modo` = `'tabela'` (sem migration --
+`modo` é uma coluna `string` livre, não enum). Válido SÓ em `tipo=numero`
+dentro de um módulo `papel=catalogo` -- o OPOSTO de `rastreia_atual`/
+`orcamento` (que exigem `papel=ficha`): uma tabela de progressão é
+propriedade do ITEM DE CATÁLOGO (ex: espaços de magia do Mago por nível),
+não um atributo pessoal da ficha. `Campo::ehTabela()`, `validarModoTabela()`
+(mesmo padrão de `validarRastreiaAtual()`).
+
+O valor de um campo `tabela` deixa de ser um número solto e passa a ser um
+MAPA `{"nível":"valor"}` guardado em `ModuloConteudo.data_json[campo_id]`
+(ex: `{"1":2,"3":3,"5":4}`) -- função DEGRAU: o valor num nível qualquer é
+o da maior chave ≤ esse nível (sobe no nível definido, segura até o
+próximo), não precisa preencher todo nível. O Criador digita como texto
+simples `"1:2, 3:3, 5:4"` (mesmo espírito minimalista da lista de opções
+de `tipo=lista`), parseado por `App\Support\TabelaPorNivel::parse()`
+(nova classe pura, mesmo estilo de `FormulaCampo`/`RolagemDados`) em
+`ConteudoController::montarDataJson()` -- ANTES do `match($campo->tipo)`
+existente, senão o texto bruto cairia no branch `'numero' => (float)
+$valor` e o PHP converteria silenciosamente pra `1.0`, corrompendo a
+tabela sem erro nenhum. Erro de sintaxe vira `ValidationException` clara,
+mesmo padrão de fórmula inválida.
+
+**Exposição pra fórmulas da ficha:** `Ficha::variaveisDeTabelaPorNivel()`
+(nova) resolve, pra cada conteúdo escolhido pela ficha, o valor de cada
+campo `modo=tabela` do módulo dele no nível DESSE conteúdo
+(`pivot->level`, o próprio nível da classe -- multiclasse; sem nível
+próprio, ex. uma raça, usa o nível TOTAL da ficha como fallback) e expõe
+sob o nome normalizado do Campo, junto de `nivel` no terceiro parâmetro
+(`variaveisEspeciais`) de `ResolvedorFormulaCampos::resolver()` -- uma
+fórmula na ficha (ex: "Espaços Disponíveis") referencia
+`espacos_de_magia_nivel_1` como se fosse um nome embutido qualquer.
+`nivel` é atribuído POR ÚLTIMO na mesclagem, sempre vence mesmo se um
+campo tabela normalizar pro mesmo nome por acidente.
+
+**Soma só quando é o MESMO Campo, nunca por coincidência de nome (bug
+real evitado antes de existir):** multiclasse soma os valores de dois
+CONTEÚDOS diferentes que preenchem o MESMO `campo_id` (ex: Mago 3 + Bruxo
+2, ambos do módulo "Classes", ambos com o campo "Espaços de Magia Nível
+1"). Mas dois Campos DIFERENTES (ids diferentes, de módulos diferentes)
+que só coincidem no nome normalizado (ex: "Bônus" em Classes E "Bônus" em
+Talentos) NÃO são somados -- ficam de fora do mapa, e uma fórmula que
+referenciar esse nome cai no erro normal de "campo desconhecido" em vez
+de somar dois valores sem relação nenhuma por acaso do nome. Coberto por
+teste dedicado, não só comentário.
+
+**Fail-loud, não silencioso:** um campo `modo=tabela` guarda um ARRAY, não
+um escalar -- `ResolvedorFormulaCampos::resolver()` passou a excluir
+explicitamente campo tabela do universo resolvível por nome (mesmo filtro
+que já existia pra `tipo`), senão uma fórmula que o referenciasse
+diretamente (ex: no mesmo módulo de catálogo, via `calcularCamposFormula()`)
+passaria pelo `is_numeric()` de `valorBruto()` e resolveria pra `0.0`
+silenciosamente em vez de dar erro claro. Mesma exclusão no hint
+"nomes disponíveis" de `CamposManager`; um hint SEPARADO ("também
+disponível, se a ficha tiver escolhido o conteúdo") lista os nomes de
+tabela do sistema, já que só ficam resolvíveis condicionalmente.
+
+**Dois arquivos corrigidos de carona** (achados numa revisão de design
+antes do código, não depois): `campo-valor.blade.php` (tela "Ver" de um
+item de catálogo) ganhou um branch pra tabela -- sem isso, mostrar um item
+com campo tabela quebraria tentando converter array pra string.
+`MesaVirtualBoard::salvarToken()` e o painel de edição de token "criatura"
+passaram a IGNORAR campo tabela (token não tem "nível" pra resolver a
+tabela) -- sem isso, `(float)` num array vira `1.0` sem erro nenhum no
+PHP, corrompendo a tabela do item na primeira vez que o mestre abrisse e
+salvasse aquele token.
+
+**Limitação aceita, documentada de propósito:** este trabalho NÃO tenta
+reproduzir a tabela COMBINADA de conjurador multiclasse do D&D 5e (que
+calcula um "nível de conjurador efetivo" ponderado por tipo de classe --
+uma regra bem específica daquele sistema). Soma simples por Campo é o
+comportamento genérico correto pra sistemas sem essa regra especial, e
+uma aproximação (não exata) pra D&D multiclasse com conjuradores de tipos
+diferentes -- mesma postura já usada aqui pra outras lacunas aceitas.
+Também aceita: o fallback de nível de `variaveisDeTabelaPorNivel()`
+(conteúdo sem nível próprio usa o total da ficha) é sutilmente diferente
+do fallback que `Ficha::nivel()` já usa PRA CLASSE sem nível definido
+(`?? 1`, não o total) -- os dois códigos leem o "mesmo" estado (pivot
+nulo) de formas levemente diferentes; não vale abrir uma segunda detecção
+por nome de módulo só pra unificar isso (mesma postura já aceita pro gap 4).
+
+**Por quê:** gap 3 da avaliação de suporte a d20, o maior que restava --
+o sistema de fórmula (`modo=formula` + `nivel` embutido) já resolvia a
+parte LINEAR de progressão por nível (bônus de proficiência, por
+exemplo), mas não o caso IRREGULAR (espaços de magia saltam em pontos
+específicos, não sobem numa reta) que só uma tabela de verdade resolve.
+
+**Gaps que esta mudança NÃO resolve:** a tabela combinada de conjurador
+multiclasse do D&D 5e (ver acima); "tipo de descanso" (curto vs. longo)
+continua sem existir (mesma limitação já aceita em `Campo.rastreia_atual`);
+`orcamento_maximo` continuar sendo um número fixo (não uma fórmula que
+cresce com o nível) é um gap à parte, mencionado desde a entrada de
+`Campo.modo=orcamento`, não resolvido por este trabalho.
+
+---
+
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
 Registrado aqui pra não se perder -- são lacunas reais que impedem a
@@ -696,23 +793,22 @@ plataforma de suportar um sistema d20 "de verdade" até serem endereçadas:
 1. ~~**Nenhum valor derivado/calculado.**~~ Resolvido em 2026-09-12: valor
    calculado por `Campo.modo=formula` (com comparação e `se()` desde a
    entrada mais recente) e gasto de pontos restrito por
-   `Campo.modo=orcamento` (ver as entradas acima). Progressão por
-   nível (item 3 abaixo) continua gap -- inclusive o de "orçamento que
-   cresce com o nível", que dependeria disso primeiro.
+   `Campo.modo=orcamento` (ver as entradas acima). Progressão por nível
+   (item 3 abaixo) também resolvida depois -- mas o "orçamento que cresce
+   com o nível" especificamente (orcamento_maximo virar uma fórmula, não
+   só um inteiro fixo) continua gap à parte, não resolvido ainda.
 2. ~~**Conteúdo `visibilidade=campanha` não é considerado na ficha solta.**~~
    Resolvido em 2026-09-12: `FichaEditor::visibilidadesPermitidas()` (ver
    entrada acima) -- basta a ficha ter algum vínculo `campanha_jogadores.
    ficha_id` (não precisou de FK direta em `fichas`; `visibilidade=
    campanha` nunca foi escopada por campanha específica, só por sistema).
-3. **Progressão por nível não existe** (vida ganha ao subir de nível,
-   features desbloqueadas em certo nível, espaços de magia por nível de
-   classe). Isso normalmente vive numa "tabela de progressão" por classe,
-   que não tem representação no modelo hoje. Desde 2026-09-12, `nivel`
-   (soma de todas as classes escolhidas, via `Ficha::nivel()`) já é
-   resolvível dentro de uma fórmula -- uma fórmula que dependa só do nível
-   total (ex: bônus de proficiência) já funciona; o que falta é
-   especificamente a TABELA indexada por nível/classe (PV, espaços de
-   magia), não o acesso ao nível em si.
+3. ~~**Progressão por nível não existe.**~~ Resolvido em 2026-09-12:
+   `Campo.modo=tabela` (ver entrada acima) -- um item de catálogo (ex:
+   uma Classe) define uma tabela nível→valor, exposta pra fórmulas da
+   ficha. Ressalva aceita: não reproduz a tabela COMBINADA de conjurador
+   multiclasse específica do D&D 5e -- soma simples por Campo é o padrão
+   genérico, exato pra sistemas sem essa regra especial, aproximado pra
+   esse caso específico do D&D.
 4. `Ficha::classeAtual()`/`racaAtual()` continuam identificando "qual é a
    classe/raça" só pelo **nome do módulo** (`'classes'`/`'racas'`, uma
    convenção, não uma coluna) -- funciona, mas é frágil (depende do Criador

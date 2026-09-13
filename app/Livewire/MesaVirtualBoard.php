@@ -474,6 +474,16 @@ class MesaVirtualBoard extends Component
             $atributos = [];
 
             foreach ($campos as $campo) {
+                // modo=tabela guarda um MAPA nível=>valor, não um escalar --
+                // um token não tem "nível" pra resolver a tabela, e
+                // (float) num array vira 1.0 sem erro nenhum no PHP,
+                // corrompendo o dado. Preserva o valor original em vez de
+                // tentar mostrar/editar (ver docs/decisoes-estruturais.md).
+                if ($campo->ehTabela()) {
+                    $atributos[$campo->id] = $token->atributos_json[$campo->id] ?? ($token->moduloConteudo->data_json[$campo->id] ?? null);
+                    continue;
+                }
+
                 $valor = $this->tokenEditAtributos[$campo->id] ?? null;
 
                 $atributos[$campo->id] = match ($campo->tipo) {

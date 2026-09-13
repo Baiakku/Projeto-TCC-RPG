@@ -19,15 +19,18 @@
         ];
 
         // 'formula' só aparece pra campos tipo=numero; 'orcamento' só pra
-        // tipo=referencia+multiplo DENTRO de um módulo papel=ficha (ver
-        // CamposManager::validarModoFormula()/validarModoOrcamento()) --
-        // cada bloco (adicionar/editar) monta sua própria lista filtrada
-        // a partir deste mapa completo, porque o tipo/multiplo escolhido
-        // é diferente em cada um.
+        // tipo=referencia+multiplo DENTRO de um módulo papel=ficha; 'tabela'
+        // só pra tipo=numero DENTRO de um módulo papel=catalogo -- o
+        // OPOSTO de 'orcamento' (ver CamposManager::validarModoFormula()/
+        // validarModoOrcamento()/validarModoTabela()) -- cada bloco
+        // (adicionar/editar) monta sua própria lista filtrada a partir
+        // deste mapa completo, porque o tipo/multiplo/papel do módulo é
+        // diferente em cada um.
         $modoLabelsTodos = [
             'livre'     => 'Livre (jogador digita)',
             'formula'   => 'Fórmula (calculado)',
             'orcamento' => 'Orçamento de pontos',
+            'tabela'    => 'Tabela por nível',
         ];
     @endphp
 
@@ -89,10 +92,14 @@
                             @endif
 
                             @php
-                                // 'formula' só com tipo=numero; 'orcamento' só com
+                                // 'formula' com tipo=numero em QUALQUER papel; 'tabela'
+                                // só com tipo=numero num módulo papel=catalogo (ver
+                                // validarModoTabela()); 'orcamento' só com
                                 // tipo=referencia+multiplo dentro de um módulo
-                                // papel=ficha (ver validarModoOrcamento()).
+                                // papel=ficha (ver validarModoOrcamento()) -- o oposto
+                                // de tabela.
                                 $editModoOpcoes = match (true) {
+                                    $editTipo === 'numero' && $modulo->ehCatalogo() => collect($modoLabelsTodos)->only(['livre', 'formula', 'tabela']),
                                     $editTipo === 'numero' => collect($modoLabelsTodos)->only(['livre', 'formula']),
                                     $editTipo === 'referencia' && $editMultiplo && $modulo->ehFicha() => collect($modoLabelsTodos)->only(['livre', 'orcamento']),
                                     default => null,
@@ -129,7 +136,18 @@
                                         <p class="w-full text-[.72rem] text-parchment/30">
                                             Também disponível: <code>nivel</code> (nível total do personagem, soma de todas as classes)
                                         </p>
+                                        @if ($slugsTabelaDoSistema->isNotEmpty())
+                                            <p class="w-full text-[.72rem] text-parchment/30">
+                                                E, se a ficha tiver escolhido o conteúdo correspondente: {{ $slugsTabelaDoSistema->implode(', ') }}
+                                            </p>
+                                        @endif
                                     @endif
+                                @elseif ($editModo === 'tabela')
+                                    <p class="w-full text-[.72rem] text-parchment/30">
+                                        Cada item deste módulo vai definir sua própria tabela nível→valor
+                                        (ex: espaços de magia por nível de personagem) na tela de criar/editar
+                                        o item -- não aqui na definição do campo.
+                                    </p>
                                 @elseif ($editModo === 'orcamento')
                                     <input type="number" min="1" wire:model="editOrcamentoMaximo" placeholder="Máximo de pontos (ex: 7)"
                                         class="w-full rounded border border-accent/30 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
@@ -228,6 +246,12 @@
                                 </span>
                             @endif
 
+                            @if ($campo->ehTabela())
+                                <span class="rounded-full border border-lore/25 bg-lore/10 px-2.5 py-0.5 font-heading text-[.6rem] uppercase tracking-wider text-lore/80">
+                                    Tabela por nível
+                                </span>
+                            @endif
+
                             <div class="ml-auto flex items-center gap-1.5">
                                 <button wire:click="editar({{ $campo->id }})" title="Editar"
                                     class="flex h-7 w-7 items-center justify-center rounded text-parchment/40 transition-colors hover:bg-white/5 hover:text-parchment">
@@ -298,6 +322,7 @@
 
             @php
                 $novoModoOpcoes = match (true) {
+                    $novoTipo === 'numero' && $modulo->ehCatalogo() => collect($modoLabelsTodos)->only(['livre', 'formula', 'tabela']),
                     $novoTipo === 'numero' => collect($modoLabelsTodos)->only(['livre', 'formula']),
                     $novoTipo === 'referencia' && $novoMultiplo && $modulo->ehFicha() => collect($modoLabelsTodos)->only(['livre', 'orcamento']),
                     default => null,
@@ -334,7 +359,18 @@
                         <p class="w-full text-[.72rem] text-parchment/30">
                             Também disponível: <code>nivel</code> (nível total do personagem, soma de todas as classes)
                         </p>
+                        @if ($slugsTabelaDoSistema->isNotEmpty())
+                            <p class="w-full text-[.72rem] text-parchment/30">
+                                E, se a ficha tiver escolhido o conteúdo correspondente: {{ $slugsTabelaDoSistema->implode(', ') }}
+                            </p>
+                        @endif
                     @endif
+                @elseif ($novoModo === 'tabela')
+                    <p class="w-full text-[.72rem] text-parchment/30">
+                        Cada item deste módulo vai definir sua própria tabela nível→valor
+                        (ex: espaços de magia por nível de personagem) na tela de criar/editar
+                        o item -- não aqui na definição do campo.
+                    </p>
                 @elseif ($novoModo === 'orcamento')
                     <input type="number" min="1" wire:model="novoOrcamentoMaximo" placeholder="Máximo de pontos (ex: 7)"
                         class="w-full rounded border border-accent/25 bg-white/[.04] px-3 py-2 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">

@@ -1491,3 +1491,38 @@ test('ficha excluida depois de virar token nao quebra a mesa', function () {
 
     $mesa->call('abrirToken', $token->id)->assertOk();
 });
+
+// ── Campo::modo=tabela num token "criatura" (Gap 3) ─────────────────────────
+
+test('token criatura com campo modo=tabela nao corrompe o valor ao abrir e salvar', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $modulo = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Classes']);
+    $campoVida = Campo::create(['modulo_id' => $modulo->id, 'nome' => 'Vida', 'tipo' => 'numero', 'ordem' => 1]);
+    $campoTabela = Campo::create([
+        'modulo_id' => $modulo->id, 'nome' => 'Espaços de Magia Nível 1', 'tipo' => 'numero', 'ordem' => 2,
+        'modo' => 'tabela',
+    ]);
+    $tabelaOriginal = [1 => 2.0, 3 => 3.0];
+    $goblin = ModuloConteudo::create([
+        'modulo_id' => $modulo->id, 'criador_id' => $campanha->sistema->criador_id, 'nome' => 'Mago Goblin',
+        'visibilidade' => 'publico', 'data_json' => [$campoVida->id => 7.0, $campoTabela->id => $tabelaOriginal],
+    ]);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+    $mesa->set('novoTokenTipo', 'criatura')->set('novoTokenConteudoId', $goblin->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    // o campo tabela não deve aparecer no painel editável do token --
+    // ver o @continue($campo->ehTabela()) no blade.
+    $mesa->call('abrirToken', $token->id)->assertOk()->assertDontSee('Espaços de Magia Nível 1');
+
+    // edita só o campo "Vida" de verdade e salva -- o campo tabela precisa
+    // continuar intacto (não virar 1.0, que é o que (float) num array
+    // daria silenciosamente sem a exclusão em salvarToken()).
+    $mesa->set("tokenEditAtributos.{$campoVida->id}", 3)->call('salvarToken');
+
+    expect((float) $token->fresh()->atributos_json[$campoVida->id])->toBe(3.0)
+        ->and($token->fresh()->atributos_json[$campoTabela->id])->toEqual($tabelaOriginal);
+});

@@ -8,6 +8,13 @@
     <div class="mt-0.5 text-[.95rem] text-parchment/80">
         @if ($campo->tipo === 'booleano')
             <span class="{{ $valor ? 'text-emerald-300' : 'text-parchment/30' }}">{{ $valor ? 'Sim' : 'Não' }}</span>
+        @elseif ($campo->tipo === 'numero' && $campo->modo === 'tabela')
+            @php $tabelaFormatada = \App\Support\TabelaPorNivel::formatar((array) $valor); @endphp
+            @if ($tabelaFormatada === '')
+                <span class="italic text-parchment/25">— não preenchido —</span>
+            @else
+                <span class="font-mono">{{ $tabelaFormatada }}</span>
+            @endif
         @elseif ($campo->tipo === 'referencia')
             @php
                 $idsReferenciados = array_filter((array) $valor);
