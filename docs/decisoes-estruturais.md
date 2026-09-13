@@ -646,6 +646,48 @@ sempre precisam contar munição, poções, materiais componentes etc.
 
 ---
 
+## 2026-09-12 -- Ficha vinculada a campanha enxerga conteúdo `visibilidade=campanha`
+
+**O que mudou:** nenhuma migration -- `Ficha::campanhas()` (belongsToMany
+via `campanha_jogadores`) já existia e nunca tinha sido usada pra isso.
+`FichaEditor` ganhou `visibilidadesPermitidas(): array`: `[PUBLICO]`
+sempre, mais `CAMPANHA` quando `$this->ficha->campanhas()->exists()` --
+ou seja, quando a ficha tem PELO MENOS UM vínculo `campanha_jogadores.
+ficha_id` preenchido, não importa qual campanha especificamente. Os três
+lugares que antes filtravam só `visibilidade=publico` (`adicionarConteudo()`,
+o loop de `conteudosDisponiveisPorModulo` e o de `opcoesReferenciaPorCampo`
+em `render()`) passaram a usar `whereIn('visibilidade',
+$this->visibilidadesPermitidas())`. `privado` nunca entra nessa lista --
+continua exclusivo do Criador/Mestre.
+
+**Por que não importa QUAL campanha especificamente:** `modulo_conteudos`
+não tem (e nunca teve) uma coluna `campanha_id` -- confirmado na migration
+original (`enum('visibilidade', ['privado','campanha','publico'])`, sem
+mais nada). `visibilidade=campanha` sempre significou "visível pra
+qualquer campanha rodando este sistema", não "visível só pra ESTA
+campanha específica" -- é a mesma leitura que `MesaVirtualBoard::
+conteudosDisponiveis()` já fazia pro mestre desde antes desta mudança
+(`whereIn('visibilidade', [PUBLICO, CAMPANHA])`, escopado só por sistema).
+Então "a ficha está em alguma campanha" já é suficiente -- não precisa
+descobrir MAIS NADA sobre qual campanha, porque o dado não existe pra
+descobrir.
+
+**Fichas em mais de uma campanha:** nada no schema impede isso hoje
+(`campanha_jogadores` não tem `unique` em `ficha_id` nem em
+`campanha_id`+`jogador_id`, e `ficha_id` é nullable) -- não é uma decisão
+nova desta mudança, é o que já existia. `visibilidadesPermitidas()` não
+precisa se importar com QUANTAS campanhas a ficha está vinculada, só que
+está em pelo menos uma (mesmo raciocínio do parágrafo acima: visibilidade
+não é por-campanha, é por-sistema).
+
+**Por quê:** gap 2 da avaliação de suporte a d20 -- uma ficha "solta" (sem
+estar numa campanha) só via conteúdo público; itens que um Mestre queria
+liberar só pra sua mesa (`visibilidade=campanha`) ficavam inacessíveis
+pro jogador escolher na própria ficha, mesmo já fazendo parte da
+campanha dele.
+
+---
+
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
 Registrado aqui pra não se perder -- são lacunas reais que impedem a
@@ -657,10 +699,11 @@ plataforma de suportar um sistema d20 "de verdade" até serem endereçadas:
    `Campo.modo=orcamento` (ver as entradas acima). Progressão por
    nível (item 3 abaixo) continua gap -- inclusive o de "orçamento que
    cresce com o nível", que dependeria disso primeiro.
-2. **Conteúdo `visibilidade=campanha` não é considerado na ficha solta** --
-   só dá pra escolher `publico`. Precisa decidir como a ficha "sabe" de qual
-   campanha ela é (hoje isso só existe como um vínculo posterior via
-   `campanha_jogadores.ficha_id`, não uma FK direta em `fichas`).
+2. ~~**Conteúdo `visibilidade=campanha` não é considerado na ficha solta.**~~
+   Resolvido em 2026-09-12: `FichaEditor::visibilidadesPermitidas()` (ver
+   entrada acima) -- basta a ficha ter algum vínculo `campanha_jogadores.
+   ficha_id` (não precisou de FK direta em `fichas`; `visibilidade=
+   campanha` nunca foi escopada por campanha específica, só por sistema).
 3. **Progressão por nível não existe** (vida ganha ao subir de nível,
    features desbloqueadas em certo nível, espaços de magia por nível de
    classe). Isso normalmente vive numa "tabela de progressão" por classe,

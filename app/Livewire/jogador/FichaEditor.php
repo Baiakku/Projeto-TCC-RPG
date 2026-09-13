@@ -337,10 +337,23 @@ class FichaEditor extends Component
     // ── conteúdos escolhidos (módulos papel=catalogo) ───────────────────────
 
     /**
-     * Só deixa escolher itens PÚBLICOS do catálogo -- "privado"/"campanha"
-     * são do criador/mestre, o jogador comum (fora do fluxo de sessão) não
-     * tem como saber se pode ver aqueles. Ver docs/decisoes-estruturais.md.
+     * PÚBLICO sempre; CAMPANHA também, quando esta ficha estiver vinculada a
+     * alguma campanha (`Ficha::campanhas()`, via `campanha_jogadores.
+     * ficha_id`) -- só assim o jogador tem contexto pra "ver" aquele
+     * conteúdo. `visibilidade=campanha` não é escopado por uma campanha
+     * ESPECÍFICA no schema (não existe `modulo_conteudos.campanha_id`,
+     * confirmado na migration) -- é "visível a qualquer campanha rodando
+     * este sistema", mesma leitura que `MesaVirtualBoard::
+     * conteudosDisponiveis()` já faz pro mestre. `privado` nunca aparece
+     * aqui -- é exclusivo do Criador/Mestre. Ver docs/decisoes-estruturais.md.
      */
+    protected function visibilidadesPermitidas(): array
+    {
+        return $this->ficha->campanhas()->exists()
+            ? [ModuloConteudo::VISIBILIDADE_PUBLICO, ModuloConteudo::VISIBILIDADE_CAMPANHA]
+            : [ModuloConteudo::VISIBILIDADE_PUBLICO];
+    }
+
     public function adicionarConteudo(int $moduloId): void
     {
         $conteudoId = $this->novoConteudoId[$moduloId] ?? null;
@@ -350,7 +363,7 @@ class FichaEditor extends Component
         }
 
         $modulo = $this->ficha->sistema->modulos()->where('papel', Modulo::PAPEL_CATALOGO)->findOrFail($moduloId);
-        $conteudo = $modulo->conteudos()->where('visibilidade', ModuloConteudo::VISIBILIDADE_PUBLICO)->findOrFail($conteudoId);
+        $conteudo = $modulo->conteudos()->whereIn('visibilidade', $this->visibilidadesPermitidas())->findOrFail($conteudoId);
 
         if (! $this->ficha->conteudos()->where('modulo_conteudo_id', $conteudo->id)->exists()) {
             $nivel = $this->novoNivel[$moduloId] ?? null;
@@ -381,13 +394,14 @@ class FichaEditor extends Component
         $modulosCatalogo = $this->modulosCatalogo();
 
         $fichaConteudosPorModulo = $this->ficha->conteudos()->orderBy('nome')->get()->groupBy('modulo_id');
+        $visibilidadesPermitidas = $this->visibilidadesPermitidas();
 
         $conteudosDisponiveisPorModulo = [];
         foreach ($modulosCatalogo as $modulo) {
             $jaEscolhidosIds = ($fichaConteudosPorModulo[$modulo->id] ?? collect())->pluck('id');
 
             $conteudosDisponiveisPorModulo[$modulo->id] = $modulo->conteudos()
-                ->where('visibilidade', ModuloConteudo::VISIBILIDADE_PUBLICO)
+                ->whereIn('visibilidade', $visibilidadesPermitidas)
                 ->whereNotIn('id', $jaEscolhidosIds)
                 ->orderBy('nome')
                 ->get(['id', 'nome']);
@@ -404,7 +418,7 @@ class FichaEditor extends Component
             foreach ($modulo->campos as $campo) {
                 if ($campo->tipo === Campo::TIPO_REFERENCIA && $campo->referencia_modulo_id) {
                     $opcoes = ModuloConteudo::where('modulo_id', $campo->referencia_modulo_id)
-                        ->where('visibilidade', ModuloConteudo::VISIBILIDADE_PUBLICO)
+                        ->whereIn('visibilidade', $visibilidadesPermitidas)
                         ->orderBy('nome')
                         ->get(['id', 'nome', 'data_json']);
 

@@ -3,6 +3,8 @@
 use App\Livewire\Criador\CamposManager;
 use App\Livewire\Criador\ModulosIndex;
 use App\Livewire\Jogador\FichaEditor;
+use App\Models\Campanha;
+use App\Models\CampanhaJogador;
 use App\Models\Campo;
 use App\Models\Ficha;
 use App\Models\FichaCampo;
@@ -288,6 +290,108 @@ test('jogador nao consegue adicionar conteudo privado de outro criador na ficha'
         ->toThrow(\Illuminate\Database\Eloquent\ModelNotFoundException::class);
 
     expect($ficha->conteudos()->where('modulo_conteudo_id', $secreto->id)->exists())->toBeFalse();
+});
+
+// ── Conteúdo visibilidade=campanha na ficha vinculada (Gap 2) ───────────────
+
+/**
+ * Vincula $ficha a uma nova Campanha (criando o mestre e a campanha) via
+ * CampanhaJogador.ficha_id -- o único jeito que uma ficha "sabe" de qual
+ * campanha ela é hoje (não existe FK direta em fichas). Ver Ficha::
+ * campanhas() e FichaEditor::visibilidadesPermitidas().
+ */
+function vincularFichaAUmaCampanha(Ficha $ficha): Campanha
+{
+    $mestreUser = User::factory()->create();
+    $campanha = Campanha::create([
+        'mestre_id' => $mestreUser->mestre->id,
+        'sistema_id' => $ficha->sistema_id,
+        'nome' => 'Campanha Teste',
+        'status' => Campanha::STATUS_ATIVA,
+    ]);
+
+    CampanhaJogador::create([
+        'campanha_id' => $campanha->id,
+        'jogador_id' => $ficha->jogador_id,
+        'ficha_id' => $ficha->id,
+    ]);
+
+    return $campanha;
+}
+
+test('ficha sem campanha vinculada nao ve conteudo visibilidade=campanha', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Classes']);
+    $daCampanha = ModuloConteudo::create(['modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Herdeiro do Reino', 'visibilidade' => 'campanha']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->assertDontSee('Herdeiro do Reino');
+
+    $editor->set("novoConteudoId.{$classes->id}", $daCampanha->id);
+    expect(fn () => $editor->call('adicionarConteudo', $classes->id))
+        ->toThrow(\Illuminate\Database\Eloquent\ModelNotFoundException::class);
+});
+
+test('ficha vinculada a uma campanha consegue adicionar conteudo visibilidade=campanha', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Classes']);
+    $daCampanha = ModuloConteudo::create(['modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Herdeiro do Reino', 'visibilidade' => 'campanha']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    vincularFichaAUmaCampanha($ficha);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->assertSee('Herdeiro do Reino')
+        ->set("novoConteudoId.{$classes->id}", $daCampanha->id)
+        ->call('adicionarConteudo', $classes->id);
+
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $daCampanha->id)->exists())->toBeTrue();
+});
+
+test('conteudo privado continua bloqueado mesmo com ficha vinculada a uma campanha', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Classes']);
+    $secreto = ModuloConteudo::create(['modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Homebrew Secreto', 'visibilidade' => 'privado']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    vincularFichaAUmaCampanha($ficha);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->assertDontSee('Homebrew Secreto');
+
+    $editor->set("novoConteudoId.{$classes->id}", $secreto->id);
+    expect(fn () => $editor->call('adicionarConteudo', $classes->id))
+        ->toThrow(\Illuminate\Database\Eloquent\ModelNotFoundException::class);
+
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $secreto->id)->exists())->toBeFalse();
+});
+
+test('campo tipo referencia na propria ficha tambem enxerga opcoes visibilidade=campanha quando vinculada', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $divindades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Divindades']);
+    $campo = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Divindade', 'tipo' => 'referencia',
+        'referencia_modulo_id' => $divindades->id, 'multiplo' => false, 'ordem' => 1,
+    ]);
+    $daCampanha = ModuloConteudo::create(['modulo_id' => $divindades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Deus Esquecido', 'visibilidade' => 'campanha']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    vincularFichaAUmaCampanha($ficha);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha]);
+
+    expect($editor->viewData('opcoesReferenciaPorCampo')[$campo->id]->pluck('id'))->toContain($daCampanha->id);
 });
 
 test('outro jogador nao acessa o editor de ficha de quem nao e dono', function () {
