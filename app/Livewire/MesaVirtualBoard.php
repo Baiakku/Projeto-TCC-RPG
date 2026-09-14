@@ -569,16 +569,72 @@ class MesaVirtualBoard extends Component
     /**
      * NUNCA confia num campo_id solto vindo do cliente -- tem que
      * pertencer de fato aos módulos papel=ficha do SISTEMA desta ficha,
-     * senão um campo rastreia_atual de OUTRO sistema poderia poluir esta
-     * ficha com uma linha FichaCampo fantasma.
+     * senão um campo de OUTRO sistema poderia poluir esta ficha com uma
+     * linha FichaCampo fantasma (ou, no caso de rolarValorFichaToken(),
+     * vazar se um campo daquele outro sistema tem fórmula calculável).
+     *
+     * ATENÇÃO: não exige rastreia_atual de propósito -- também é usado
+     * pra rolar valores calculados (Furtividade, etc.), que nunca têm
+     * rastreia_atual. O blade não tem botão de rolar pra campo
+     * rastreia_atual, mas o backend não distingue -- rolar o "máximo" de
+     * um recurso não corrompe nada, só produz uma rolagem sem sentido se
+     * alguém forçar via wire:click manual.
      */
-    protected function campoRastreavelDaFicha(Ficha $ficha, int $campoId): Campo
+    protected function campoDaFicha(Ficha $ficha, int $campoId): Campo
     {
         $campo = $ficha->modulosFicha()->flatMap(fn ($m) => $m->campos)->firstWhere('id', $campoId);
 
-        abort_if(! $campo || ! $campo->rastreia_atual, 422);
+        abort_if(! $campo || $campo->tipo !== Campo::TIPO_NUMERO, 422);
 
         return $campo;
+    }
+
+    protected function campoRastreavelDaFicha(Ficha $ficha, int $campoId): Campo
+    {
+        $campo = $this->campoDaFicha($ficha, $campoId);
+
+        abort_if(! $campo->rastreia_atual, 422);
+
+        return $campo;
+    }
+
+    /**
+     * Rola 1d20 + o valor calculado/digitado de um campo numero QUALQUER
+     * da ficha do token "personagem" aberto (não só rastreia_atual) e
+     * posta no chat da sessão -- mesmo formato de rolarDados(), só que a
+     * notação é montada aqui em vez de vir digitada. "1d20" é a convenção
+     * de teste de d20 (não configurável por sistema nesta rodada -- ver
+     * docs/decisoes-estruturais.md).
+     */
+    public function rolarValorFichaToken(int $campoId): void
+    {
+        $token = $this->tokenPersonagemAutorizado();
+        $campo = $this->campoDaFicha($token->ficha, $campoId);
+
+        $valor = $token->ficha->maximoEfetivo($campo);
+        abort_if($valor === null, 422);
+        $valor = (int) round($valor);
+
+        // "-3" é um termo bruto válido pro regex de RolagemDados; "+-3"
+        // NÃO é -- por isso o sinal só é escrito quando $valor >= 0.
+        $expressao = '1d20'.($valor >= 0 ? '+' : '').$valor;
+        $resultado = RolagemDados::rolar($expressao);
+
+        $oculta = $this->papel === 'mestre' && $this->rolagemOculta;
+
+        // Inclui o nome do TOKEN (não só do campo) -- sem isso, o mestre
+        // rolando o atributo da ficha de OUTRO jogador apareceria no chat
+        // só como "Mestre: Furtividade: ..." sem dizer de qual personagem.
+        $mensagem = ChatMensagem::create([
+            ...$this->autorEChat(),
+            'sessao_id' => $this->sessao->id,
+            'tipo' => ChatMensagem::TIPO_ROLAGEM,
+            'texto' => "{$token->nome} — {$campo->nome}: {$resultado['formatado']}",
+            'rolagem_total' => $resultado['total'],
+            'oculta' => $oculta,
+        ]);
+
+        $this->avisarNovaMensagem($mensagem);
     }
 
     public function enviarImagemToken(): void
@@ -1340,12 +1396,8 @@ class MesaVirtualBoard extends Component
                     continue;
                 }
 
-                $maximo = ($campo->ehFormula() && $campo->formula_travada)
-                    ? ($formula['sugestoes'][$campo->id] ?? null)
-                    : (is_numeric($porCampoId[$campo->id]->valor ?? null) ? (float) $porCampoId[$campo->id]->valor : null);
-
                 $valoresPorCampo[$campo->id] = [
-                    'maximo' => $maximo,
+                    'maximo' => $ficha->maximoEfetivo($campo, $formula),
                     'atual' => $porCampoId[$campo->id]->valor_atual ?? null,
                 ];
             }

@@ -890,15 +890,110 @@ estatística base de classe são mecânicas praticamente universais em
 sistemas d20, e não tinham NENHUM caminho até uma fórmula da ficha (só
 `nivel` e campo tabela tinham).
 
-**Achados desta mesma avaliação, registrados mas NÃO implementados agora**
-(não foram pedidos): (1) a ficha e a mesa virtual continuam desconectadas
--- nenhum valor calculado na ficha tem um botão de "rolar" ligado ao
-rolador de dados do chat, o jogador precisa ler o número e digitar a
-notação manualmente; (2) nenhum antecedente/conteúdo escolhido "concede"
-treino automaticamente num campo booleano da ficha -- o jogador sempre
-marca à mão (`Treinado em X` continua 100% manual, mesmo que o
-antecedente escolhido "devesse" implicar nisso). Ambos ficam como
-candidatos pra uma próxima rodada, se pedido.
+**Achados desta mesma avaliação:** (1) a ficha e a mesa virtual continuavam
+desconectadas -- nenhum valor calculado na ficha tinha um botão de "rolar"
+ligado ao rolador de dados do chat; (2) nenhum antecedente/conteúdo
+escolhido "concedia" treino automaticamente num campo booleano da ficha.
+**Ambos resolvidos/explicados na entrada seguinte (mesmo dia).**
+
+---
+
+## 2026-09-13 -- Rolar valor da ficha na mesa + treino concedido por conteúdo escolhido
+
+Implementa os 2 achados da entrada anterior (mesmo dia).
+
+### Achado 1 -- rolar valor calculado da ficha pelo token "personagem"
+
+**O que mudou:** `Ficha::maximoEfetivo()` virou `public` e ganhou um
+segundo parâmetro opcional `?array $formula = null` (o resultado já
+calculado de `valoresFormula()`, quando quem chama já tem em mãos).
+`MesaVirtualBoard::render()` passou a chamar esse método em vez de
+duplicar a lógica ternário inline que já tinha. Novo helper
+`MesaVirtualBoard::campoDaFicha()` (valida que o campo pertence de fato a
+um módulo `papel=ficha` do sistema da ficha e é `tipo=numero`, sem exigir
+`rastreia_atual`) do qual `campoRastreavelDaFicha()` passou a derivar
+(comportamento idêntico ao de antes, só reaproveita a checagem comum).
+Nova ação `MesaVirtualBoard::rolarValorFichaToken(int $campoId)`: pega o
+`maximoEfetivo()` do campo (bruto ou calculado, tanto faz), monta
+`1d20+valor` (ou `1d20-valor` pra modificador negativo) e posta no chat
+da sessão como uma rolagem normal. Blade ganhou um botão "Rolar" ao lado
+de todo campo numérico não-`rastreia_atual` no painel do token
+"personagem" (o widget -1/+1/definir/restaurar de `rastreia_atual`
+continua sem botão de rolar -- "1d20 + vida atual" não é uma mecânica de
+jogo real).
+
+**Duas correções feitas ANTES de existir em produção (achadas numa
+revisão de design):**
+- **N+1 evitado:** sem o parâmetro `$formula`, `render()` chamando
+  `maximoEfetivo()` dentro do loop de todo campo `numero` da ficha
+  recalcularia `valoresFormula()` inteiro (que roda `modulosFicha()` +
+  `ResolvedorFormulaCampos::resolver()`) UMA VEZ POR CAMPO -- e `render()`
+  dispara a cada evento de WebSocket em QUALQUER navegador conectado
+  (token movido, névoa, chat, combate), não só na interação do próprio
+  jogador. Com o parâmetro, `render()` continua calculando `$formula` uma
+  vez só antes do loop, exatamente como já fazia.
+- **Atribuição no chat:** o texto da mensagem inclui o nome do TOKEN
+  (`"{$token->nome} — {$campo->nome}: ..."`), não só o nome do campo --
+  sem isso, o mestre abrindo o token de OUTRO jogador e rolando apareceria
+  no chat só como "Mestre: Furtividade: ..." sem dizer de qual personagem.
+
+`maximoEfetivo()` também ganhou `$this->loadMissing('campos')` como
+primeira linha -- antes dependia implicitamente do chamador já ter
+carregado `$this->campos` (verdade só de carona, via `render()` já ter
+chamado `valoresFormula()` antes). Virando API pública de verdade
+(múltiplos chamadores independentes agora), não pode mais depender disso
+-- mesmo padrão que `ajustarValorAtual()` já usa.
+
+**Convenção fixa, não configurável:** sempre `1d20 + valor` -- a própria
+plataforma se chama "Forjado em D20". Não generalizado por sistema nesta
+rodada; se precisar um dia, o ponto de extensão natural é uma
+configuração por Sistema/Campo alimentando a mesma chamada de
+`RolagemDados::rolar()`, nada aqui impede.
+
+**Onde a rolagem acontece:** só no painel do token "personagem" na mesa
+virtual -- é o único lugar com uma sessão (logo, um chat) pra postar o
+resultado. Não construído um roller separado dentro do `FichaEditor`
+(fora de sessão não tem chat nenhum pra postar).
+
+### Achado 2 -- treino concedido por conteúdo escolhido (sem código novo)
+
+**Já resolvido de graça** pela entrada anterior (mesmo dia,
+`variaveisDeConteudosEscolhidos()`): um campo booleano comum (`modo=livre`)
+num item de catálogo (ex: "Treinado em Furtividade" = true numa
+Antecedente "Criminoso") já fica resolvível por nome numa fórmula da
+ficha assim que aquele conteúdo é escolhido -- exatamente o "conceder
+treino automaticamente" que o achado descrevia. Nenhuma linha de produção
+nova; o trabalho foi travar isso com teste
+(`tests/Feature/ModuloReferenciaEFichaTest.php`) e documentar a nuance
+abaixo.
+
+**Nuance real, comportamento deliberado (não é bug):** diferente de um
+Campo de ficha de verdade (que sempre resolve pra `false`/`0.0` quando
+não marcado), uma variável vinda de conteúdo escolhido só existe no mapa
+de variáveis especiais quando ALGUM conteúdo escolhido a preenche -- se
+NENHUM conteúdo escolhido tiver esse campo, uma fórmula que o referencia
+(ex: `se(treinado_em_furtividade, 5, 0)`) dá erro de "campo desconhecido"
+em vez de silenciosamente resolver pra `false`. **Decisão: não mudar
+isso.** Fazer um nome nunca encontrado resolver pra `0.0` por padrão
+mascararia erro de digitação de verdade (Criador escreve `treinaod_em_x`
+por engano) atrás de um valor errado silencioso -- contradiz o "fail
+loud" que este projeto já mantém em `FormulaCampo`/
+`ResolvedorFormulaCampos`. O erro fica ISOLADO só no campo que usa esse
+nome (não derruba a ficha inteira) -- ficha nova sem antecedente escolhido
+mostra "Erro na fórmula" só ali até o jogador escolher um antecedente,
+depois resolve sozinho.
+
+**Limitação aceita, não implementada (não foi pedida):** combinar a
+MESMA concessão de treino vinda de DOIS módulos diferentes (ex: uma
+classe E um antecedente ambos "concedendo" o mesmo nome) não funciona --
+cai na mesma trava de ambiguidade que impede soma por coincidência de
+nome (ver entrada de `variaveisDeConteudosEscolhidos()`). Exigiria uma
+forma explícita de "isto e aquilo contam como o mesmo grant", que não
+existe.
+
+**Por quê:** conclusão dos 2 achados pendentes da rodada de avaliação
+anterior (mesmo dia) -- usuário pediu explicitamente pra implementar os
+dois.
 
 ---
 

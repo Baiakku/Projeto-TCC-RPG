@@ -1675,6 +1675,69 @@ test('dois conteudos escolhidos com o mesmo campo booleano nao dobram o valor --
     expect(Livewire::test(FichaEditor::class, ['ficha' => $ficha])->viewData('valoresFormulaCalculados')[$bonusVisao->id])->toBe(5.0);
 });
 
+// ── Treino concedido por conteudo escolhido, sem campo manual na ficha
+// ── (Achado 2 -- ja resolvido por variaveisDeConteudosEscolhidos(), estas
+// ── travam o comportamento e a nuance documentados em decisoes-estruturais).
+
+test('antecedente escolhido concede treino automaticamente -- ficha nao precisa de campo booleano proprio', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $antecedentes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Antecedentes']);
+    $treinoFurtividade = Campo::create(['modulo_id' => $antecedentes->id, 'nome' => 'Treinado em Furtividade', 'tipo' => 'booleano', 'ordem' => 1]);
+    $criminoso = ModuloConteudo::create([
+        'modulo_id' => $antecedentes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Criminoso', 'visibilidade' => 'publico',
+        'data_json' => [$treinoFurtividade->id => true],
+    ]);
+
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    // o modulo papel=ficha NUNCA tem um Campo "Treinado em Furtividade" --
+    // a fórmula só enxerga o nome porque o Criminoso foi escolhido.
+    $bonusFurtividade = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Bônus de Furtividade', 'tipo' => 'numero', 'ordem' => 1,
+        'modo' => 'formula', 'formula' => 'se(treinado_em_furtividade, 5, 0)', 'formula_travada' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($criminoso->id);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha]);
+    expect($editor->viewData('valoresFormulaCalculados')[$bonusFurtividade->id])->toBe(5.0);
+    expect($editor->viewData('errosFormula')[$bonusFurtividade->id] ?? null)->toBeNull();
+});
+
+test('sem nenhum conteudo que conceda o treino, a formula da erro isolado -- nao vira false silenciosamente', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $antecedentes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Antecedentes']);
+    $treinoFurtividade = Campo::create(['modulo_id' => $antecedentes->id, 'nome' => 'Treinado em Furtividade', 'tipo' => 'booleano', 'ordem' => 1]);
+    ModuloConteudo::create([
+        'modulo_id' => $antecedentes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Criminoso', 'visibilidade' => 'publico',
+        'data_json' => [$treinoFurtividade->id => true],
+    ]);
+
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $ok = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Força', 'tipo' => 'numero', 'ordem' => 1]);
+    $bonusFurtividade = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Bônus de Furtividade', 'tipo' => 'numero', 'ordem' => 2,
+        'modo' => 'formula', 'formula' => 'se(treinado_em_furtividade, 5, 0)', 'formula_travada' => true,
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    // ficha nova, NENHUM antecedente escolhido ainda.
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("valoresCampos.{$ok->id}", 10)
+        ->assertOk();
+
+    // erro fica ISOLADO só no campo que usa o nome ainda não concedido --
+    // não derruba os outros campos da ficha, e principalmente não vira
+    // 0.0/false silenciosamente (mascararia erro de digitação de verdade).
+    expect($editor->viewData('errosFormula')[$bonusFurtividade->id])->toContain('desconhecido');
+    expect($editor->viewData('valoresFormulaCalculados')[$bonusFurtividade->id] ?? null)->toBeNull();
+});
+
 test('resultado de campo modo formula de item de catalogo fica exposto pra formula da ficha', function () {
     [$criadorUser, $sistema] = criarSistemaComCriador();
     $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);

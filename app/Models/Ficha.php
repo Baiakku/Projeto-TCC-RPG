@@ -228,15 +228,29 @@ class Ficha extends Model
     // ── Campo::rastreia_atual (valor atual vs. máximo) ──────────────────────────
 
     /**
-     * O valor "máximo" efetivo de um campo rastreável -- fórmula travada
-     * calculada ao vivo, ou o valor bruto (digitado/fórmula destravada)
-     * salvo em FichaCampo.valor. Null quando não há nada calculável ainda
-     * (ex: fórmula quebrada, ou campo nunca preenchido).
+     * O valor "máximo" efetivo de QUALQUER campo tipo=numero -- fórmula
+     * travada calculada ao vivo, ou o valor bruto (digitado/fórmula
+     * destravada) salvo em FichaCampo.valor. Null quando não há nada
+     * calculável ainda (ex: fórmula quebrada, ou campo nunca preenchido).
+     * Público -- usado por App\Livewire\jogador\FichaEditor (rastreia_atual)
+     * e por App\Livewire\MesaVirtualBoard (painel do token "personagem" e
+     * a rolagem de um valor calculado, ver docs/decisoes-estruturais.md).
+     *
+     * $formula opcional -- quem já tem o resultado de valoresFormula() à
+     * mão (ex: MesaVirtualBoard::render(), calculando esse valor pra
+     * TODO campo numero de uma vez) passa aqui pra evitar recalcular a
+     * fórmula inteira (modulosFicha() + ResolvedorFormulaCampos::resolver())
+     * uma vez POR CAMPO -- um chamador de campo único (as ações de
+     * rastreia_atual, rolarValorFichaToken) pode simplesmente omitir.
      */
-    protected function maximoEfetivo(Campo $campo): ?float
+    public function maximoEfetivo(Campo $campo, ?array $formula = null): ?float
     {
+        $this->loadMissing('campos');
+
         if ($campo->ehFormula() && $campo->formula_travada) {
-            return $this->valoresFormula()['sugestoes'][$campo->id] ?? null;
+            $formula ??= $this->valoresFormula();
+
+            return $formula['sugestoes'][$campo->id] ?? null;
         }
 
         $bruto = $this->campos->firstWhere('campo_id', $campo->id)?->valor;

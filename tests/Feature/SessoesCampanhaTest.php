@@ -1492,6 +1492,219 @@ test('ficha excluida depois de virar token nao quebra a mesa', function () {
     $mesa->call('abrirToken', $token->id)->assertOk();
 });
 
+// ── Rolar valor calculado da ficha pelo token "personagem" (Achado 1) ──────
+
+test('rolar valor bruto (nao-formula) da ficha pelo token cria mensagem de rolagem', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $furtividade = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Furtividade', 'tipo' => 'numero', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $furtividade->id, 'valor' => '7']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)->call('rolarValorFichaToken', $furtividade->id);
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->first();
+    expect($mensagem)->not->toBeNull();
+    // 1d20 (1 a 20) + 7 -> total entre 8 e 27.
+    expect($mensagem->rolagem_total)->toBeGreaterThanOrEqual(8);
+    expect($mensagem->rolagem_total)->toBeLessThanOrEqual(27);
+    expect($mensagem->texto)->toContain($token->nome);
+    expect($mensagem->texto)->toContain('Furtividade');
+    expect($mensagem->oculta)->toBeFalse();
+});
+
+test('rolar valor calculado por formula travada com modificador negativo nao gera notacao invalida', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $destreza = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Destreza', 'tipo' => 'numero', 'ordem' => 1]);
+    $modificador = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Modificador de Destreza', 'tipo' => 'numero', 'ordem' => 2,
+        'modo' => 'formula', 'formula' => 'piso((destreza - 10) / 2)', 'formula_travada' => true,
+    ]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    // destreza 6 -> modificador (6-10)/2 = -2.
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $destreza->id, 'valor' => '6']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)->call('rolarValorFichaToken', $modificador->id);
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->first();
+    expect($mensagem)->not->toBeNull();
+    // 1d20 (1 a 20) - 2 -> total entre -1 e 18.
+    expect($mensagem->rolagem_total)->toBeGreaterThanOrEqual(-1);
+    expect($mensagem->rolagem_total)->toBeLessThanOrEqual(18);
+    // RolagemDados::rolar() só aceita "1d20-2" (termo bruto), nunca
+    // "1d20+-2" -- se rolarValorFichaToken() tivesse montado a notação
+    // errada, a chamada acima já teria lançado InvalidArgumentException
+    // em vez de chegar aqui. O formatado usa "- 2" (sinal com espaço).
+    expect($mensagem->texto)->toContain('- 2');
+    expect($mensagem->texto)->not->toContain('+-2');
+    expect($mensagem->texto)->not->toContain('+ -2');
+});
+
+test('mestre rola atributo da ficha de outro jogador pelo token e o chat mostra o nome do personagem', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $furtividade = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Furtividade', 'tipo' => 'numero', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $furtividade->id, 'valor' => '7']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)->call('rolarValorFichaToken', $furtividade->id);
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->first();
+    expect($mensagem->autor_tipo)->toBe('mestre');
+    expect($mensagem->texto)->toContain($token->nome);
+});
+
+test('mestre com modo oculto ligado rola atributo da ficha pelo token e so ele ve a mensagem', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $furtividade = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Furtividade', 'tipo' => 'numero', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $furtividade->id, 'valor' => '7']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('rolagemOculta', true)
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)->call('rolarValorFichaToken', $furtividade->id);
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->first();
+    expect($mensagem->oculta)->toBeTrue();
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->assertDontSee($mensagem->texto);
+});
+
+test('jogador nao consegue forcar rolagem oculta rolando atributo da propria ficha pelo token', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $furtividade = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Furtividade', 'tipo' => 'numero', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $furtividade->id, 'valor' => '7']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->set('rolagemOculta', true)
+        ->call('abrirToken', $token->id)
+        ->call('rolarValorFichaToken', $furtividade->id);
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->first();
+    expect($mensagem->oculta)->toBeFalse();
+});
+
+test('jogador nao rola atributo de ficha de token que nao controla adulterando tokenSelecionadoId', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $furtividade = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Furtividade', 'tipo' => 'numero', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $furtividade->id, 'valor' => '7']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $outroJogadorUser = User::factory()->create();
+    CampanhaJogador::create(['campanha_id' => $campanha->id, 'jogador_id' => $outroJogadorUser->jogador->id]);
+
+    $this->actingAs($outroJogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->set('tokenSelecionadoId', $token->id)
+        ->call('rolarValorFichaToken', $furtividade->id)
+        ->assertForbidden();
+});
+
+test('rolar campo nao-numero da ficha pelo token retorna 422', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $historia = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'História', 'tipo' => 'texto', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)
+        ->call('rolarValorFichaToken', $historia->id)
+        ->assertStatus(422);
+});
+
+test('rolar campo de outro sistema pelo token retorna 422', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+
+    $outroCriadorUser = User::factory()->create();
+    $outroSistema = Sistema::create(['criador_id' => $outroCriadorUser->criador->id, 'nome' => 'Outro Sistema', 'publico' => true]);
+    $outroModulo = Modulo::create(['sistema_id' => $outroSistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $campoAlheio = Campo::create(['modulo_id' => $outroModulo->id, 'nome' => 'Furtividade', 'tipo' => 'numero', 'ordem' => 1]);
+
+    $this->actingAs($mestreUser);
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)
+        ->call('rolarValorFichaToken', $campoAlheio->id)
+        ->assertStatus(422);
+});
+
+test('rolar valor de ficha num token criatura retorna 422', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    [$goblin, $campoVida] = criarCriaturaNoCatalogo($campanha->sistema);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'criatura')->set('novoTokenConteudoId', $goblin->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)
+        ->call('rolarValorFichaToken', $campoVida->id)
+        ->assertStatus(422);
+});
+
+test('rolar valor de ficha sem token nenhum selecionado retorna 422', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('rolarValorFichaToken', 1)
+        ->assertStatus(422);
+});
+
 // ── Campo::modo=tabela num token "criatura" (Gap 3) ─────────────────────────
 
 test('token criatura com campo modo=tabela nao corrompe o valor ao abrir e salvar', function () {
