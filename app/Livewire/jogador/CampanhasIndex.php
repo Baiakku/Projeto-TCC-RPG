@@ -39,7 +39,7 @@ class CampanhasIndex extends Component
             return;
         }
 
-        $campanha = Campanha::where('codigo', $codigo)->first();
+        $campanha = Campanha::where('codigo', strtoupper($codigo))->first();
 
         if (! $campanha) {
             $this->erroEntrar = 'Código de convite inválido.';

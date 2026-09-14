@@ -1431,6 +1431,76 @@ bugs acima como regressão direta -- e pool de dados). Suíte completa:
 
 ---
 
+## 2026-09-14 -- Revisão geral: 4 correções achadas numa varredura pontual
+
+Usuário pediu uma varredura livre por coisas melhoráveis no site
+(nenhuma feature nova pedida). Agente de pesquisa (general-purpose)
+verificou autorização, N+1, mass-assignment/SQL cru, cobertura de
+teste e gaps genéricos de d20 -- a maior parte veio limpa (autorização
+consistente em todo `mount()`/ação de Livewire; sem `dd()`/debug
+esquecido; fillable e SQL cru revisados sem achado). 4 problemas reais
+encontrados e corrigidos nesta rodada:
+
+1. **Código de convite de campanha não aceita minúsculas.**
+   `Jogador\CampanhasIndex::entrar()` fazia `Campanha::where('codigo',
+   $codigo)` com o texto exatamente como digitado, mas `Campanha`
+   sempre gera `codigo` em maiúsculas (`strtoupper(Str::random(8))`,
+   ver `booted()` do model). O fluxo irmão de colaboração em Sistema
+   (`Criador\SistemasIndex::colaborar()`) já normalizava com
+   `strtoupper()` -- inconsistência, não decisão deliberada. Corrigido
+   com `strtoupper($codigo)` na query. Sem nenhum teste cobrindo
+   `entrar()` antes disso -- é como o bug ficou parado sem ser notado;
+   `tests/Feature/EntrarCampanhaComCodigoTest.php` criado do zero (4
+   testes: minúsculas, espaços ao redor, código inválido, já
+   participante).
+
+2. **Risco de XSS armazenado nas Notas.** `NotasIndex::
+   renderizarMarkdown()` instanciava `CommonMarkConverter` sem config
+   -- por padrão o CommonMark permite HTML bruto e links
+   `javascript:`, e o resultado é renderizado com `{!! !!}` na blade.
+   Hoje é só self-XSS (toda query de `NotasIndex` filtra `autor_id =
+   Auth::id()`), mas vira XSS de verdade no dia em que notas passarem
+   a ser compartilhadas entre usuários -- config perigosa mesmo sem
+   exploração possível hoje. Corrigido passando `['html_input' =>
+   'escape', 'allow_unsafe_links' => false]` no construtor.
+
+3. **N+1 ao renderizar wikilinks nas Notas.**
+   `linkarReferenciasEntreNotas()` batia 1 query `exists()` por
+   `[[link]]` encontrado, chamada 2x por `render()` (preview +
+   destaque do backdrop de edição) -- uma nota-hub com muitos
+   backlinks pagava esse custo em QUALQUER interação que disparasse
+   `render()`, não só ao editar o conteúdo (ex: mover a nota de pasta).
+   Corrigido com `existeNotaComTitulo()`: 1 query só (todos os títulos
+   do autor, minúsculo -> existe) cacheada numa propriedade `protected`
+   (reseta sozinha a cada request novo, já que só propriedade `public`
+   é hidratada pelo Livewire entre requests) e compartilhada pelas 2
+   chamadas do mesmo `render()`. Teste novo em
+   `NotasPastasWikilinkTest.php` cobrindo o caso "link resolvido" (só
+   existia teste do caso "link quebrado" antes).
+
+4. **Exclusão sem confirmação em `ficha-editor`.** Todo outro botão
+   destrutivo do site usa `wire:confirm` (módulo, campo, token, sala,
+   pasta...) -- `removerConteudo` na ficha do jogador era o único sem,
+   um clique errado desvinculava permanentemente uma classe/raça/magia/
+   item escolhido. Corrigido com o mesmo padrão `wire:confirm` já usado
+   em todo o resto do site.
+
+**Fora desta rodada, achados mas não corrigidos (exigem decisão de
+design, não são bug):** falta de vantagem/desvantagem (`2d20`, mantém
+maior/menor) em `RolagemDados`/rolagem de token -- mecânica icônica de
+d20 sem nenhum suporte hoje, mas implementar exige decisão de notação e
+UI, não é um fix pontual; e cobertura de teste zero em
+`CatalogoItens`, `ConteudosIndex`, `ExplorarSistemas`,
+`ModulosGlobalindex`, `Mestre\CampanhasIndex` (achado 1 é evidência
+direta do custo disso). Registrados aqui pra não se perder, não
+bloqueiam nada.
+
+**Verificação:** 5 testes novos (4 de código de convite + 1 de
+wikilink resolvido). Suíte completa: 348 passed (913 assertions), sem
+regressão.
+
+---
+
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
 Registrado aqui pra não se perder -- são lacunas reais que impedem a

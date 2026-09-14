@@ -84,6 +84,7 @@
                                 wire:change="atualizarNivel({{ $conteudo->id }}, $event.target.value)"
                                 class="w-20 rounded border border-accent/25 bg-white/[.04] px-2 py-1 text-center text-[.82rem] text-parchment focus:border-accent/50 focus:outline-none">
                             <button type="button" wire:click="removerConteudo({{ $conteudo->id }})"
+                                wire:confirm="Remover &quot;{{ addslashes($conteudo->nome) }}&quot; da ficha?"
                                 class="text-[.7rem] text-parchment/35 underline decoration-dotted hover:text-ember">
                                 remover
                             </button>

@@ -138,3 +138,22 @@ test('wikilink [[nome]] cria e abre nota referenciada', function () {
     $component->call('selecionarPorTitulo', 'vila do rio');
     expect(Nota::where('autor_id', $user->id)->where('titulo', 'Vila do Rio')->count())->toBe(1);
 });
+
+test('wikilink pra nota ja existente aparece resolvido (nao quebrado), sem sensibilidade a maiusculas', function () {
+    $user = User::factory()->create();
+    $this->actingAs($user);
+
+    Nota::create(['autor_id' => $user->id, 'titulo' => 'Vila do Rio', 'conteudo' => 'x', 'contexto' => 'mestre', 'tipo' => 'geral']);
+    $origem = Nota::create([
+        'autor_id' => $user->id, 'titulo' => 'Origem',
+        'conteudo' => 'Veja [[vila DO rio]] para detalhes.',
+        'contexto' => 'mestre', 'tipo' => 'geral',
+    ]);
+
+    $component = Livewire::test(NotasIndex::class, ['contextoPagina' => 'mestre'])
+        ->call('selecionar', $origem->id)
+        ->set('modoVisualizacao', true);
+
+    $component->assertSee('Abrir nota', escape: false);
+    $component->assertDontSee('Nota ainda não existe', escape: false);
+});

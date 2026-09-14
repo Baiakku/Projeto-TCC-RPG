@@ -500,10 +500,36 @@ class NotasIndex extends Component
         return $resultado;
     }
 
+    /**
+     * Cache (por request -- reseta a cada novo request Livewire, já que só
+     * propriedades PUBLIC são hidratadas entre requests) do título já em
+     * minúsculo -> existe, pra não bater 1 query por [[link]] encontrado.
+     * render() chama renderizarMarkdown() e destacarTextoBruto() sempre
+     * juntos (linhas ~467-468), então os 2 compartilham a mesma consulta.
+     *
+     * @var array<string, bool>|null
+     */
+    protected ?array $tituloNotaExisteCache = null;
+
+    protected function existeNotaComTitulo(string $titulo): bool
+    {
+        if ($this->tituloNotaExisteCache === null) {
+            $this->tituloNotaExisteCache = Nota::where('autor_id', Auth::id())
+                ->pluck('titulo')
+                ->mapWithKeys(fn ($t) => [mb_strtolower($t) => true])
+                ->all();
+        }
+
+        return $this->tituloNotaExisteCache[mb_strtolower($titulo)] ?? false;
+    }
+
     protected function renderizarMarkdown(string $texto): string
     {
         static $converter;
-        $converter ??= new CommonMarkConverter();
+        $converter ??= new CommonMarkConverter([
+            'html_input' => 'escape',
+            'allow_unsafe_links' => false,
+        ]);
 
         $html = (string) $converter->convert($texto !== '' ? $texto : '*(nota vazia)*');
 
@@ -537,9 +563,7 @@ class NotasIndex extends Component
                 return $m[0];
             }
 
-            $existe = Nota::where('autor_id', Auth::id())
-                ->whereRaw('LOWER(titulo) = ?', [mb_strtolower($titulo)])
-                ->exists();
+            $existe = $this->existeNotaComTitulo($titulo);
 
             $tituloTexto = e($titulo);
             $tituloArg = e(addslashes($titulo));
