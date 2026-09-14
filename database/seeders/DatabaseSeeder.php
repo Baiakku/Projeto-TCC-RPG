@@ -170,19 +170,34 @@ class DatabaseSeeder extends Seeder
             ->where('nome', $nome)
             ->first();
 
-        // preenche Atributos + Combate (módulos papel=ficha) de um personagem
-        // de uma vez -- mesmo formato que App\Livewire\Jogador\FichaEditor
-        // grava (1 linha por campo, valor sempre string).
-        $preencherFicha = function (Ficha $ficha, array $atributos, array $combate) use ($dydModulos) {
+        // preenche Atributos + Combate + Perícias (módulos papel=ficha) de
+        // um personagem de uma vez -- mesmo formato que
+        // App\Livewire\Jogador\FichaEditor grava (1 linha por campo, valor
+        // sempre string). "Iniciativa"/"Bônus de Proficiência"/perícias/
+        // salvaguardas SEM valor bruto aqui de propósito -- são
+        // modo=formula travada, calculadas ao vivo, nunca gravadas em
+        // FichaCampo (só "Treinado em X" é livre/gravável). is_bool() nos
+        // 3 loops -- (string) false vira '' em PHP, não '0'.
+        $preencherFicha = function (Ficha $ficha, array $atributos, array $combate, array $pericias = []) use ($dydModulos) {
             $camposAtributos = $dydModulos['atributos']->campos->keyBy('nome');
             $camposCombate   = $dydModulos['combate']->campos->keyBy('nome');
+            $camposPericias  = $dydModulos['pericias']->campos->keyBy('nome');
+
+            $gravar = fn ($campos, $nome, $valor) => FichaCampo::create([
+                'ficha_id' => $ficha->id, 'campo_id' => $campos[$nome]->id,
+                'valor' => is_bool($valor) ? ($valor ? '1' : '0') : (string) $valor,
+            ]);
 
             foreach ($atributos as $nome => $valor) {
-                FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $camposAtributos[$nome]->id, 'valor' => (string) $valor]);
+                $gravar($camposAtributos, $nome, $valor);
             }
 
             foreach ($combate as $nome => $valor) {
-                FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $camposCombate[$nome]->id, 'valor' => is_bool($valor) ? ($valor ? '1' : '0') : (string) $valor]);
+                $gravar($camposCombate, $nome, $valor);
+            }
+
+            foreach ($pericias as $nome => $valor) {
+                $gravar($camposPericias, "Treinado em {$nome}", $valor);
             }
         };
 
@@ -192,8 +207,12 @@ class DatabaseSeeder extends Seeder
         $aldric->conteudos()->attach($buscarConteudo($dydAntecedentes, 'Soldado')->id);
         $preencherFicha(
             $aldric,
-            ['Força' => 18, 'Destreza' => 14, 'Constituição' => 16, 'Inteligência' => 10, 'Sabedoria' => 12, 'Carisma' => 8],
-            ['Pontos de Vida' => 68, 'Pontos de Vida Máximos' => 68, 'Classe de Armadura' => 18, 'Iniciativa' => 2, 'Deslocamento (m)' => 9, 'Bônus de Proficiência' => 3, 'Inspiração' => false]
+            [
+                'Força' => 18, 'Destreza' => 14, 'Constituição' => 16, 'Inteligência' => 10, 'Sabedoria' => 12, 'Carisma' => 8,
+                'Treinado em Salvaguarda de Força' => true, 'Treinado em Salvaguarda de Constituição' => true,
+            ],
+            ['Pontos de Vida' => 68, 'Classe de Armadura' => 18, 'Deslocamento (m)' => 9, 'Inspiração' => false],
+            ['Atletismo' => true, 'Intimidação' => true, 'Percepção' => true]
         );
 
         $sylaveth = Ficha::create(['jogador_id' => $jogador->id, 'nome' => 'Sylaveth', 'sistema_id' => $dyd->id]);
@@ -204,8 +223,12 @@ class DatabaseSeeder extends Seeder
         $sylaveth->conteudos()->attach($buscarConteudo($dydMagias, 'Mísseis Mágicos')->id);
         $preencherFicha(
             $sylaveth,
-            ['Força' => 8, 'Destreza' => 14, 'Constituição' => 12, 'Inteligência' => 18, 'Sabedoria' => 10, 'Carisma' => 12],
-            ['Pontos de Vida' => 27, 'Pontos de Vida Máximos' => 27, 'Classe de Armadura' => 12, 'Iniciativa' => 2, 'Deslocamento (m)' => 9, 'Bônus de Proficiência' => 3, 'Inspiração' => true]
+            [
+                'Força' => 8, 'Destreza' => 14, 'Constituição' => 12, 'Inteligência' => 18, 'Sabedoria' => 10, 'Carisma' => 12,
+                'Treinado em Salvaguarda de Inteligência' => true, 'Treinado em Salvaguarda de Sabedoria' => true,
+            ],
+            ['Pontos de Vida' => 27, 'Classe de Armadura' => 12, 'Deslocamento (m)' => 9, 'Inspiração' => true],
+            ['Arcanismo' => true, 'História' => true, 'Investigação' => true]
         );
 
         $brenn = Ficha::create(['jogador_id' => $jogador->id, 'nome' => 'Brenn', 'sistema_id' => $dyd->id]);
@@ -214,8 +237,12 @@ class DatabaseSeeder extends Seeder
         $brenn->conteudos()->attach($buscarConteudo($dydAntecedentes, 'Herói do Povo')->id);
         $preencherFicha(
             $brenn,
-            ['Força' => 10, 'Destreza' => 12, 'Constituição' => 16, 'Inteligência' => 10, 'Sabedoria' => 16, 'Carisma' => 8],
-            ['Pontos de Vida' => 24, 'Pontos de Vida Máximos' => 24, 'Classe de Armadura' => 14, 'Iniciativa' => 1, 'Deslocamento (m)' => 7.5, 'Bônus de Proficiência' => 2, 'Inspiração' => false]
+            [
+                'Força' => 10, 'Destreza' => 12, 'Constituição' => 16, 'Inteligência' => 10, 'Sabedoria' => 16, 'Carisma' => 8,
+                'Treinado em Salvaguarda de Inteligência' => true, 'Treinado em Salvaguarda de Sabedoria' => true,
+            ],
+            ['Pontos de Vida' => 24, 'Classe de Armadura' => 14, 'Deslocamento (m)' => 7.5, 'Inspiração' => false],
+            ['Natureza' => true, 'Sobrevivência' => true, 'Lidar com Animais' => true]
         );
 
         // 4º personagem (mantido do arquivo original, agora completa o total de 4)

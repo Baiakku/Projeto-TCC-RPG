@@ -7,6 +7,7 @@ use App\Models\Criador;
 use App\Models\Modulo;
 use App\Models\ModuloConteudo;
 use App\Models\Sistema;
+use App\Support\FormulaCampo;
 use Illuminate\Database\Seeder;
 
 /**
@@ -31,6 +32,7 @@ class DndSistemaSeeder extends Seeder
     {
         $atributos    = $this->seedAtributos($sistema);
         $combate      = $this->seedCombate($sistema);
+        $pericias     = $this->seedPericias($sistema);
         $magias       = $this->seedMagias($sistema, $criador);
         $antecedentes = $this->seedAntecedentes($sistema, $criador);
         $classes      = $this->seedClasses($sistema, $criador, $magias);
@@ -39,7 +41,7 @@ class DndSistemaSeeder extends Seeder
         $condicoes    = $this->seedCondicoes($sistema, $criador);
         $criaturas    = $this->seedCriaturas($sistema, $criador);
 
-        return compact('atributos', 'combate', 'magias', 'antecedentes', 'classes', 'racas', 'itens', 'condicoes', 'criaturas');
+        return compact('atributos', 'combate', 'pericias', 'magias', 'antecedentes', 'classes', 'racas', 'itens', 'condicoes', 'criaturas');
     }
 
     // ── helpers genéricos ────────────────────────────────────────────────────
@@ -104,28 +106,112 @@ class DndSistemaSeeder extends Seeder
 
     // ── módulos "papel=ficha" (atributos direto no personagem) ──────────────
 
+    /**
+     * Além dos 6 atributos brutos, monta modificador (fórmula travada,
+     * `piso((atributo - 10) / 2)`) e salvaguarda (fórmula travada,
+     * `modificador + treinado * bônus de proficiência` -- referencia
+     * "Bônus de Proficiência" de OUTRO módulo, "Combate", que
+     * `ResolvedorFormulaCampos` já resolve normalmente porque todo
+     * módulo papel=ficha do sistema entra no mesmo pool de nomes) pra
+     * cada um -- sem isso a ficha só tinha os números brutos, nada
+     * calculado. Ver docs/decisoes-estruturais.md.
+     */
     private function seedAtributos(Sistema $sistema): Modulo
     {
         $modulo = $this->moduloFicha($sistema, 'Atributos');
+        $atributos = ['Força', 'Destreza', 'Constituição', 'Inteligência', 'Sabedoria', 'Carisma'];
+        $slug = fn (string $nome) => FormulaCampo::normalizarNome($nome);
 
-        foreach (['Força', 'Destreza', 'Constituição', 'Inteligência', 'Sabedoria', 'Carisma'] as $i => $nome) {
+        foreach ($atributos as $i => $nome) {
             $this->campo($modulo, $nome, Campo::TIPO_NUMERO, $i + 1);
+        }
+
+        foreach ($atributos as $i => $nome) {
+            $this->campo($modulo, "Modificador de {$nome}", Campo::TIPO_NUMERO, 7 + $i, [
+                'modo' => Campo::MODO_FORMULA, 'formula_travada' => true,
+                'formula' => "piso(({$slug($nome)} - 10) / 2)",
+            ]);
+        }
+
+        foreach ($atributos as $i => $nome) {
+            $this->campo($modulo, "Treinado em Salvaguarda de {$nome}", Campo::TIPO_BOOLEANO, 13 + $i);
+        }
+
+        foreach ($atributos as $i => $nome) {
+            $this->campo($modulo, "Salvaguarda de {$nome}", Campo::TIPO_NUMERO, 19 + $i, [
+                'modo' => Campo::MODO_FORMULA, 'formula_travada' => true,
+                'formula' => "modificador_de_{$slug($nome)} + (treinado_em_salvaguarda_de_{$slug($nome)} * bonus_de_proficiencia)",
+            ]);
         }
 
         return $modulo;
     }
 
+    /**
+     * "Pontos de Vida" usa rastreia_atual (o valor digitado é o MÁXIMO,
+     * o atual é rastreado à parte -- ver Ficha::maximoEfetivo()/
+     * ajustarValorAtual()) em vez dos 2 campos soltos de antes, o que
+     * também destrava o botão de ajuste rápido no token "personagem" da
+     * mesa virtual. "Classe de Armadura", "Iniciativa" e "Bônus de
+     * Proficiência" passam a ser calculados -- CA fica DESTRAVADA de
+     * propósito (é só a sugestão sem armadura, 10+destreza; o jogador
+     * sobrescreve digitando a CA real com armadura/escudo), as outras
+     * duas ficam travadas (não há motivo pra digitar outra coisa).
+     */
     private function seedCombate(Sistema $sistema): Modulo
     {
         $modulo = $this->moduloFicha($sistema, 'Combate');
 
-        $this->campo($modulo, 'Pontos de Vida', Campo::TIPO_NUMERO, 1);
-        $this->campo($modulo, 'Pontos de Vida Máximos', Campo::TIPO_NUMERO, 2);
-        $this->campo($modulo, 'Classe de Armadura', Campo::TIPO_NUMERO, 3);
-        $this->campo($modulo, 'Iniciativa', Campo::TIPO_NUMERO, 4);
-        $this->campo($modulo, 'Deslocamento (m)', Campo::TIPO_NUMERO, 5);
-        $this->campo($modulo, 'Bônus de Proficiência', Campo::TIPO_NUMERO, 6);
-        $this->campo($modulo, 'Inspiração', Campo::TIPO_BOOLEANO, 7);
+        $this->campo($modulo, 'Pontos de Vida', Campo::TIPO_NUMERO, 1, ['rastreia_atual' => true]);
+        $this->campo($modulo, 'Classe de Armadura', Campo::TIPO_NUMERO, 2, [
+            'modo' => Campo::MODO_FORMULA, 'formula_travada' => false,
+            'formula' => '10 + modificador_de_destreza',
+        ]);
+        $this->campo($modulo, 'Iniciativa', Campo::TIPO_NUMERO, 3, [
+            'modo' => Campo::MODO_FORMULA, 'formula_travada' => true,
+            'formula' => 'modificador_de_destreza',
+        ]);
+        $this->campo($modulo, 'Deslocamento (m)', Campo::TIPO_NUMERO, 4);
+        $this->campo($modulo, 'Bônus de Proficiência', Campo::TIPO_NUMERO, 5, [
+            'modo' => Campo::MODO_FORMULA, 'formula_travada' => true,
+            'formula' => 'teto(nivel / 4) + 1',
+        ]);
+        $this->campo($modulo, 'Inspiração', Campo::TIPO_BOOLEANO, 6);
+
+        return $modulo;
+    }
+
+    /**
+     * Módulo papel=ficha novo -- 18 perícias clássicas de d20, cada uma
+     * como par "Treinado em X" (booleano livre) + "X" (fórmula travada,
+     * modificador do atributo-chave + treinado * bônus de proficiência).
+     * Mesmo idioma "booleano como multiplicador" já usado/testado em
+     * Ficha::variaveisDeConteudosEscolhidos() (ver docs, 2026-09-13).
+     */
+    private function seedPericias(Sistema $sistema): Modulo
+    {
+        $modulo = $this->moduloFicha($sistema, 'Perícias');
+        $pericias = [
+            'Acrobacia' => 'Destreza', 'Arcanismo' => 'Inteligência', 'Atletismo' => 'Força',
+            'Atuação' => 'Carisma', 'Enganação' => 'Carisma', 'Furtividade' => 'Destreza',
+            'História' => 'Inteligência', 'Intimidação' => 'Carisma', 'Intuição' => 'Sabedoria',
+            'Investigação' => 'Inteligência', 'Lidar com Animais' => 'Sabedoria', 'Medicina' => 'Sabedoria',
+            'Natureza' => 'Inteligência', 'Percepção' => 'Sabedoria', 'Persuasão' => 'Carisma',
+            'Prestidigitação' => 'Destreza', 'Religião' => 'Inteligência', 'Sobrevivência' => 'Sabedoria',
+        ];
+        $slug = fn (string $nome) => FormulaCampo::normalizarNome($nome);
+
+        $i = 0;
+        foreach ($pericias as $nome => $atributo) {
+            $this->campo($modulo, "Treinado em {$nome}", Campo::TIPO_BOOLEANO, ++$i);
+        }
+
+        foreach ($pericias as $nome => $atributo) {
+            $this->campo($modulo, $nome, Campo::TIPO_NUMERO, ++$i, [
+                'modo' => Campo::MODO_FORMULA, 'formula_travada' => true,
+                'formula' => "modificador_de_{$slug($atributo)} + (treinado_em_{$slug($nome)} * bonus_de_proficiencia)",
+            ]);
+        }
 
         return $modulo;
     }
@@ -168,7 +254,7 @@ class DndSistemaSeeder extends Seeder
 
         $this->item($modulo, $criador, 'Acólito', [$pericias->id => 'Intuição, Religião']);
         $this->item($modulo, $criador, 'Criminoso', [$pericias->id => 'Enganação, Furtividade']);
-        $this->item($modulo, $criador, 'Herói do Povo', [$pericias->id => 'Adestrar Animais, Sobrevivência']);
+        $this->item($modulo, $criador, 'Herói do Povo', [$pericias->id => 'Lidar com Animais, Sobrevivência']);
         $this->item($modulo, $criador, 'Sábio', [$pericias->id => 'Arcanismo, História']);
         $this->item($modulo, $criador, 'Soldado', [$pericias->id => 'Atletismo, Intimidação']);
 
