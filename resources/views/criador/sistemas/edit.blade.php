@@ -28,6 +28,12 @@
         </x-alert>
     @endif
 
+    @if ($sistema->modulos()->count() === 0)
+        <div class="mb-6">
+            <livewire:criador.importar-conteudo-modelo :sistema="$sistema" />
+        </div>
+    @endif
+
     <div class="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_280px]">
 
         {{-- coluna principal --}}
