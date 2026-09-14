@@ -182,6 +182,20 @@
                                 @error('editRastreiaAtual') <span class="w-full text-[.75rem] text-red-400">{{ $message }}</span> @enderror
                             @endif
 
+                            @if ($editTipo === 'dado' && $modulo->ehFicha())
+                                <select wire:model="editDadoCombinadoId"
+                                    class="w-full rounded border border-accent/30 bg-white/[.04] px-2.5 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                                    <option value="" class="bg-ink">Combinar com outro dado ao rolar (opcional)</option>
+                                    @foreach ($camposDadoEdit as $campoDadoOpcao)
+                                        <option value="{{ $campoDadoOpcao->id }}" class="bg-ink">{{ $campoDadoOpcao->nome }}</option>
+                                    @endforeach
+                                </select>
+                                @if ($camposDadoEdit->isEmpty())
+                                    <p class="w-full text-[.72rem] italic text-parchment/30">Nenhum outro campo tipo Dado neste sistema ainda pra combinar.</p>
+                                @endif
+                                @error('editDadoCombinadoId') <span class="w-full text-[.75rem] text-red-400">{{ $message }}</span> @enderror
+                            @endif
+
                             <div class="ml-auto flex gap-2">
                                 <button wire:click="salvarEdicao"
                                     class="rounded border border-accent/50 bg-accent/15 px-3 py-1 font-heading text-[.62rem] uppercase tracking-wider text-accent hover:bg-accent/25">
@@ -249,6 +263,12 @@
                             @if ($campo->ehTabela())
                                 <span class="rounded-full border border-lore/25 bg-lore/10 px-2.5 py-0.5 font-heading text-[.6rem] uppercase tracking-wider text-lore/80">
                                     Tabela por nível
+                                </span>
+                            @endif
+
+                            @if ($campo->dado_combinado_id)
+                                <span class="text-[.72rem] text-parchment/30">
+                                    combinado com "{{ $campo->dadoCombinado?->nome ?? '?' }}" ao rolar
                                 </span>
                             @endif
 
@@ -399,6 +419,20 @@
                     Rastreia valor atual (além do máximo)
                 </label>
                 @error('novoRastreiaAtual') <span class="w-full text-[.78rem] text-red-400">{{ $message }}</span> @enderror
+            @endif
+
+            @if ($novoTipo === 'dado' && $modulo->ehFicha())
+                <select wire:model="novoDadoCombinadoId"
+                    class="w-full rounded border border-accent/25 bg-white/[.04] px-2.5 py-2 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                    <option value="" class="bg-ink">Combinar com outro dado ao rolar (opcional)</option>
+                    @foreach ($camposDadoNovo as $campoDadoOpcao)
+                        <option value="{{ $campoDadoOpcao->id }}" class="bg-ink">{{ $campoDadoOpcao->nome }}</option>
+                    @endforeach
+                </select>
+                @if ($camposDadoNovo->isEmpty())
+                    <p class="w-full text-[.72rem] italic text-parchment/30">Nenhum outro campo tipo Dado neste sistema ainda pra combinar.</p>
+                @endif
+                @error('novoDadoCombinadoId') <span class="w-full text-[.78rem] text-red-400">{{ $message }}</span> @enderror
             @endif
 
             @error('novoNome')

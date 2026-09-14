@@ -26,6 +26,7 @@ class CamposManager extends Component
     public ?int $novoOrcamentoCampoCustoId = null;
     public bool $novoRastreiaAtual = false;     // exige tipo=numero, só em módulo papel=ficha
     public bool $novoQuantificavel = false;     // exige referencia+multiplo, papel=ficha, modo != orcamento
+    public ?int $novoDadoCombinadoId = null;    // só usado quando novoTipo === 'dado', papel=ficha
 
     // edição inline de um campo já existente
     public ?int $editandoId = null;
@@ -42,6 +43,7 @@ class CamposManager extends Component
     public ?int $editOrcamentoCampoCustoId = null;
     public bool $editRastreiaAtual = false;
     public bool $editQuantificavel = false;
+    public ?int $editDadoCombinadoId = null;
 
     protected function camposQuery()
     {
@@ -131,6 +133,7 @@ class CamposManager extends Component
             'novoQuantificavel', $this->novoQuantificavel, $this->novoTipo, $this->novoMultiplo, $this->novoModo, null,
         );
         $this->validarModoTabela('novoModo', $this->novoModo, $this->novoTipo);
+        $this->validarDadoCombinado('novoDadoCombinadoId', $this->novoDadoCombinadoId, $this->novoTipo, null);
 
         $proximaOrdem = ($this->modulo->campos()->max('ordem') ?? 0) + 1;
 
@@ -150,12 +153,13 @@ class CamposManager extends Component
             'orcamento_campo_custo_id' => $this->novoModo === 'orcamento' ? $this->novoOrcamentoCampoCustoId : null,
             'rastreia_atual' => $this->novoTipo === 'numero' ? $this->novoRastreiaAtual : false,
             'quantificavel' => $this->novoTipo === Campo::TIPO_REFERENCIA && $this->novoMultiplo ? $this->novoQuantificavel : false,
+            'dado_combinado_id' => $this->novoTipo === Campo::TIPO_DADO ? $this->novoDadoCombinadoId : null,
         ]);
 
         $this->reset([
             'novoNome', 'novoNecessario', 'novoOpcoes', 'novoReferenciaModuloId', 'novoMultiplo',
             'novoModo', 'novoFormula', 'novoFormulaTravada', 'novoOrcamentoMaximo', 'novoOrcamentoCampoCustoId',
-            'novoRastreiaAtual', 'novoQuantificavel',
+            'novoRastreiaAtual', 'novoQuantificavel', 'novoDadoCombinadoId',
         ]);
         $this->novoTipo = 'texto';
     }
@@ -353,6 +357,51 @@ class CamposManager extends Component
         }
     }
 
+    /**
+     * dado_combinado_id só faz sentido em tipo=dado, dentro de um módulo
+     * papel=ficha (mesmo raciocínio de rastreia_atual/orcamento -- é o
+     * JOGADOR rolando um teste da própria ficha, não um item de
+     * catálogo). O campo ALVO precisa ser tipo=dado também, de um módulo
+     * papel=ficha do MESMO sistema (nunca de outro -- mesma postura de
+     * segurança de MesaVirtualBoard::campoDaFicha(), "nunca confia num
+     * campo_id solto"), e não pode ser o próprio campo.
+     */
+    protected function validarDadoCombinado(string $prop, ?int $dadoCombinadoId, string $tipo, ?int $campoIdAtual): void
+    {
+        if ($dadoCombinadoId === null) {
+            return;
+        }
+
+        if ($tipo !== Campo::TIPO_DADO) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                $prop => 'Combinar com outro dado só é válido para campos do tipo Dado.',
+            ]);
+        }
+
+        if (! $this->modulo->ehFicha()) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                $prop => 'Combinar com outro dado só é válido em módulos de ficha (atributos do personagem).',
+            ]);
+        }
+
+        if ($dadoCombinadoId === $campoIdAtual) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                $prop => 'Um campo não pode ser combinado com ele mesmo.',
+            ]);
+        }
+
+        $alvo = Campo::whereIn(
+            'modulo_id',
+            $this->modulo->sistema->modulos()->where('papel', Modulo::PAPEL_FICHA)->pluck('id')
+        )->where('id', $dadoCombinadoId)->where('tipo', Campo::TIPO_DADO)->first();
+
+        if (! $alvo) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                $prop => 'Escolha um campo tipo Dado de um módulo de ficha deste sistema.',
+            ]);
+        }
+    }
+
     protected function parseOpcoes(string $texto): array
     {
         return collect(explode(',', $texto))
@@ -380,6 +429,7 @@ class CamposManager extends Component
         $this->editOrcamentoCampoCustoId = $campo->orcamento_campo_custo_id;
         $this->editRastreiaAtual = $campo->rastreia_atual;
         $this->editQuantificavel = $campo->quantificavel;
+        $this->editDadoCombinadoId = $campo->dado_combinado_id;
     }
 
     public function cancelarEdicao(): void
@@ -414,6 +464,7 @@ class CamposManager extends Component
             'editQuantificavel', $this->editQuantificavel, $this->editTipo, $this->editMultiplo, $this->editModo, $this->editandoId,
         );
         $this->validarModoTabela('editModo', $this->editModo, $this->editTipo);
+        $this->validarDadoCombinado('editDadoCombinadoId', $this->editDadoCombinadoId, $this->editTipo, $this->editandoId);
 
         $campo = $this->modulo->campos()->findOrFail($this->editandoId);
 
@@ -431,6 +482,7 @@ class CamposManager extends Component
             'orcamento_campo_custo_id' => $this->editModo === 'orcamento' ? $this->editOrcamentoCampoCustoId : null,
             'rastreia_atual' => $this->editTipo === Campo::TIPO_NUMERO ? $this->editRastreiaAtual : false,
             'quantificavel' => $this->editTipo === Campo::TIPO_REFERENCIA && $this->editMultiplo ? $this->editQuantificavel : false,
+            'dado_combinado_id' => $this->editTipo === Campo::TIPO_DADO ? $this->editDadoCombinadoId : null,
         ]);
 
         $this->editandoId = null;
@@ -445,6 +497,12 @@ class CamposManager extends Component
         // Campo::orcamentoCampoCusto()/migration add_modo_orcamento_a_campos).
         if ($campo->referenciadoComoCustoPor()->exists()) {
             session()->flash('erro', 'Não é possível excluir: outro campo usa este como custo de orçamento.');
+
+            return;
+        }
+
+        if ($campo->combinadoPor()->exists()) {
+            session()->flash('erro', 'Não é possível excluir: outro campo usa este como dado combinado.');
 
             return;
         }
@@ -503,6 +561,11 @@ class CamposManager extends Component
             // guardar o custo de cada item, pro select de orcamento_campo_custo_id.
             'camposCustoNovo' => $this->campoCustoCandidatos($this->novoReferenciaModuloId),
             'camposCustoEdit' => $this->campoCustoCandidatos($this->editReferenciaModuloId),
+            // campos tipo=dado de módulo papel=ficha do sistema, candidatos
+            // a "combinar com outro dado ao rolar" -- exclui o próprio
+            // campo sendo editado (não pode se combinar com ele mesmo).
+            'camposDadoNovo' => $this->camposDadoCandidatos(null),
+            'camposDadoEdit' => $this->camposDadoCandidatos($this->editandoId),
         ]);
     }
 
@@ -513,5 +576,17 @@ class CamposManager extends Component
         }
 
         return Campo::where('modulo_id', $moduloId)->where('tipo', Campo::TIPO_NUMERO)->orderBy('ordem')->get();
+    }
+
+    protected function camposDadoCandidatos(?int $excetoId)
+    {
+        return Campo::whereIn(
+            'modulo_id',
+            $this->modulo->sistema->modulos()->where('papel', Modulo::PAPEL_FICHA)->pluck('id')
+        )
+            ->where('tipo', Campo::TIPO_DADO)
+            ->when($excetoId, fn ($q) => $q->where('id', '!=', $excetoId))
+            ->orderBy('nome')
+            ->get();
     }
 }

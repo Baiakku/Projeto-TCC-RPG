@@ -2036,3 +2036,118 @@ test('dois pre-requisitos, so um nao atendido, ainda bloqueia', function () {
 
     expect($ficha->conteudos()->where('modulo_conteudo_id', $avancado->id)->exists())->toBeFalse();
 });
+
+// ── Campo::dado_combinado_id (dado combinado ao rolar) ──────────────────────
+
+test('criador combina um campo dado com outro campo dado do mesmo sistema', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $fisico = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Físico', 'tipo' => 'dado', 'ordem' => 1]);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->set('novoNome', 'Furtividade')
+        ->set('novoTipo', 'dado')
+        ->set('novoDadoCombinadoId', $fisico->id)
+        ->call('adicionar')
+        ->assertHasNoErrors();
+
+    $furtividade = Campo::where('modulo_id', $atributos->id)->where('nome', 'Furtividade')->first();
+    expect($furtividade->dado_combinado_id)->toBe($fisico->id);
+});
+
+test('dado_combinado_id so vale em campo tipo=dado', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $fisico = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Físico', 'tipo' => 'dado', 'ordem' => 1]);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->set('novoNome', 'Nome Qualquer')
+        ->set('novoTipo', 'numero')
+        ->set('novoDadoCombinadoId', $fisico->id)
+        ->call('adicionar')
+        ->assertHasErrors('novoDadoCombinadoId');
+
+    expect(Campo::where('modulo_id', $atributos->id)->where('nome', 'Nome Qualquer')->exists())->toBeFalse();
+});
+
+test('dado_combinado_id so vale em modulo papel=ficha', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $fisico = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Físico', 'tipo' => 'dado', 'ordem' => 1]);
+    $criaturas = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Criaturas']); // papel=catalogo
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $criaturas])
+        ->set('novoNome', 'Dano')
+        ->set('novoTipo', 'dado')
+        ->set('novoDadoCombinadoId', $fisico->id)
+        ->call('adicionar')
+        ->assertHasErrors('novoDadoCombinadoId');
+
+    expect(Campo::where('modulo_id', $criaturas->id)->count())->toBe(0);
+});
+
+test('dado_combinado_id precisa apontar pra um campo que tambem e tipo=dado', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $forca = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Força', 'tipo' => 'numero', 'ordem' => 1]);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->set('novoNome', 'Furtividade')
+        ->set('novoTipo', 'dado')
+        ->set('novoDadoCombinadoId', $forca->id)
+        ->call('adicionar')
+        ->assertHasErrors('novoDadoCombinadoId');
+
+    expect(Campo::where('modulo_id', $atributos->id)->where('nome', 'Furtividade')->exists())->toBeFalse();
+});
+
+test('campo nao pode ser combinado com ele mesmo', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $fisico = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Físico', 'tipo' => 'dado', 'ordem' => 1]);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->call('editar', $fisico->id)
+        ->set('editDadoCombinadoId', $fisico->id)
+        ->call('salvarEdicao')
+        ->assertHasErrors('editDadoCombinadoId');
+
+    expect($fisico->fresh()->dado_combinado_id)->toBeNull();
+});
+
+test('dado_combinado_id nao aceita campo de outro sistema', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+
+    [$outroCriadorUser, $outroSistema] = criarSistemaComCriador(nome: 'Outro Sistema');
+    $outroModulo = Modulo::create(['sistema_id' => $outroSistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $campoAlheio = Campo::create(['modulo_id' => $outroModulo->id, 'nome' => 'Físico', 'tipo' => 'dado', 'ordem' => 1]);
+
+    $this->actingAs($criadorUser);
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->set('novoNome', 'Furtividade')
+        ->set('novoTipo', 'dado')
+        ->set('novoDadoCombinadoId', $campoAlheio->id)
+        ->call('adicionar')
+        ->assertHasErrors('novoDadoCombinadoId');
+
+    expect(Campo::where('modulo_id', $atributos->id)->where('nome', 'Furtividade')->exists())->toBeFalse();
+});
+
+test('nao deixa excluir campo usado como dado combinado de outro', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $fisico = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Físico', 'tipo' => 'dado', 'ordem' => 1]);
+    Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Furtividade', 'tipo' => 'dado', 'ordem' => 2, 'dado_combinado_id' => $fisico->id]);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->call('excluir', $fisico->id);
+
+    expect(Campo::where('id', $fisico->id)->exists())->toBeTrue();
+});

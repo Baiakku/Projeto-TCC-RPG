@@ -1809,6 +1809,158 @@ test('painel do token personagem com campo tipo=dado vazio nao mostra valor pra 
     expect($mesa->viewData('dadosFichaToken')['valores'][$dano->id]['maximo'])->toBeNull();
 });
 
+// ── Campo::dado_combinado_id (dado combinado ao rolar) ──────────────────────
+
+test('rolar campo dado combinado com outro campo dado soma os dois valores', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $fisico = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Físico', 'tipo' => 'dado', 'ordem' => 1]);
+    $furtividade = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Furtividade', 'tipo' => 'dado', 'ordem' => 2, 'dado_combinado_id' => $fisico->id]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $fisico->id, 'valor' => '1d8']);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $furtividade->id, 'valor' => '1d6']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)->call('rolarValorFichaToken', $furtividade->id);
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->first();
+    expect($mensagem)->not->toBeNull();
+    // 1d6 (1 a 6) + 1d8 (1 a 8) -> total entre 2 e 14.
+    expect($mensagem->rolagem_total)->toBeGreaterThanOrEqual(2);
+    expect($mensagem->rolagem_total)->toBeLessThanOrEqual(14);
+    expect($mensagem->texto)->toContain('1d6');
+    expect($mensagem->texto)->toContain('1d8');
+});
+
+test('campo dado combinado vazio na ficha rola so o principal', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $fisico = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Físico', 'tipo' => 'dado', 'ordem' => 1]);
+    $furtividade = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Furtividade', 'tipo' => 'dado', 'ordem' => 2, 'dado_combinado_id' => $fisico->id]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    // Físico nunca preenchido -- só Furtividade.
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $furtividade->id, 'valor' => '1d6']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)->call('rolarValorFichaToken', $furtividade->id);
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->first();
+    expect($mensagem)->not->toBeNull();
+    expect($mensagem->rolagem_total)->toBeGreaterThanOrEqual(1);
+    expect($mensagem->rolagem_total)->toBeLessThanOrEqual(6);
+});
+
+test('campo dado combinado com valor negativo concatena com sinal certo, nunca 1d8+-2', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $penalidade = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Penalidade', 'tipo' => 'dado', 'ordem' => 1]);
+    $furtividade = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Furtividade', 'tipo' => 'dado', 'ordem' => 2, 'dado_combinado_id' => $penalidade->id]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $penalidade->id, 'valor' => '-2']);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $furtividade->id, 'valor' => '1d8']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)->call('rolarValorFichaToken', $furtividade->id);
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->first();
+    expect($mensagem)->not->toBeNull();
+    // 1d8 (1 a 8) - 2 -> total entre -1 e 6.
+    expect($mensagem->rolagem_total)->toBeGreaterThanOrEqual(-1);
+    expect($mensagem->rolagem_total)->toBeLessThanOrEqual(6);
+    expect($mensagem->texto)->not->toContain('+-2');
+});
+
+test('campo dado combinado com texto invalido rola so o principal, nao aborta a rolagem inteira', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $fisico = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Físico', 'tipo' => 'dado', 'ordem' => 1]);
+    $furtividade = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Furtividade', 'tipo' => 'dado', 'ordem' => 2, 'dado_combinado_id' => $fisico->id]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    // tipo=dado nunca é validado ao salvar -- texto livre digitado errado no campo combinado.
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $fisico->id, 'valor' => 'espada longa']);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $furtividade->id, 'valor' => '1d6']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)->call('rolarValorFichaToken', $furtividade->id)->assertOk();
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->first();
+    expect($mensagem)->not->toBeNull();
+    expect($mensagem->rolagem_total)->toBeGreaterThanOrEqual(1);
+    expect($mensagem->rolagem_total)->toBeLessThanOrEqual(6);
+});
+
+// ── Pool de dados com contagem de sucessos (RolagemDados::rolar) ────────────
+
+test('pool de dados via rolarDados conta sucessos, nao soma', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $this->actingAs($mestreUser);
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novaRolagem', '8d10>=6')
+        ->call('rolarDados');
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->first();
+    expect($mensagem)->not->toBeNull();
+    expect($mensagem->tipo)->toBe(ChatMensagem::TIPO_ROLAGEM);
+    // total tem que ser uma contagem plausível de sucessos em 8 dados -- entre 0 e 8, nunca uma soma (que chegaria a até 80).
+    expect($mensagem->rolagem_total)->toBeGreaterThanOrEqual(0);
+    expect($mensagem->rolagem_total)->toBeLessThanOrEqual(8);
+    expect($mensagem->texto)->toContain('sucesso');
+});
+
+test('pool com operador estrito (>) conta diferente de >=', function () {
+    // consistência interna -- não dá pra fixar o resultado (dados de
+    // verdade), mas o resultado de RolagemDados::rolar() é auto-verificável:
+    // a contagem retornada tem que bater com filtrar os próprios rolagens.
+    $resultadoMaiorIgual = \App\Support\RolagemDados::rolar('20d6>=4');
+    $rolagens = $resultadoMaiorIgual['detalhes'][0]['rolagens'];
+    $esperadoMaiorIgual = count(array_filter($rolagens, fn ($r) => $r >= 4));
+    expect($resultadoMaiorIgual['total'])->toBe($esperadoMaiorIgual);
+
+    $resultadoEstrito = \App\Support\RolagemDados::rolar('20d6>4');
+    $rolagensEstrito = $resultadoEstrito['detalhes'][0]['rolagens'];
+    $esperadoEstrito = count(array_filter($rolagensEstrito, fn ($r) => $r > 4));
+    expect($resultadoEstrito['total'])->toBe($esperadoEstrito);
+});
+
+test('pool respeita limites de quantidade, lados e limiar', function () {
+    expect(fn () => \App\Support\RolagemDados::rolar('101d10>=6'))->toThrow(InvalidArgumentException::class);
+    expect(fn () => \App\Support\RolagemDados::rolar('8d1001>=6'))->toThrow(InvalidArgumentException::class);
+    expect(fn () => \App\Support\RolagemDados::rolar('8d10>=11'))->toThrow(InvalidArgumentException::class);
+    expect(fn () => \App\Support\RolagemDados::rolar('8d10>=0'))->toThrow(InvalidArgumentException::class);
+});
+
+test('notacao mista invalida entre pool e termo aditivo e rejeitada', function () {
+    expect(fn () => \App\Support\RolagemDados::rolar('8d10>=6+3'))->toThrow(InvalidArgumentException::class);
+});
+
+test('notacao aditiva antiga continua funcionando sem regressao depois da extensao de pool', function () {
+    $resultado = \App\Support\RolagemDados::rolar('1d20+5');
+    expect($resultado['total'])->toBeGreaterThanOrEqual(6);
+    expect($resultado['total'])->toBeLessThanOrEqual(25);
+});
+
 // ── Campo::modo=tabela num token "criatura" (Gap 3) ─────────────────────────
 
 test('token criatura com campo modo=tabela nao corrompe o valor ao abrir e salvar', function () {

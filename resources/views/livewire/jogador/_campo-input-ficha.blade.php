@@ -68,7 +68,7 @@
         @endif
 
     @elseif ($campo->tipo === 'dado')
-        <input type="text" wire:model="valoresCampos.{{ $campo->id }}" placeholder="ex: 1d6+2"
+        <input type="text" wire:model="valoresCampos.{{ $campo->id }}" placeholder="ex: 1d6+2 ou 8d10>=6 (pool de sucessos)"
             class="w-full rounded border border-accent/25 bg-white/[.04] px-3 py-2 text-[.88rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
 
     @elseif ($campo->tipo === 'referencia' && $campo->multiplo && $campo->quantificavel)

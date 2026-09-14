@@ -54,6 +54,7 @@ class Campo extends Model
         'orcamento_campo_custo_id',
         'rastreia_atual',
         'quantificavel',
+        'dado_combinado_id',
     ];
 
     protected function casts(): array
@@ -105,6 +106,22 @@ class Campo extends Model
     public function referenciadoComoCustoPor()
     {
         return $this->hasMany(Campo::class, 'orcamento_campo_custo_id');
+    }
+
+    // Só faz sentido em tipo=dado -- ao rolar este campo pelo token
+    // "personagem" da mesa virtual, soma o valor DESTE OUTRO campo junto
+    // (ver MesaVirtualBoard::rolarValorFichaToken() e
+    // docs/decisoes-estruturais.md).
+    public function dadoCombinado()
+    {
+        return $this->belongsTo(Campo::class, 'dado_combinado_id');
+    }
+
+    // Reverso de dadoCombinado() -- só pra travar a exclusão (ver
+    // CamposManager::excluir()), mesmo padrão de referenciadoComoCustoPor().
+    public function combinadoPor()
+    {
+        return $this->hasMany(Campo::class, 'dado_combinado_id');
     }
 
     public function fichascampos()

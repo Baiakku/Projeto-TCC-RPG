@@ -621,6 +621,30 @@ class MesaVirtualBoard extends Component
             // notação do dado.
             $expressao = trim((string) $token->ficha->valorBrutoCampo($campo));
             abort_if($expressao === '', 422);
+
+            // dado_combinado_id -- ex: um "teste" que sempre soma 1 dado
+            // de Atributo + 1 dado de Perícia (sistemas step-dice tipo
+            // Ordem Paranormal 2), ver docs/decisoes-estruturais.md.
+            // Degrada graciosamente (rola só o principal) se o campo
+            // vinculado estiver vazio, com tipo trocado depois de já
+            // linkado, ou com texto que não é notação de dado válida --
+            // tipo=dado é texto livre NUNCA validado ao salvar, então
+            // NUNCA concatena sem checar antes (senão um lixo no campo
+            // vinculado derrubaria até a rolagem do principal, que
+            // sozinho era perfeitamente válido).
+            if ($campo->dado_combinado_id) {
+                $campoCombinado = $token->ficha->modulosFicha()->flatMap(fn ($m) => $m->campos)->firstWhere('id', $campo->dado_combinado_id);
+                $valorCombinado = ($campoCombinado && $campoCombinado->tipo === Campo::TIPO_DADO)
+                    ? trim((string) $token->ficha->valorBrutoCampo($campoCombinado))
+                    : '';
+
+                if ($valorCombinado !== '' && RolagemDados::ehNotacaoValida($valorCombinado)) {
+                    // mesmo cuidado de sinal do ramo numero logo abaixo --
+                    // "1d8" + "-2" precisa virar "1d8-2", nunca "1d8+-2".
+                    $sinal = str_starts_with($valorCombinado, '+') || str_starts_with($valorCombinado, '-') ? '' : '+';
+                    $expressao .= "{$sinal}{$valorCombinado}";
+                }
+            }
         } else {
             $valor = $token->ficha->maximoEfetivo($campo);
             abort_if($valor === null, 422);

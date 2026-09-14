@@ -1103,6 +1103,334 @@ integrada ao chat, e agora gate de escolha + dano de arma).
 
 ---
 
+## 2026-09-14 -- Layout pré-cadastrado ao criar um Sistema (`ModelosDeConteudo`)
+
+**O que mudou:** até aqui, um Criador de verdade usando o site ao vivo
+não tinha NENHUM ponto de partida -- criava um Sistema do zero e
+precisava inventar, campo por campo, quais atributos uma "Magia" ou uma
+"Raça" deveriam ter. O único conteúdo "pronto" (raças, magias, classes,
+antecedentes, itens, condições, criaturas ao estilo D&D) existia só
+dentro de `database/seeders/DndSistemaSeeder.php`, fixture de dev
+inacessível pro Criador.
+
+**Pedido original mal-entendido, corrigido no mesmo dia:** a primeira
+versão desta feature deixava o Criador escolher ITENS prontos
+individuais (ex: marcar "Elfo" e "Bola de Fogo" e eles apareciam
+prontos no catálogo). O usuário esclareceu que não era isso -- ele quer
+a FORMA (quais campos uma Magia/Habilidade/Perícia tem: Nível, Escola,
+Duração...), não conteúdo enlatado tipo "Bola de Fogo" ou "Ataque
+Extra", que é criativo demais pra vir pronto (cada sistema homebrew tem
+o seu). A versão final abaixo já reflete essa correção -- **nenhum
+ModuloConteudo é criado por esta feature, só Módulo + Campo**.
+
+Nova classe `App\Support\ModelosDeConteudo`: `categorias(): array` é
+dado PURO (sem nenhuma query) descrevendo 9 categorias -- as 7 que já
+existiam no seeder (raças, magias, classes, antecedentes, itens,
+condições, criaturas, com os MESMOS nomes de módulo/campo) mais 2
+categorias novas que não existiam em lugar nenhum: **Perícias** (campo
+Atributo-Chave) e **Habilidades/Passivas** (campo Tipo:
+Talento/Característica de Classe/Traço Racial). Cada categoria também
+carrega uma lista de `exemplos` (nome + descrição curta, ex: "Furtividade",
+"Ataque Extra") -- mas esses exemplos são só TEXTO DE INSPIRAÇÃO
+mostrado no picker ("ex: Furtividade, Atletismo, ..."), nunca viram
+linha no banco. `Magias Iniciais` de `classes` referencia outra
+categoria pelo NOME (`'referencia_categoria' => 'magias'`), não um
+Modulo id, porque nada existe até a hora de importar.
+
+`importar(Sistema $sistema, array $categoriasSelecionadas): array`
+materializa só Módulo + Campo das categorias marcadas -- um fecho
+recursivo memoizado garante que uma categoria REFERENCIADA (hoje só
+"magias", alvo de "classes") tem seu Módulo+Campo escaffoldado por
+completo mesmo se o Criador não marcou "magias" explicitamente (o campo
+"Magias Iniciais" precisa de um `referencia_modulo_id` válido -- e o
+módulo "magias" auto-criado vem com TODOS os seus campos de verdade,
+não um shell vazio, já que ele é processado pela mesma lógica de
+qualquer categoria marcada). **Sem detecção de ciclo** -- seguro hoje
+porque o grafo de dependência é uma árvore (só uma aresta,
+`classes -> magias`), documentado explicitamente no código como
+limitação aceita, não uma garantia real.
+
+**Por que NÃO reaproveitar/refatorar `DndSistemaSeeder`:** aceito
+deliberadamente que as 7 categorias já existentes tenham o schema de
+campos duplicado entre os dois arquivos (comentário cruzado em cada um
+apontando pro outro). `DndSistemaSeeder` é fixture de dev determinística
+travada por teste de CONTAGEM EXATA
+(`tests/Feature/DndSistemaSeederTest.php`) e monta itens por closure
+POSICIONAL, não por nome de campo -- unificar exigiria reescrever o
+interno dele, pra um ganho pequeno; além disso ele também seeda 2
+módulos papel=ficha (Atributos/Combate) sem equivalente aqui, então
+nunca viraria um wrapper fino de qualquer jeito.
+
+**Novo componente `App\Livewire\Criador\ImportarConteudoModelo`,
+embutido em `criador/sistemas/edit.blade.php` só quando
+`$sistema->modulos()->count() === 0`** (aparece "ao criar um Sistema
+novo", por decisão explícita do usuário -- não fica disponível depois
+que o Sistema já tem conteúdo). Um checkbox por CATEGORIA (não por
+item -- `value="{{ $chave }}" wire:model="selecionados"`, array plano),
+mostrando os nomes dos campos que ela traz e uma linha de exemplos
+("ex: Furtividade, Atletismo, ...") como inspiração.
+
+**Bug real evitado ANTES de existir em produção (achado numa revisão de
+design, na primeira versão item-a-item desta feature) e confirmado por
+verificação manual num navegador de verdade -- ver "Verificação"
+abaixo):** o binding de checkbox-em-array do Livewire só empilha/filtra
+valores quando o caminho já é um ARRAY no client ANTES do primeiro
+clique. Na versão item-a-item (`selecionados.{categoria}`, array
+ANINHADO por categoria) isso exigiu popular cada chave de categoria com
+`[]` num `mount()` antes do primeiro render. Na versão final (`selecionados`,
+um único array PLANO de categorias) esse `mount()` deixou de ser
+necessário -- `public array $selecionados = []` já serializa como um
+array de verdade desde o início, sem chave aninhada nenhuma pra faltar
+-- confirmado de novo por verificação manual (ver abaixo) antes de
+remover o `mount()`.
+
+**Verificação manual num navegador de verdade:** este projeto não tem
+Dusk/Playwright, então nenhum teste Pest exercita o binding real de
+checkbox no JS do navegador. Rodei `php artisan serve` + `npm run dev`
+e usei Playwright (via um script descartável fora do repo) duas vezes
+-- uma pra versão item-a-item (confirmou que só os itens marcados eram
+criados) e outra pra versão final por-categoria (confirmou que marcar
+"Magias" e "Habilidades/Passivas" cria só esses 2 módulos, com os
+campos certos, e "0 items no catálogo" em ambos). Sistema e usuário de
+teste removidos depois via tinker nas duas rodadas.
+
+**Fora de escopo, aceito:** uma vez que o Sistema ganha qualquer módulo
+(mesmo por essa importação parcial), o picker desaparece pra sempre
+daquele Sistema -- não existe um jeito de voltar e importar mais
+categorias depois por essa mesma tela (o Criador pode sempre criar o
+resto manualmente, é só um atalho inicial).
+
+---
+
+## 2026-09-14 -- Sistema de referência D&D 5e ganha cálculo automático de verdade
+
+**O que mudou:** usuário pediu pra ver o que falta pra "cadastrar o D&D
+5e" -- investigação achou que `DndSistemaSeeder` só tinha campos LIVRES
+na ficha (Atributos/Combate): nenhum modificador de atributo, bônus de
+proficiência, iniciativa ou CA era calculado; "Pontos de Vida" usava 2
+campos soltos em vez de `rastreia_atual`; não existia nenhum campo de
+perícia nem salvaguarda. Nada disso era limitação do motor -- só
+conteúdo nunca pré-configurado. Usuário pediu pra preencher tudo,
+incluindo perícias e salvaguardas.
+
+**`seedAtributos()`** (6 campos → 24): mantém os 6 atributos brutos e
+adiciona, pra cada um, um "Modificador de X" (`modo=formula` travada,
+`piso((x - 10) / 2)`), um "Treinado em Salvaguarda de X" (booleano
+livre) e uma "Salvaguarda de X" (`modo=formula` travada,
+`modificador_de_x + (treinado_em_salvaguarda_de_x *
+bonus_de_proficiencia)` -- referencia um campo de OUTRO módulo,
+"Combate", que já funciona porque `ResolvedorFormulaCampos` resolve
+nome entre TODOS os módulos papel=ficha do sistema juntos).
+
+**`seedCombate()`** (7 campos → 6): "Pontos de Vida Máximos" removido --
+"Pontos de Vida" agora usa `rastreia_atual=true` (o valor digitado é o
+máximo, o atual rastreado à parte, com o botão -1/+1/definir/restaurar
+já disponível no token "personagem" da mesa virtual, que antes ficava
+sem uso nenhum aqui). "Classe de Armadura" vira `modo=formula`
+DESTRAVADA (`10 + modificador_de_destreza`) -- é só a sugestão sem
+armadura, o jogador sobrescreve digitando a CA real; "Iniciativa"
+(`modificador_de_destreza`) e "Bônus de Proficiência" (`teto(nivel / 4)
++ 1`) viram formula TRAVADA (nunca faz sentido digitar outra coisa).
+
+**`seedPericias()`** (método novo, módulo "Perícias" novo, papel=ficha,
+36 campos): 18 perícias clássicas de d20, cada uma como par "Treinado em
+X" (booleano livre) + "X" (`modo=formula` travada,
+`modificador_do_atributo_chave + treinado * bonus_de_proficiencia`) --
+mesmo idioma "booleano como multiplicador" já testado desde
+`variaveisDeConteudosEscolhidos()` (2026-09-13).
+
+**Única limitação real de motor identificada, aceita e não resolvida:**
+PV Máximo a partir do "Dado de Vida" (`Campo::TIPO_DADO`) da classe não
+pode ser calculado por fórmula -- `TIPO_DADO` nunca entra em
+`ResolvedorFormulaCampos` (só tipo=numero/booleano). PV continua
+digitado à mão a cada nível.
+
+**Revisão por agente de design ANTES do código:** confirmou
+EMPIRICAMENTE via tinker que todo slug normalizado usado nas ~20
+fórmulas com nome acentuado bate exatamente (`FormulaCampo::
+normalizarNome()`), confirmou resolução cross-módulo contra o
+resolvedor de verdade, e não achou colisão de slug entre os ~66 campos
+novos. Achou 1 bug real: o loop de `$atributos` dentro do closure
+`$preencherFicha` (`DatabaseSeeder.php`) gravava `(string) $valor` SEM o
+guard `is_bool()` que o loop de `$combate` já tinha -- `(string) false`
+vira `''` em PHP, não `'0'` (inofensivo até então porque todo valor de
+`$atributos` era inteiro; passou a importar ao adicionar `'Treinado em
+Salvaguarda de X' => false` nesse mesmo array). Corrigido extraindo um
+helper `$gravar` único usado pelos 3 loops (atributos/combate/perícias).
+
+**`DatabaseSeeder.php`:** os 3 personagens de exemplo (Aldric, Sylaveth,
+Brenn) perderam `'Pontos de Vida Máximos'`/`'Iniciativa'`/`'Bônus de
+Proficiência'` das fixtures (agora calculados, nunca gravados) e
+ganharam 2 salvaguardas + 3 perícias treinadas ilustrativas cada
+(Guerreiro: Força/Constituição + Atletismo/Intimidação/Percepção; Mago:
+Inteligência/Sabedoria + Arcanismo/História/Investigação; Druida:
+Inteligência/Sabedoria + Natureza/Sobrevivência/Lidar com Animais) --
+dado pra enriquecer o demo, não uma tabela oficial de classe.
+
+**Verificação end-to-end:** `php artisan migrate:fresh --seed` (banco
+de dev já tinha o seeder ANTIGO -- `firstOrCreate`/`updateOrCreate`
+nunca remove, `migrate:fresh` foi necessário pra não deixar "Pontos de
+Vida Máximos" órfão) + checagem visual real num navegador (Playwright)
+na ficha de Aldric (Força 18/Destreza 14/Constituição 16/Sabedoria
+12/Carisma 8, Guerreiro nível 7): todos os 6 modificadores, as 6
+salvaguardas (incluindo as 2 treinadas), CA (sugestão 12 calculada vs.
+18 digitado por cima), Iniciativa, Bônus de Proficiência e as 18
+perícias (incluindo as 3 treinadas) bateram exatamente com o cálculo
+manual esperado.
+
+---
+
+## 2026-09-14 -- Avaliação: Ordem Paranormal -- treino de perícia em 3 estados
+
+Usuário perguntou se o site suportaria "Ordem Paranormal" (RPG de terror
+brasileiro, também d20). Avaliação mecânica achou que quase tudo já
+reaproveita ferramentas existentes sem nenhuma mudança:
+
+- **NEX** (progressão em %, não nível 1-20 fixo) -- não precisa do
+  `nivel` embutido nenhum: um Campo comum "NEX" (numero, livre) na
+  ficha, e fórmulas escritas em cima dele direto (`PV = base + nex/5 *
+  incremento`) -- aritmética comum, já funciona hoje.
+- **Trilhas desbloqueadas por NEX** (ex: só disponível a partir de 20%)
+  -- encaixa direto no pré-requisito `tipo=atributo` (`nex >= 20`, ver
+  entrada de pré-requisito de conteúdo, mesmo dia) -- validação real de
+  que aquela feature generaliza além de D&D.
+- **Rituais** (Círculo + Elemento) e **Poderes** -- mesmo padrão de
+  "magias" (catálogo + referência) e "habilidades/passivas" já
+  existentes.
+- **PV, Sanidade, Pontos de Esforço** -- 3 recursos rastreáveis,
+  `rastreia_atual` resolve os 3 sem esforço extra.
+- **Testes de Resistência** -- mesmo padrão de salvaguarda montado pro
+  D&D 5e (entrada anterior, mesmo dia).
+
+**Gap real achado, documentado aqui como padrão aceito (usuário decidiu
+NÃO estender o motor pra isso, só registrar o contorno):** perícia em
+Ordem Paranormal tem 3 estados (Destreinado/Treinado/Especializado), não
+2 -- e `Campo::TIPO_LISTA` NUNCA entra em fórmula
+(`ResolvedorFormulaCampos`/`Ficha::variaveisDeConteudosEscolhidos()` só
+aceitam `tipo=numero`/`booleano` no escopo resolvível, ver
+`app/Support/ResolvedorFormulaCampos.php`) -- não dá pra ter 1 campo
+lista de 3 opções alimentando um bônus calculado direto por fórmula.
+
+**Contorno aceito, usando só ferramentas que já existem, sem mudar
+nada no motor:** 2 campos booleano empilhados em vez de 1 seletor
+único -- "Treinado em Furtividade" + "Especializado em Furtividade" --
+e a fórmula soma os dois como multiplicador (mesmo idioma "booleano
+como multiplicador" já testado desde 2026-09-13):
+
+```
+Furtividade = modificador_de_destreza
+    + (treinado_em_furtividade * 5)
+    + (especializado_em_furtividade * 5)
+```
+
+Especializado sem Treinado marcado (estado que não deveria existir no
+jogo de verdade) resolveria pra modificador+5 em vez de +10 -- não
+travado pelo motor (nenhuma validação de "não pode marcar B sem A" pra
+2 booleanos livres), fica por conta do jogador/mestre não marcar errado.
+Aceitável pra este caso -- travar isso exigiria uma regra de validação
+cruzada entre 2 campos específicos, que não existe genericamente hoje e
+não foi pedida.
+
+**Por que não estender o motor pra "nível de treino" nativo:** decisão
+explícita do usuário -- o contorno de 2 booleanos já resolve o caso
+real sem nenhum risco/custo de mudar `Campo`/`ResolvedorFormulaCampos`
+(que são núcleo, usados por toda fórmula do sistema). Fica registrado
+como candidato se aparecer um caso de uso mais forte no futuro (ex: um
+sistema com MUITOS graus de treino, tipo Pathfinder 2e com 5 rangs de
+proficiência, onde empilhar N booleanos ficaria bem mais estranho).
+
+---
+
+## 2026-09-14 -- Dado combinado (Atributo+Perícia) + pool de dados com contagem de sucessos
+
+Usuário compartilhou o playtest de verdade do Ordem Paranormal 2 --
+mecânica real é "step dice somados" (Físico/Mente/Emoção + 20 perícias,
+cada um um TIPO de dado d4-d12; um teste rola 1 dado de atributo + 1
+dado de perícia e SOMA os dois contra uma DT fixa), não d20 e não pool
+de sucessos como cheguei a supor antes de ver o documento real. Essa
+mecânica já funciona hoje sem nenhuma mudança no motor -- `RolagemDados`
+já aceita notação aditiva com dados mistos (`"1d8+1d6"`) livremente.
+Faltava só a CONVENIÊNCIA de montar essa combinação automaticamente a
+partir de 2 campos da ficha, em vez do jogador digitar a notação
+combinada na mão -- e, separadamente, o usuário também pediu pool de
+dados com contagem de sucessos (Vampiro/Shadowrun-style) como
+capacidade GERAL do motor, não específica de nenhum sistema.
+
+**Achado A -- `Campo::dado_combinado_id`.** Mesmo padrão já usado por
+`orcamento_campo_custo_id` (`app/Models/Campo.php`,
+`app/Livewire/Criador/CamposManager.php`): um Campo tipo=dado pode
+opcionalmente apontar pra outro Campo tipo=dado do mesmo sistema -- ao
+rolar pelo token da mesa virtual (`MesaVirtualBoard::rolarValorFichaToken()`),
+os dois valores são combinados numa única expressão (`"1d8+1d6"`), sem
+exigir que o Criador construa isso manualmente. Nova coluna
+`dado_combinado_id` (FK nullable pra `campos`), validação idêntica em
+formato à de `orcamento_campo_custo_id` (só vale em tipo=dado, só em
+módulo papel=ficha, não pode apontar pra si mesmo, alvo precisa ser
+tipo=dado do mesmo sistema), select opcional na blade do Criador,
+badge mostrando o campo combinado, e hint visual no painel do token na
+mesa virtual.
+
+**2 bugs reais achados pelo agente de design (Plan), corrigidos antes
+de escrever qualquer código:**
+1. **Concatenação sem cuidado de sinal.** Um `$expressao .=
+   "+{$valorCombinado}"` fixo quebraria se o campo vinculado guardasse
+   um valor começando com `-` (produziria `"1d8+-2"`, inválido pro
+   regex de `RolagemDados`) -- mesma classe de bug de sinal já
+   documentada e evitada 2 branches abaixo neste mesmo arquivo, pro
+   caso `numero`. Corrigido prefixando `+` só quando `$valorCombinado`
+   não começa com `+`/`-`.
+2. **Texto lixo no campo vinculado abortava a rolagem INTEIRA**, não só
+   pulava o combinado -- como `tipo=dado` é texto livre nunca validado
+   ao salvar (ver `Ficha::valorBrutoCampo()`), o campo vinculado pode
+   conter qualquer coisa (`"espada longa"`), e concatenar isso quebra o
+   regex da expressão INTEIRA, derrubando até o campo PRINCIPAL que era
+   perfeitamente rolável sozinho. Corrigido com um novo método
+   `RolagemDados::ehNotacaoValida()` (checagem puramente sintática, sem
+   `random_int`) chamado ANTES de concatenar -- se o vinculado não for
+   notação válida, o combine é pulado em silêncio e só o principal rola.
+
+Também adicionada re-checagem de `tipo === Campo::TIPO_DADO` no campo
+combinado resolvido em tempo de rolagem, defendendo contra o Criador
+trocar depois o tipo do campo alvo (mesmo gap latente que
+`orcamento_campo_custo_id` já tem hoje, não uma regressão nova).
+
+**Por que `nullOnDelete()` em vez de `restrictOnDelete()`** (como
+`orcamento_campo_custo_id` usa): decisão deliberada, não descuido --
+`ModulosIndex::excluir()` hoje só trava exclusão de módulo checando
+`conteudos()`/`referenciadoPorCampos()`, nunca `dado_combinado_id` de um
+Campo dentro do módulo -- com `restrictOnDelete()` isso viraria uma
+exception de banco não tratada ao excluir um módulo inteiro.
+`nullOnDelete()` evita herdar esse gap pré-existente sem precisar
+consertá-lo agora (fora de escopo, não pedido nesta rodada).
+
+**Achado B -- pool de dados com contagem de sucessos.** Extensão pura
+do parser em `RolagemDados::rolar()` -- nenhuma mudança em
+`Campo`/`CamposManager`/`MesaVirtualBoard`/blade necessária. Herdado
+automaticamente por tudo que já chama `rolar()` (chat livre via
+`rolarDados()`, botão "Rolar" de campo tipo=dado). Nova sintaxe
+`<quantidade>d<lados>(>=|>)<limiar>` (ex: `8d10>=6`), testada ANTES da
+gramática aditiva existente -- mutuamente exclusivas por construção
+(`>`/`=` nunca aparecem na notação aditiva). `total` passa a significar
+contagem de sucessos em vez de soma só para essa notação -- mesmo
+formato `{total, detalhes, formatado}` de sempre, então nenhum
+consumidor existente precisou mudar.
+
+**Fora de escopo, aceito explicitamente com o usuário:** sem dados que
+"explodem" (Shadowrun), sem regra de "1 cancela sucesso" (Vampiro), sem
+configuração por Sistema de limiar padrão -- o limiar é digitado na
+própria notação a cada rolagem, mesmo espírito de todo o resto de
+`RolagemDados` (o jogador digita o modificador na notação, não existe
+"padrão" configurado em lugar nenhum hoje).
+
+**Verificação:** 16 testes novos (7 em `ModuloReferenciaEFichaTest.php`
+cobrindo validação de `dado_combinado_id`, 9 em
+`SessoesCampanhaTest.php` cobrindo rolagem combinada -- incluindo os 2
+bugs acima como regressão direta -- e pool de dados). Suíte completa:
+343 passed (904 assertions), sem regressão. Migration nova é aditiva
+(coluna nullable).
+
+---
+
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
 Registrado aqui pra não se perder -- são lacunas reais que impedem a

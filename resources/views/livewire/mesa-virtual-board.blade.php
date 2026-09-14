@@ -1399,6 +1399,12 @@
                                                     </button>
                                                 @endif
                                             </div>
+                                            @if ($campo->dado_combinado_id)
+                                                @php $campoCombinado = $dadosFichaToken['modulosFicha']->flatMap(fn ($m) => $m->campos)->firstWhere('id', $campo->dado_combinado_id); @endphp
+                                                @if ($campoCombinado)
+                                                    <span class="mt-0.5 block text-[.68rem] text-parchment/30">+ {{ $campoCombinado->nome }} ao rolar</span>
+                                                @endif
+                                            @endif
                                         @endif
                                     </div>
                                 @endforeach
