@@ -997,6 +997,112 @@ dois.
 
 ---
 
+## 2026-09-14 -- Pré-requisito de conteúdo aplicado + campo tipo=dado rolável no token
+
+Nova rodada de avaliação (usuário pediu pra continuar resolvendo lacunas
+rumo ao propósito do site) encontrou 2 achados, ambos implementados.
+
+### Achado A -- pré-requisito de conteúdo era só decorativo
+
+`ModuloConteudoPrerequisito` (tipo=texto/item/atributo) já era totalmente
+modelado e editável pelo Criador desde 2026-09-11, mas NUNCA era checado
+do lado do jogador -- `FichaEditor::adicionarConteudo()` anexava qualquer
+conteúdo escolhido sem checar nada. Um jogador podia escolher um talento
+que exige "Nível 5" ou "possui Talento X" sem ter nenhum dos dois.
+
+**O que mudou:**
+- `ModuloConteudo::prerequisitosNaoAtendidosPor(Ficha $ficha)`: nova
+  checagem por tipo -- `texto` nunca bloqueia (prosa livre, GM-adjudicada,
+  não é verificável automaticamente); `item` checa se a ficha já tem
+  aquele `ModuloConteudo` específico escolhido (`$ficha->conteudos()->
+  where('modulo_conteudo_id', ...)->exists()`); `atributo` compara
+  `Ficha::valorAtributoPorNome($p->atributo) >= $p->valor_minimo`.
+- `Ficha::valorAtributoPorNome(string $nome): ?float`: resolve um nome
+  livre (não um campo_id -- `ModuloConteudoPrerequisito.atributo` é uma
+  string digitada pelo Criador, do mesmo jeito que uma fórmula referencia
+  campo por nome) com a MESMA prioridade que `ResolvedorFormulaCampos`
+  usa pra fórmula (Campo real da ficha vence variável embutida; nome
+  ambíguo entre dois Campos nunca resolve; sem Campo, cai pro `nivel`
+  embutido ou pra uma variável de conteúdo escolhido). Reimplementação
+  LOCAL dessa prioridade (agrupamento próprio por nome normalizado),
+  igual `variaveisDeConteudosEscolhidos()` já faz -- não reusa o
+  agrupamento PRIVADO de `ResolvedorFormulaCampos`, que o próprio
+  docblock da classe marca como "uso interno, nunca exposto fora".
+- `FichaEditor::adicionarConteudo()`: dentro do `if (! já escolhido)`,
+  checa `prerequisitosNaoAtendidosPor()` antes do `attach()`; se algo
+  falta, `addError("novoConteudoId.{$moduloId}", ...)` com a lista via
+  `ModuloConteudoPrerequisito::descricaoFormatada()` (já existia) e
+  `return` sem `attach()` -- a seleção do jogador fica visível junto do
+  erro (não é limpa).
+
+**Decisão deliberada -- nome de atributo que não resolve pra nada NUNCA
+é considerado atendido** (`?? -INF` no lado esquerdo da comparação, e
+`?? PHP_INT_MAX` no `valor_minimo` caso venha nulo por algum motivo):
+gate FECHADO por padrão, nunca aberto por engano. Um Criador que digita
+`sabedoria_ancestral` em vez de `sabedoria` (erro de digitação, campo
+não existe) trava a escolha em vez de deixar passar silenciosamente --
+mesma filosofia de "fail loud" já aplicada em `FormulaCampo`/
+`ResolvedorFormulaCampos`.
+
+**Bug real corrigido ANTES de existir em produção (achado numa revisão
+de design):** o plano original só gravava o erro no error bag do
+Livewire (`addError()`), mas
+`resources/views/livewire/jogador/ficha-editor.blade.php` não tinha
+NENHUM `@error(...)` perto do botão "Adicionar" (só existe um, pra
+`nome`, no topo do arquivo) -- o jogador clicaria e nada apareceria na
+tela, erro completamente invisível. Corrigido adicionando o `@error(
+"novoConteudoId.{$modulo->id}")` que faltava.
+
+**Fora de escopo, aceito:** remover um conteúdo do qual outro já
+escolhido depende não é travado (player-side, não pedido); baixar
+nível/atributo depois de já ter escolhido algo que dependia dele não
+re-checa retroativamente; o formulário do Criador só oferece pré-requisito
+`item` do MESMO módulo (restrição pré-existente só da UI -- a checagem em
+runtime funciona pra qualquer módulo, coberto por teste).
+
+### Achado B -- `Campo::TIPO_DADO` não tinha nenhum jeito de virar rolagem
+
+Um campo tipo "dado" (ex: "Dano da Espada: 1d8+3") nunca entra em
+fórmula (correto -- não é numérico) e, diferente do `tipo=numero` que
+ganhou o botão "Rolar" no token em 2026-09-13, não tinha NENHUM caminho
+pra virar uma rolagem no chat -- só texto estático no painel, apesar de
+dano de arma ser o uso de dado mais comum em qualquer sistema d20.
+
+**O que mudou:**
+- `Ficha::valorBrutoCampo(Campo $campo): ?string` extraído de
+  `maximoEfetivo()` (que passou a chamá-lo internamente, comportamento
+  idêntico pro caso numero) -- devolve o valor bruto SEM coerção pra
+  float, necessário pra `tipo=dado` (que não é numérico).
+- `MesaVirtualBoard::campoDaFicha()` aceita `Campo::TIPO_DADO` além de
+  `TIPO_NUMERO`. `campoRastreavelDaFicha()` continua seguro sem mudança
+  -- `rastreia_atual` só é alcançável em `tipo=numero`
+  (`CamposManager::validarRastreiaAtual()`), então um campo dado nunca
+  passa por ali.
+- `MesaVirtualBoard::rolarValorFichaToken()` ramifica por tipo: dado
+  rola a PRÓPRIA notação pura (nunca `1d20+dado`) -- convenção universal
+  de d20, ataque é `1d20+mod`, dano é a notação do dado sozinha; numero
+  continua `1d20+valor`, sem mudança. `RolagemDados::rolar()` agora fica
+  dentro de um `try/catch (InvalidArgumentException) { abort(422); }`
+  pro caso dado, porque `tipo=dado` é texto livre NUNCA validado ao
+  salvar (confirmado: zero regra em `FichaEditor`/`CamposManager`) -- um
+  jogador pode ter digitado "espada longa" em vez de "1d8+3", e isso
+  vira 422 controlado em vez de um erro 500 ou uma rolagem inventada.
+- `MesaVirtualBoard::render()` e a blade do painel do token passam a
+  incluir campo `tipo=dado` no mapa de valores mostrados (antes só
+  `tipo=numero`), mostrando o valor bruto (string) em vez do calculado
+  (float). O botão "Rolar" trocou seu guard de `is_numeric($maximo)`
+  pra `filled($maximo)` -- concordam em todo valor que já existia
+  (float ou null, incluindo `0.0`), e agora `filled()` também aceita uma
+  string dado não-vazia.
+
+**Por quê:** mesma rodada de avaliação do Achado A -- pré-requisito e
+dano de arma são, junto com o que já foi resolvido em 2026-09-12/13, as
+peças que faltavam pra cobrir os mecanismos mais universais de d20
+(atributo derivado, progressão por nível, treino automático, rolagem
+integrada ao chat, e agora gate de escolha + dano de arma).
+
+---
+
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
 Registrado aqui pra não se perder -- são lacunas reais que impedem a

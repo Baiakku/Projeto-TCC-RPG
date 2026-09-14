@@ -584,7 +584,11 @@ class MesaVirtualBoard extends Component
     {
         $campo = $ficha->modulosFicha()->flatMap(fn ($m) => $m->campos)->firstWhere('id', $campoId);
 
-        abort_if(! $campo || $campo->tipo !== Campo::TIPO_NUMERO, 422);
+        // tipo=dado (ex: "Dano da Espada: 1d8+3") também é rolável --
+        // ver rolarValorFichaToken() -- mas nunca rastreável (rastreia_atual
+        // só existe em tipo=numero, ver CamposManager::validarRastreiaAtual()),
+        // então campoRastreavelDaFicha() abaixo continua rejeitando ele.
+        abort_if(! $campo || ! in_array($campo->tipo, [Campo::TIPO_NUMERO, Campo::TIPO_DADO], true), 422);
 
         return $campo;
     }
@@ -611,14 +615,32 @@ class MesaVirtualBoard extends Component
         $token = $this->tokenPersonagemAutorizado();
         $campo = $this->campoDaFicha($token->ficha, $campoId);
 
-        $valor = $token->ficha->maximoEfetivo($campo);
-        abort_if($valor === null, 422);
-        $valor = (int) round($valor);
+        if ($campo->tipo === Campo::TIPO_DADO) {
+            // dano de arma é rolado PURO (nunca 1d20+dado) -- convenção
+            // universal de d20: ataque é 1d20+mod, dano é a própria
+            // notação do dado.
+            $expressao = trim((string) $token->ficha->valorBrutoCampo($campo));
+            abort_if($expressao === '', 422);
+        } else {
+            $valor = $token->ficha->maximoEfetivo($campo);
+            abort_if($valor === null, 422);
+            $valor = (int) round($valor);
 
-        // "-3" é um termo bruto válido pro regex de RolagemDados; "+-3"
-        // NÃO é -- por isso o sinal só é escrito quando $valor >= 0.
-        $expressao = '1d20'.($valor >= 0 ? '+' : '').$valor;
-        $resultado = RolagemDados::rolar($expressao);
+            // "-3" é um termo bruto válido pro regex de RolagemDados; "+-3"
+            // NÃO é -- por isso o sinal só é escrito quando $valor >= 0.
+            $expressao = '1d20'.($valor >= 0 ? '+' : '').$valor;
+        }
+
+        // tipo=dado é texto livre NUNCA validado ao salvar (nenhuma regra
+        // em FichaEditor/CamposManager) -- um jogador pode ter digitado
+        // "espada longa" em vez de "1d8+3". RolagemDados::rolar() lança
+        // InvalidArgumentException pra notação inválida (ou vazia) -- vira
+        // 422 controlado, nunca um erro 500 nem uma rolagem inventada.
+        try {
+            $resultado = RolagemDados::rolar($expressao);
+        } catch (\InvalidArgumentException) {
+            abort(422);
+        }
 
         $oculta = $this->papel === 'mestre' && $this->rolagemOculta;
 
@@ -1392,12 +1414,15 @@ class MesaVirtualBoard extends Component
 
             $valoresPorCampo = [];
             foreach ($modulosFicha->flatMap(fn ($m) => $m->campos) as $campo) {
-                if ($campo->tipo !== Campo::TIPO_NUMERO) {
+                if (! in_array($campo->tipo, [Campo::TIPO_NUMERO, Campo::TIPO_DADO], true)) {
                     continue;
                 }
 
+                // tipo=dado (ex: "1d8+3") não é numérico -- mostra o valor
+                // bruto direto, sem passar por maximoEfetivo() (que faria
+                // is_numeric()+float e devolveria null pra qualquer notação).
                 $valoresPorCampo[$campo->id] = [
-                    'maximo' => $ficha->maximoEfetivo($campo, $formula),
+                    'maximo' => $campo->tipo === Campo::TIPO_DADO ? $ficha->valorBrutoCampo($campo) : $ficha->maximoEfetivo($campo, $formula),
                     'atual' => $porCampoId[$campo->id]->valor_atual ?? null,
                 ];
             }

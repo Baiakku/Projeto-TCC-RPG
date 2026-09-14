@@ -1705,6 +1705,110 @@ test('rolar valor de ficha sem token nenhum selecionado retorna 422', function (
         ->assertStatus(422);
 });
 
+// ── Campo::tipo=dado rolável pelo token "personagem" (Achado B) ────────────
+
+test('rolar campo tipo=dado pelo token posta a notacao pura no chat, sem 1d20', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $dano = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Dano da Espada', 'tipo' => 'dado', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $dano->id, 'valor' => '1d8+3']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)->call('rolarValorFichaToken', $dano->id);
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->first();
+    expect($mensagem)->not->toBeNull();
+    // 1d8 (1 a 8) + 3 -> total entre 4 e 11 -- NUNCA 1d20 somado junto.
+    expect($mensagem->rolagem_total)->toBeGreaterThanOrEqual(4);
+    expect($mensagem->rolagem_total)->toBeLessThanOrEqual(11);
+    expect($mensagem->texto)->toContain('1d8');
+    expect($mensagem->texto)->not->toContain('1d20');
+});
+
+test('rolar campo tipo=dado vazio pelo token retorna 422 sem criar mensagem', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $dano = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Dano da Espada', 'tipo' => 'dado', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    // nunca preenchido -- sem FichaCampo nenhuma pra esse campo.
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)
+        ->call('rolarValorFichaToken', $dano->id)
+        ->assertStatus(422);
+
+    expect(ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->exists())->toBeFalse();
+});
+
+test('rolar campo tipo=dado com notacao invalida pelo token retorna 422 sem criar mensagem', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $dano = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Dano da Espada', 'tipo' => 'dado', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    // tipo=dado nunca é validado ao salvar -- texto livre digitado errado.
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $dano->id, 'valor' => 'espada longa']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)
+        ->call('rolarValorFichaToken', $dano->id)
+        ->assertStatus(422);
+
+    expect(ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->exists())->toBeFalse();
+});
+
+test('painel do token personagem mostra o valor bruto do campo tipo=dado', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $dano = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Dano da Espada', 'tipo' => 'dado', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $dano->id, 'valor' => '1d8+3']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id);
+
+    expect($mesa->viewData('dadosFichaToken')['valores'][$dano->id]['maximo'])->toBe('1d8+3');
+});
+
+test('painel do token personagem com campo tipo=dado vazio nao mostra valor pra rolar', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $dano = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Dano da Espada', 'tipo' => 'dado', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    // nunca preenchido.
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id);
+
+    // filled(null) é false -- o botão "Rolar" do blade fica escondido.
+    expect($mesa->viewData('dadosFichaToken')['valores'][$dano->id]['maximo'])->toBeNull();
+});
+
 // ── Campo::modo=tabela num token "criatura" (Gap 3) ─────────────────────────
 
 test('token criatura com campo modo=tabela nao corrompe o valor ao abrir e salvar', function () {

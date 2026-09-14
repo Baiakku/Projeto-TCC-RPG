@@ -245,17 +245,78 @@ class Ficha extends Model
      */
     public function maximoEfetivo(Campo $campo, ?array $formula = null): ?float
     {
-        $this->loadMissing('campos');
-
         if ($campo->ehFormula() && $campo->formula_travada) {
             $formula ??= $this->valoresFormula();
 
             return $formula['sugestoes'][$campo->id] ?? null;
         }
 
-        $bruto = $this->campos->firstWhere('campo_id', $campo->id)?->valor;
+        $bruto = $this->valorBrutoCampo($campo);
 
         return is_numeric($bruto) ? (float) $bruto : null;
+    }
+
+    /**
+     * Valor bruto (string) salvo em FichaCampo.valor pra este campo, sem
+     * nenhuma coerção -- extraído de maximoEfetivo() pra também servir
+     * Campo::TIPO_DADO (ex: "1d8+3"), que não é numérico e não devia
+     * passar pelo is_numeric()+float cast de maximoEfetivo(). Ver
+     * MesaVirtualBoard::rolarValorFichaToken() e docs/decisoes-estruturais.md.
+     */
+    public function valorBrutoCampo(Campo $campo): ?string
+    {
+        $this->loadMissing('campos');
+
+        return $this->campos->firstWhere('campo_id', $campo->id)?->valor;
+    }
+
+    /**
+     * Valor resolvido de um "atributo" pelo NOME (normalizado) -- usado só
+     * por ModuloConteudoPrerequisito tipo=atributo, que guarda o nome como
+     * string livre (não um campo_id), do mesmo jeito que uma fórmula
+     * referencia campo por nome. Reimplementação LOCAL da mesma prioridade
+     * que ResolvedorFormulaCampos usa (Campo real vence variável embutida;
+     * nome ambíguo entre dois Campos nunca resolve) -- mesmo padrão que
+     * variaveisDeConteudosEscolhidos() já usa (agrupamento próprio, não
+     * reusa o agrupamento PRIVADO de ResolvedorFormulaCampos, que o próprio
+     * docblock da classe marca como "uso interno, nunca exposto fora").
+     * Null quando o nome não resolve pra nada -- pré-requisito que
+     * referencia isso NUNCA é considerado atendido (gate fechado por
+     * padrão, nunca aberto por engano -- ver
+     * ModuloConteudo::prerequisitosNaoAtendidosPor()).
+     */
+    public function valorAtributoPorNome(string $nome): ?float
+    {
+        $slug = FormulaCampo::normalizarNome($nome);
+
+        $porSlug = [];
+        $ambiguos = [];
+
+        foreach ($this->modulosFicha()->flatMap(fn (Modulo $m) => $m->campos) as $campo) {
+            if (! in_array($campo->tipo, [Campo::TIPO_NUMERO, Campo::TIPO_BOOLEANO], true) || $campo->ehTabela()) {
+                continue;
+            }
+
+            $s = FormulaCampo::normalizarNome($campo->nome);
+
+            if (array_key_exists($s, $porSlug)) {
+                $ambiguos[$s] = true;
+            }
+
+            $porSlug[$s] = $campo;
+        }
+
+        if (isset($ambiguos[$slug])) {
+            return null;
+        }
+
+        if (isset($porSlug[$slug])) {
+            return $this->maximoEfetivo($porSlug[$slug]);
+        }
+
+        $variaveisEspeciais = [...$this->variaveisDeConteudosEscolhidos(), 'nivel' => (float) $this->nivel()];
+
+        return array_key_exists($slug, $variaveisEspeciais) ? (float) $variaveisEspeciais[$slug] : null;
     }
 
     /**

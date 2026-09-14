@@ -367,6 +367,15 @@ class FichaEditor extends Component
         $conteudo = $modulo->conteudos()->whereIn('visibilidade', $this->visibilidadesPermitidas())->findOrFail($conteudoId);
 
         if (! $this->ficha->conteudos()->where('modulo_conteudo_id', $conteudo->id)->exists()) {
+            $faltando = $conteudo->prerequisitosNaoAtendidosPor($this->ficha);
+
+            if ($faltando->isNotEmpty()) {
+                $lista = $faltando->map(fn ($p) => $p->descricaoFormatada())->implode(', ');
+                $this->addError("novoConteudoId.{$moduloId}", "Pré-requisito não atendido: {$lista}.");
+
+                return;
+            }
+
             $nivel = $this->novoNivel[$moduloId] ?? null;
 
             $this->ficha->conteudos()->attach($conteudo->id, [

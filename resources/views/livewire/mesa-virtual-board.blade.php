@@ -1373,7 +1373,7 @@
 
                             <div class="flex flex-col gap-2.5">
                                 @foreach ($dadosFichaToken['modulosFicha']->flatMap(fn ($m) => $m->campos) as $campo)
-                                    @continue($campo->tipo !== 'numero')
+                                    @continue(! in_array($campo->tipo, ['numero', 'dado']))
                                     @php $info = $dadosFichaToken['valores'][$campo->id] ?? ['maximo' => null, 'atual' => null]; @endphp
                                     <div>
                                         <label class="mb-1 block text-[.72rem] uppercase tracking-wider text-parchment/40">{{ $campo->nome }}</label>
@@ -1391,7 +1391,7 @@
                                                 <p class="flex-1 rounded border border-white/10 bg-white/[.02] px-3 py-2 text-[.85rem] text-parchment/70">
                                                     {{ $info['maximo'] ?? '--' }}
                                                 </p>
-                                                @if (is_numeric($info['maximo']))
+                                                @if (filled($info['maximo']))
                                                     <button type="button" wire:click="rolarValorFichaToken({{ $campo->id }})"
                                                         wire:loading.attr="disabled"
                                                         class="shrink-0 rounded border border-accent/50 px-3 py-2 font-heading text-[.65rem] uppercase tracking-wider text-accent/80 transition-colors hover:bg-accent/10">

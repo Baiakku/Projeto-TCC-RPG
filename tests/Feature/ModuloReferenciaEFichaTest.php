@@ -10,6 +10,7 @@ use App\Models\Ficha;
 use App\Models\FichaCampo;
 use App\Models\Modulo;
 use App\Models\ModuloConteudo;
+use App\Models\ModuloConteudoPrerequisito;
 use App\Models\Sistema;
 use App\Models\User;
 use Livewire\Livewire;
@@ -1839,4 +1840,199 @@ test('ficha editor mostra atributos do conteudo escolhido', function () {
     Livewire::test(FichaEditor::class, ['ficha' => $ficha])
         ->assertSee('Bônus de Força: 2')
         ->assertDontSee('Bônus Nunca Preenchido');
+});
+
+// ── ModuloConteudoPrerequisito aplicado ao escolher conteúdo (Achado A) ─────
+
+test('adicionar conteudo com pre-requisito tipo=item nao atendido bloqueia', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $talentos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Talentos']);
+    $basico = ModuloConteudo::create(['modulo_id' => $talentos->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Talento Básico', 'visibilidade' => 'publico']);
+    $avancado = ModuloConteudo::create(['modulo_id' => $talentos->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Talento Avançado', 'visibilidade' => 'publico']);
+    $avancado->prerequisitos()->create(['tipo' => ModuloConteudoPrerequisito::TIPO_ITEM, 'prerequisito_conteudo_id' => $basico->id, 'ordem' => 0]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("novoConteudoId.{$talentos->id}", $avancado->id)
+        ->call('adicionarConteudo', $talentos->id)
+        ->assertHasErrors("novoConteudoId.{$talentos->id}")
+        ->assertSee('Pré-requisito não atendido');
+
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $avancado->id)->exists())->toBeFalse();
+});
+
+test('adicionar conteudo com pre-requisito tipo=item atendido permite', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $talentos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Talentos']);
+    $basico = ModuloConteudo::create(['modulo_id' => $talentos->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Talento Básico', 'visibilidade' => 'publico']);
+    $avancado = ModuloConteudo::create(['modulo_id' => $talentos->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Talento Avançado', 'visibilidade' => 'publico']);
+    $avancado->prerequisitos()->create(['tipo' => ModuloConteudoPrerequisito::TIPO_ITEM, 'prerequisito_conteudo_id' => $basico->id, 'ordem' => 0]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($basico->id);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("novoConteudoId.{$talentos->id}", $avancado->id)
+        ->call('adicionarConteudo', $talentos->id)
+        ->assertHasNoErrors();
+
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $avancado->id)->exists())->toBeTrue();
+});
+
+test('pre-requisito tipo=item cujo alvo esta em outro modulo funciona normalmente', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Classes']);
+    $guerreiro = ModuloConteudo::create(['modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Guerreiro', 'visibilidade' => 'publico']);
+    $talentos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Talentos']);
+    $talentoDeGuerreiro = ModuloConteudo::create(['modulo_id' => $talentos->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Ataque Extra', 'visibilidade' => 'publico']);
+    // pré-requisito aponta pra um conteúdo de OUTRO módulo (Classes, não
+    // Talentos) -- prova que a checagem em runtime não presume mesmo
+    // módulo, só a tela do Criador restringe a lista de escolha.
+    $talentoDeGuerreiro->prerequisitos()->create(['tipo' => ModuloConteudoPrerequisito::TIPO_ITEM, 'prerequisito_conteudo_id' => $guerreiro->id, 'ordem' => 0]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($guerreiro->id);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("novoConteudoId.{$talentos->id}", $talentoDeGuerreiro->id)
+        ->call('adicionarConteudo', $talentos->id)
+        ->assertHasNoErrors();
+
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $talentoDeGuerreiro->id)->exists())->toBeTrue();
+});
+
+test('adicionar conteudo com pre-requisito tipo=atributo (nivel embutido) nao atendido bloqueia', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $talentos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Talentos']);
+    $poderoso = ModuloConteudo::create(['modulo_id' => $talentos->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Talento Poderoso', 'visibilidade' => 'publico']);
+    $poderoso->prerequisitos()->create(['tipo' => ModuloConteudoPrerequisito::TIPO_ATRIBUTO, 'atributo' => 'nivel', 'valor_minimo' => 5, 'ordem' => 0]);
+
+    $jogadorUser = User::factory()->create();
+    // ficha sem classe escolhida -> Ficha::nivel() cai no default 1, abaixo do mínimo de 5.
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("novoConteudoId.{$talentos->id}", $poderoso->id)
+        ->call('adicionarConteudo', $talentos->id)
+        ->assertHasErrors("novoConteudoId.{$talentos->id}");
+
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $poderoso->id)->exists())->toBeFalse();
+});
+
+test('adicionar conteudo com pre-requisito tipo=atributo atendido exatamente no minimo permite', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    // nome 'classes' em minúsculo -- convenção que Modulo::ehClasse() reconhece sem papel_catalogo explícito.
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $guerreiro = ModuloConteudo::create(['modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Guerreiro', 'visibilidade' => 'publico']);
+    $talentos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Talentos']);
+    $poderoso = ModuloConteudo::create(['modulo_id' => $talentos->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Talento Poderoso', 'visibilidade' => 'publico']);
+    $poderoso->prerequisitos()->create(['tipo' => ModuloConteudoPrerequisito::TIPO_ATRIBUTO, 'atributo' => 'nivel', 'valor_minimo' => 5, 'ordem' => 0]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    // nível EXATAMENTE 5 -- prova a fronteira >=, não só folgado.
+    $ficha->conteudos()->attach($guerreiro->id, ['level' => 5]);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("novoConteudoId.{$talentos->id}", $poderoso->id)
+        ->call('adicionarConteudo', $talentos->id)
+        ->assertHasNoErrors();
+
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $poderoso->id)->exists())->toBeTrue();
+});
+
+test('pre-requisito tipo=atributo pode referenciar um campo comum da ficha, nao so nivel', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $forca = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Força', 'tipo' => 'numero', 'ordem' => 1]);
+    $talentos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Talentos']);
+    $poderoso = ModuloConteudo::create(['modulo_id' => $talentos->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Talento Poderoso', 'visibilidade' => 'publico']);
+    $poderoso->prerequisitos()->create(['tipo' => ModuloConteudoPrerequisito::TIPO_ATRIBUTO, 'atributo' => 'Força', 'valor_minimo' => 13, 'ordem' => 0]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $forca->id, 'valor' => '10']);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("novoConteudoId.{$talentos->id}", $poderoso->id)
+        ->call('adicionarConteudo', $talentos->id)
+        ->assertHasErrors("novoConteudoId.{$talentos->id}");
+
+    FichaCampo::where('ficha_id', $ficha->id)->where('campo_id', $forca->id)->update(['valor' => '13']);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("novoConteudoId.{$talentos->id}", $poderoso->id)
+        ->call('adicionarConteudo', $talentos->id)
+        ->assertHasNoErrors();
+
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $poderoso->id)->exists())->toBeTrue();
+});
+
+test('pre-requisito tipo=atributo com nome que nao resolve pra nada bloqueia -- gate fechado por padrao', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $talentos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Talentos']);
+    $poderoso = ModuloConteudo::create(['modulo_id' => $talentos->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Talento Poderoso', 'visibilidade' => 'publico']);
+    // erro de digitação do Criador -- nenhum Campo nem variável embutida se chama isso.
+    $poderoso->prerequisitos()->create(['tipo' => ModuloConteudoPrerequisito::TIPO_ATRIBUTO, 'atributo' => 'sabedoria_ancestral', 'valor_minimo' => 10, 'ordem' => 0]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("novoConteudoId.{$talentos->id}", $poderoso->id)
+        ->call('adicionarConteudo', $talentos->id)
+        ->assertHasErrors("novoConteudoId.{$talentos->id}");
+
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $poderoso->id)->exists())->toBeFalse();
+});
+
+test('pre-requisito tipo=texto nunca bloqueia, mesmo prosa livre nao verificavel', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $talentos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Talentos']);
+    $poderoso = ModuloConteudo::create(['modulo_id' => $talentos->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Talento Poderoso', 'visibilidade' => 'publico']);
+    $poderoso->prerequisitos()->create(['tipo' => ModuloConteudoPrerequisito::TIPO_TEXTO, 'texto' => 'Aprovação do mestre', 'ordem' => 0]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("novoConteudoId.{$talentos->id}", $poderoso->id)
+        ->call('adicionarConteudo', $talentos->id)
+        ->assertHasNoErrors();
+
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $poderoso->id)->exists())->toBeTrue();
+});
+
+test('dois pre-requisitos, so um nao atendido, ainda bloqueia', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $talentos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Talentos']);
+    $basico = ModuloConteudo::create(['modulo_id' => $talentos->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Talento Básico', 'visibilidade' => 'publico']);
+    $avancado = ModuloConteudo::create(['modulo_id' => $talentos->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Talento Avançado', 'visibilidade' => 'publico']);
+    $avancado->prerequisitos()->create(['tipo' => ModuloConteudoPrerequisito::TIPO_ITEM, 'prerequisito_conteudo_id' => $basico->id, 'ordem' => 0]);
+    $avancado->prerequisitos()->create(['tipo' => ModuloConteudoPrerequisito::TIPO_ATRIBUTO, 'atributo' => 'nivel', 'valor_minimo' => 5, 'ordem' => 1]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    // atende o pré-requisito de item, mas fica no nível padrão 1 -- falta o de atributo.
+    $ficha->conteudos()->attach($basico->id);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("novoConteudoId.{$talentos->id}", $avancado->id)
+        ->call('adicionarConteudo', $talentos->id)
+        ->assertHasErrors("novoConteudoId.{$talentos->id}");
+
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $avancado->id)->exists())->toBeFalse();
 });

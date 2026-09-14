@@ -122,6 +122,9 @@
                         Adicionar
                     </button>
                 </div>
+                @error("novoConteudoId.{$modulo->id}")
+                    <p class="mt-1 text-[.75rem] text-ember">{{ $message }}</p>
+                @enderror
             @endif
         </div>
     @endforeach
