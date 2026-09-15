@@ -1107,6 +1107,26 @@ test('criar grupo com nome vazio ou sem células não salva nada', function () {
     expect(\App\Models\MesaFogGrupo::count())->toBe(0);
 });
 
+test('criar grupo de nevoa com mais de 10000 celulas retorna 422 sem salvar nada', function () {
+    // mesmo teto de aplicarRetanguloFog() -- criarGrupoFog() recebe as
+    // células direto do cliente sem limite nenhum, diferente do retângulo
+    // que já validava a área.
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $celulas = [];
+    for ($i = 0; $i < 10001; $i++) {
+        $celulas[] = [$i, 0];
+    }
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('criarGrupoFog', 'Grupo enorme', $celulas)
+        ->assertStatus(422);
+
+    expect(\App\Models\MesaFogGrupo::count())->toBe(0);
+});
+
 test('jogador não pode gerenciar grupos de névoa', function () {
     [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
     $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
@@ -2028,6 +2048,39 @@ test('campo dado combinado com texto invalido rola so o principal, nao aborta a 
     expect($mensagem)->not->toBeNull();
     expect($mensagem->rolagem_total)->toBeGreaterThanOrEqual(1);
     expect($mensagem->rolagem_total)->toBeLessThanOrEqual(6);
+});
+
+test('campo dado combinado com o PRINCIPAL em notacao de pool rola so o pool, nao aborta com 422', function () {
+    // Bug real: o campo principal em notação de pool ("8d10>=6") + um
+    // dado_combinado_id apontando pra um campo aditivo válido ("1d8")
+    // montava "8d10>=6+1d8" -- nem pool nem aditiva, RolagemDados::rolar()
+    // rejeitava a expressão INTEIRA e abortava com 422, mesmo o pool
+    // sozinho sendo perfeitamente válido. rolarValorFichaToken() agora só
+    // tenta combinar quando o PRINCIPAL também é notação aditiva-compatível
+    // (RolagemDados::ehNotacaoValida($expressao)).
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $fisico = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Físico', 'tipo' => 'dado', 'ordem' => 1]);
+    $dados = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Dados de Estresse', 'tipo' => 'dado', 'ordem' => 2, 'dado_combinado_id' => $fisico->id]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $fisico->id, 'valor' => '1d8']);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $dados->id, 'valor' => '8d10>=6']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)->call('rolarValorFichaToken', $dados->id)->assertOk();
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->first();
+    expect($mensagem)->not->toBeNull();
+    // 8d10>=6 conta sucessos (0 a 8) -- nunca soma com o "1d8" combinado.
+    expect($mensagem->rolagem_total)->toBeGreaterThanOrEqual(0);
+    expect($mensagem->rolagem_total)->toBeLessThanOrEqual(8);
+    expect($mensagem->texto)->toContain('8d10');
+    expect($mensagem->texto)->not->toContain('1d8');
 });
 
 // ── Pool de dados com contagem de sucessos (RolagemDados::rolar) ────────────

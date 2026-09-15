@@ -1579,6 +1579,90 @@ Suíte completa: 362 passed (942 assertions), sem regressão.
 
 ---
 
+## 2026-09-15 -- Revisão geral #2: interação entre pool + dado combinado, e teto de névoa
+
+Segunda varredura livre por coisas melhoráveis (a primeira foi
+2026-09-14, achou 4 correções pontuais). Desta vez o foco foi
+justamente nas 3 features de dado adicionadas nas últimas 2 entradas
+(dado combinado, pool, vantagem/desvantagem) E nos subsistemas da mesa
+virtual menos exercitados por revisão até agora (névoa, paredes,
+layout, combate) -- confirmando que autorização, N+1 e índices de FK
+nesses subsistemas estão OK (sem achado novo ali), mas encontrando um
+bug real na INTERAÇÃO entre duas features que, isoladas, já tinham
+sido revisadas e testadas:
+
+**Bug real: campo principal em notação de pool + `dado_combinado_id`
+abortava a rolagem inteira com 422.**
+`MesaVirtualBoard::rolarValorFichaToken()` já checava
+`RolagemDados::ehNotacaoValida()` no campo COMBINADO antes de
+concatenar (ver entrada de 2026-09-14, "dado combinado") -- mas nunca
+checava se o campo PRINCIPAL também era compatível com concatenação
+aditiva. Como `tipo=dado` é texto livre nunca validado ao salvar, nada
+impedia um jogador de digitar a notação de pool (`"8d10>=6"`, também
+adicionada na mesma entrada) no campo PRINCIPAL de um `Campo` que
+também tivesse `dado_combinado_id` configurado -- o método montava
+`"8d10>=6+1d8"`, que não é pool (regex ancorada, não aceita sufixo) nem
+aditiva (`>=` não existe nessa gramática), e `RolagemDados::rolar()`
+rejeitava a expressão INTEIRA, abortando com 422 uma rolagem que,
+sozinha (só o pool, sem o combinado), era perfeitamente válida --
+exatamente a mesma classe de bug que o cuidado com "texto lixo no
+campo combinado" já evitava, só que do lado do campo PRINCIPAL em vez
+do combinado.
+
+**Corrigido:** `RolagemDados::ehNotacaoValida($expressao)` (o
+PRINCIPAL, não só o combinado) agora também precisa passar antes de
+tentar combinar -- `if ($campo->dado_combinado_id &&
+RolagemDados::ehNotacaoValida($expressao))`. Se o principal for pool
+(ou qualquer notação que `ehNotacaoValida()` não aceite), o combine é
+pulado e o principal rola sozinho, sem abortar -- mesmo espírito de
+"degrada graciosamente" já documentado pra essa feature. Um campo
+principal em notação aditiva ou vantagem/desvantagem (`kh`/`kl`)
+continua combinando normalmente, sem mudança nenhuma nesses casos.
+
+**Limitação aceita, não corrigida (cosmética, não funcional):** o
+badge "+ {campo} ao rolar" na blade do token continua aparecendo
+sempre que `dado_combinado_id` está configurado, independente do texto
+ATUAL do campo principal -- reflete a CONFIGURAÇÃO (o Criador ligou os
+2 campos), não uma prévia ao vivo de "vai combinar ou não no próximo
+clique". Um jogador que trocar o principal pra notação de pool vê o
+badge mesmo sabendo que, tecnicamente, esse clique específico não vai
+combinar -- checar isso ao vivo exigiria rodar `ehNotacaoValida()` a
+cada render só pra decidir mostrar ou não um texto informativo, custo
+não justificado por um caso de uso raro (um sistema misturar pool e
+dado combinado no MESMO campo).
+
+**Segundo achado, menor: `criarGrupoFog()` sem teto de tamanho.**
+`aplicarRetanguloFog()` já trava área grande demais (`> 10000`
+células) desde antes, mas `criarGrupoFog()` (salvar uma "sala"
+nomeada) recebia o array de células do cliente sem limite nenhum --
+inconsistente com o método irmão. Corrigido com o mesmo teto
+(`abort_if(count($celulas) > 10000, 422, ...)`) -- baixa severidade
+(só mestre da própria mesa consegue chamar), mas defesa barata contra
+um bug de JS ou requisição adulterada inflar um insert em massa
+desnecessário.
+
+**Confirmado sem achado nesta rodada:** autorização de
+névoa/paredes/layout/combate (todo mutator confirmado passando por
+`autorizarMestre()`); `carregarLayoutSalvo()` escopado certo
+(`mestre_id` OU `publico=true`, sem vazamento entre mestres);
+`moverTurno()`/ordem de iniciativa sem off-by-one; nenhum
+`dd()`/`dump()`/debug esquecido. **Registrado, não corrigido nesta
+rodada (fora de escopo, decisão consciente de não fazer tudo de uma
+vez):** `CatalogoItens`, `ConteudosIndex`, `ExplorarSistemas`,
+`ModulosGlobalindex`, `Mestre\CampanhasIndex` continuam com zero teste
+dedicado (mesmo gap já registrado em 2026-09-14); ausência de índice
+explícito em algumas FKs recentes (`campos.dado_combinado_id`,
+`mesa_paredes`, `mesa_layout_grupos`) -- mas isso é convenção do
+projeto INTEIRO (nenhuma tabela tem índice de FK explícito hoje), não
+uma regressão desta rodada, e o volume de dados por mesa/campo é
+pequeno o bastante pra não importar na prática.
+
+**Verificação:** 2 testes novos (regressão do bug de pool+combinado,
+e do teto de névoa). Suíte completa: 364 passed (952 assertions), sem
+regressão.
+
+---
+
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
 Registrado aqui pra não se perder -- são lacunas reais que impedem a

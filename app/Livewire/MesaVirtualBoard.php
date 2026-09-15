@@ -644,7 +644,18 @@ class MesaVirtualBoard extends Component
             // NUNCA concatena sem checar antes (senão um lixo no campo
             // vinculado derrubaria até a rolagem do principal, que
             // sozinho era perfeitamente válido).
-            if ($campo->dado_combinado_id) {
+            //
+            // ehNotacaoValida($expressao) aqui (o PRINCIPAL, não só o
+            // combinado) -- só a gramática ADITIVA aceita concatenação de
+            // "+termo" no final; pool ("8d10>=6") e notação inválida não
+            // aceitam. Sem essa checagem, um campo principal em pool com
+            // dado_combinado_id configurado montaria "8d10>=6+1d8" --
+            // nem pool nem aditiva, RolagemDados::rolar() rejeitaria a
+            // expressão INTEIRA, abortando até a rolagem do pool que,
+            // sozinho, era perfeitamente válido (mesma classe de bug que
+            // o cuidado com texto lixo no campo vinculado já evita, só
+            // que do lado do principal em vez do combinado).
+            if ($campo->dado_combinado_id && RolagemDados::ehNotacaoValida($expressao)) {
                 $campoCombinado = $token->ficha->modulosFicha()->flatMap(fn ($m) => $m->campos)->firstWhere('id', $campo->dado_combinado_id);
                 $valorCombinado = ($campoCombinado && $campoCombinado->tipo === Campo::TIPO_DADO)
                     ? trim((string) $token->ficha->valorBrutoCampo($campoCombinado))
@@ -899,6 +910,11 @@ class MesaVirtualBoard extends Component
         if ($nome === '' || empty($celulas)) {
             return;
         }
+
+        // mesmo teto de aplicarRetanguloFog() -- $celulas vem do cliente sem
+        // limite nenhum; sem essa trava, uma seleção grande demais (bug no
+        // JS ou requisição adulterada) faria um insert em massa desnecessário.
+        abort_if(count($celulas) > 10000, 422, 'Grupo grande demais.');
 
         $grupo = MesaFogGrupo::create([
             'mesa_id' => $this->mesa()->id,
