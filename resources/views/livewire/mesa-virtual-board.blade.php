@@ -1371,6 +1371,22 @@
                         <div class="mt-2 border-t border-white/10 pt-3">
                             <span class="mb-2 block font-heading text-[.7rem] uppercase tracking-[.15em] text-accent/50">Atributos da ficha</span>
 
+                            <div class="mb-3 flex flex-wrap items-center gap-1.5">
+                                <span class="mr-1 text-[.68rem] text-parchment/40">Próxima rolagem de atributo:</span>
+                                <button type="button" wire:click="$set('modoRolagemAtributo', 'normal')"
+                                    class="rounded border px-2.5 py-1 font-heading text-[.62rem] uppercase tracking-wider transition-colors {{ $modoRolagemAtributo === 'normal' ? 'border-accent/50 bg-accent/15 text-accent' : 'border-white/10 text-parchment/45 hover:border-white/20' }}">
+                                    Normal
+                                </button>
+                                <button type="button" wire:click="$set('modoRolagemAtributo', 'vantagem')"
+                                    class="rounded border px-2.5 py-1 font-heading text-[.62rem] uppercase tracking-wider transition-colors {{ $modoRolagemAtributo === 'vantagem' ? 'border-accent/50 bg-accent/15 text-accent' : 'border-white/10 text-parchment/45 hover:border-white/20' }}">
+                                    Vantagem
+                                </button>
+                                <button type="button" wire:click="$set('modoRolagemAtributo', 'desvantagem')"
+                                    class="rounded border px-2.5 py-1 font-heading text-[.62rem] uppercase tracking-wider transition-colors {{ $modoRolagemAtributo === 'desvantagem' ? 'border-accent/50 bg-accent/15 text-accent' : 'border-white/10 text-parchment/45 hover:border-white/20' }}">
+                                    Desvantagem
+                                </button>
+                            </div>
+
                             <div class="flex flex-col gap-2.5">
                                 @foreach ($dadosFichaToken['modulosFicha']->flatMap(fn ($m) => $m->campos) as $campo)
                                     @continue(! in_array($campo->tipo, ['numero', 'dado']))

@@ -74,6 +74,17 @@ class MesaVirtualBoard extends Component
     // $this->papel === 'mestre'; jogador nem vê essa opção.
     public bool $rolagemOculta = false;
 
+    // Vantagem/desvantagem pro PRÓXIMO clique em "Rolar" de um atributo
+    // (rolarValorFichaToken(), ramo tipo=numero) -- "normal"|"vantagem"|
+    // "desvantagem". Semântica de "1 tiro só": lido e resetado pra
+    // "normal" no MOMENTO em que a rolagem é montada, nunca fica "armado"
+    // sem querer pra rolagem seguinte de outro campo/token (ver
+    // docs/decisoes-estruturais.md) -- também resetado ao trocar de token
+    // em abrirToken(). Disponível pra jogador E mestre (diferente de
+    // rolagemOculta): quem decide vantagem/desvantagem é quem está
+    // rolando, não é uma ferramenta exclusiva do mestre.
+    public string $modoRolagemAtributo = 'normal';
+
     public function mount(Sessao $sessao, string $papel): void
     {
         $this->autorizar($sessao, $papel);
@@ -428,6 +439,7 @@ class MesaVirtualBoard extends Component
         $this->tokenEditTamanho = $token->tamanho;
         $this->tokenEditAtributos = $token->atributos_json ?? [];
         $this->tokenEditImagem = null;
+        $this->modoRolagemAtributo = 'normal';
     }
 
     public function fecharToken(): void
@@ -650,9 +662,24 @@ class MesaVirtualBoard extends Component
             abort_if($valor === null, 422);
             $valor = (int) round($valor);
 
+            // "1 tiro só": consome e já reseta modoRolagemAtributo aqui, antes
+            // de qualquer coisa que possa abortar mais abaixo -- nunca fica
+            // "armado" pra próxima rolagem de outro campo/token sem querer
+            // (ver comentário da prop). match() com default explícito porque
+            // é uma prop public -- um request Livewire forjado poderia setar
+            // qualquer string, não só as 3 do <select>.
+            $modo = $this->modoRolagemAtributo;
+            $this->modoRolagemAtributo = 'normal';
+
             // "-3" é um termo bruto válido pro regex de RolagemDados; "+-3"
             // NÃO é -- por isso o sinal só é escrito quando $valor >= 0.
-            $expressao = '1d20'.($valor >= 0 ? '+' : '').$valor;
+            $sinalValor = $valor >= 0 ? '+' : '';
+
+            $expressao = match ($modo) {
+                'vantagem' => "2d20kh1{$sinalValor}{$valor}",
+                'desvantagem' => "2d20kl1{$sinalValor}{$valor}",
+                default => "1d20{$sinalValor}{$valor}",
+            };
         }
 
         // tipo=dado é texto livre NUNCA validado ao salvar (nenhuma regra

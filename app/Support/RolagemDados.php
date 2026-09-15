@@ -8,12 +8,28 @@ use InvalidArgumentException;
  * Interpreta notação de dado tipo "1d20+5", "2d6-1", "1d20+1d4+3" e rola de
  * verdade (random_int, não é decorativo) -- server-side de propósito, pra
  * ninguém conseguir forjar um resultado mexendo no navegador.
+ *
+ * Um termo de dado pode opcionalmente terminar em "k[hl]<N>" -- mantém só
+ * os N maiores ("kh", keep highest) ou menores ("kl", keep lowest) dados
+ * rolados, somando só esses (os outros aparecem no detalhe entre
+ * parênteses, mas não contam pro total). Ex: "2d20kh1" é a vantagem
+ * clássica de d20 (rola 2, fica com o maior); "2d20kl1" é desvantagem;
+ * "4d6kh3" é o "rola 4d6, descarta o menor" comum de geração de atributo.
+ * Construído genérico (não é "vantagem"/"desvantagem" só de nome) --
+ * qualquer sistema com mecânica de "role N, fique com M" usa a mesma
+ * notação. Ver docs/decisoes-estruturais.md.
  */
 class RolagemDados
 {
     const MAX_TERMOS = 10;
     const MAX_QUANTIDADE_DADOS = 100;
     const MAX_LADOS = 1000;
+
+    // Termo de dado: quantidade opcional + "d" + lados, com um sufixo
+    // "k[hl]<N>" (manter maior/menor) opcional -- reaproveitado nos 2
+    // pontos que precisam da gramática aditiva completa (ehNotacaoValida()
+    // e o regex de validação em rolar()) e no regex de captura por termo.
+    const TERMO_DADO = '\d*d\d+(?:k[hl]\d+)?';
 
     /**
      * Só a sintaxe (regex aditiva) -- sem rolar nada, sem gastar
@@ -26,7 +42,7 @@ class RolagemDados
     {
         $expr = strtolower(preg_replace('/\s+/', '', $expressao) ?? '');
 
-        return $expr !== '' && preg_match('/^[+-]?(\d*d\d+|\d+)([+-](\d*d\d+|\d+))*$/', $expr) === 1;
+        return $expr !== '' && preg_match('/^[+-]?('.self::TERMO_DADO.'|\d+)([+-]('.self::TERMO_DADO.'|\d+))*$/', $expr) === 1;
     }
 
     /**
@@ -48,11 +64,11 @@ class RolagemDados
             return self::rolarPool((int) $m[1], (int) $m[2], $m[3], (int) $m[4]);
         }
 
-        if (! preg_match('/^[+-]?(\d*d\d+|\d+)([+-](\d*d\d+|\d+))*$/', $expr)) {
+        if (! preg_match('/^[+-]?('.self::TERMO_DADO.'|\d+)([+-]('.self::TERMO_DADO.'|\d+))*$/', $expr)) {
             throw new InvalidArgumentException('Notação de dado inválida. Use algo como 1d20+5 ou 2d6, ou um pool tipo 8d10>=6.');
         }
 
-        preg_match_all('/([+-]?)(\d*d\d+|\d+)/', $expr, $matches, PREG_SET_ORDER);
+        preg_match_all('/([+-]?)('.self::TERMO_DADO.'|\d+)/', $expr, $matches, PREG_SET_ORDER);
 
         if (count($matches) > self::MAX_TERMOS) {
             throw new InvalidArgumentException('Expressão com termos demais (máximo '.self::MAX_TERMOS.').');
@@ -66,9 +82,11 @@ class RolagemDados
             $termo = $match[2];
 
             if (str_contains($termo, 'd')) {
-                [$quantidadeStr, $ladosStr] = explode('d', $termo);
-                $quantidade = $quantidadeStr === '' ? 1 : (int) $quantidadeStr;
-                $lados = (int) $ladosStr;
+                preg_match('/^(\d*)d(\d+)(?:k([hl])(\d+))?$/', $termo, $tm);
+                $quantidade = $tm[1] === '' ? 1 : (int) $tm[1];
+                $lados = (int) $tm[2];
+                $manterTipo = $tm[3] ?? null;
+                $manterQtd = isset($tm[4]) ? (int) $tm[4] : null;
 
                 if ($quantidade < 1 || $quantidade > self::MAX_QUANTIDADE_DADOS) {
                     throw new InvalidArgumentException('Quantidade de dados fora do intervalo (1 a '.self::MAX_QUANTIDADE_DADOS.').');
@@ -78,12 +96,33 @@ class RolagemDados
                     throw new InvalidArgumentException('Dado precisa ter entre 2 e '.self::MAX_LADOS.' lados.');
                 }
 
+                if ($manterTipo !== null && ($manterQtd < 1 || $manterQtd > $quantidade)) {
+                    throw new InvalidArgumentException("Quantidade a manter (k{$manterTipo}) precisa estar entre 1 e {$quantidade}.");
+                }
+
                 $rolagens = [];
                 for ($i = 0; $i < $quantidade; $i++) {
                     $rolagens[] = random_int(1, $lados);
                 }
 
-                $total += array_sum($rolagens) * $sinal;
+                // sem keep-clause: mantém todos (mantidosIndices fica null,
+                // igual antes). Com keep-clause: ordena os ÍNDICES pelo
+                // VALOR rolado (empate não muda a soma -- só importa quais
+                // VALORES entram, não qual dado físico "é" o mantido) e
+                // fica só com os N pedidos.
+                $mantidosIndices = null;
+                $valoresSomados = $rolagens;
+
+                if ($manterTipo !== null) {
+                    $indices = array_keys($rolagens);
+                    usort($indices, fn ($a, $b) => $manterTipo === 'h'
+                        ? $rolagens[$b] <=> $rolagens[$a]
+                        : $rolagens[$a] <=> $rolagens[$b]);
+                    $mantidosIndices = array_slice($indices, 0, $manterQtd);
+                    $valoresSomados = array_map(fn ($i) => $rolagens[$i], $mantidosIndices);
+                }
+
+                $total += array_sum($valoresSomados) * $sinal;
 
                 $detalhes[] = [
                     'tipo' => 'dado',
@@ -91,6 +130,12 @@ class RolagemDados
                     'quantidade' => $quantidade,
                     'lados' => $lados,
                     'rolagens' => $rolagens,
+                    // sempre presentes (nunca omitidas) mesmo quando null --
+                    // formatar() lê essas chaves incondicionalmente pra
+                    // decidir se marca dados descartados.
+                    'manter' => $manterTipo,
+                    'manter_quantidade' => $manterQtd,
+                    'mantidos_indices' => $mantidosIndices,
                 ];
             } else {
                 $valor = (int) $termo * $sinal;
@@ -109,7 +154,10 @@ class RolagemDados
 
     /**
      * Monta algo como "2d6 [4, 6] + 1d4 [3] + 3 = 16" a partir dos detalhes
-     * já rolados.
+     * já rolados. Com keep-clause (ex: "2d20kh1"), o rótulo ganha o sufixo
+     * de volta (senão a notação "some" do resultado) e os dados
+     * DESCARTADOS aparecem entre parênteses -- "2d20kh1 [15, (8)] = 15" --
+     * já que o chat renderiza texto puro (sem tachado/HTML possível).
      */
     private static function formatar(array $detalhes, int $total): string
     {
@@ -119,7 +167,20 @@ class RolagemDados
             $prefixoSinal = $d['sinal'] < 0 ? '-' : ($i === 0 ? '' : '+');
 
             if ($d['tipo'] === 'dado') {
-                $partes[] = trim("{$prefixoSinal} {$d['quantidade']}d{$d['lados']} [".implode(', ', $d['rolagens']).']');
+                $rotulo = "{$d['quantidade']}d{$d['lados']}";
+
+                if ($d['manter'] !== null) {
+                    $rotulo .= "k{$d['manter']}{$d['manter_quantidade']}";
+                    $mantidosSet = array_flip($d['mantidos_indices']);
+                    $exibidos = [];
+                    foreach ($d['rolagens'] as $idx => $valor) {
+                        $exibidos[] = isset($mantidosSet[$idx]) ? (string) $valor : "({$valor})";
+                    }
+                } else {
+                    $exibidos = $d['rolagens'];
+                }
+
+                $partes[] = trim("{$prefixoSinal} {$rotulo} [".implode(', ', $exibidos).']');
             } else {
                 $partes[] = trim("{$prefixoSinal} ".abs($d['valor']));
             }

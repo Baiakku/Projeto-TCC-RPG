@@ -1501,6 +1501,84 @@ regressão.
 
 ---
 
+## 2026-09-15 -- Vantagem/desvantagem (keep-highest/keep-lowest) em RolagemDados
+
+Fechamento do gap achado na varredura de 2026-09-14: nem
+`RolagemDados` nem a rolagem de atributo pelo token da mesa virtual
+suportavam "role N dados, fique só com os M maiores/menores" -- a
+mecânica de vantagem/desvantagem clássica de d20 (`2d20`, mantém o
+maior/menor). Construído GENÉRICO de propósito (não é "vantagem"/
+"desvantagem" só de nome) -- a mesma notação cobre qualquer sistema
+com mecânica de "role N, fique com M", incluindo geração de atributo
+estilo "4d6, descarta o menor" (`4d6kh3`).
+
+**Notação nova:** um termo de dado pode terminar em `k[hl]<N>` -- ex.
+`2d20kh1` (vantagem: mantém o maior de 2), `2d20kl1` (desvantagem:
+mantém o menor), `4d6kh3` (mantém os 3 maiores de 4). Continua
+compondo com o resto da gramática aditiva sem mudança nenhuma
+(`2d20kh1+5` funciona) -- extraído numa constante `TERMO_DADO`
+reaproveitada nos 3 pontos que precisavam da gramática (`rolar()`,
+`ehNotacaoValida()`, e o regex de captura por termo), sem ambiguidade
+com a notação de pool (`>=`/`>` nunca aparecem aqui, `k` nunca aparece
+lá). Só a soma dos valores MANTIDOS entra no total -- os descartados
+aparecem no `formatado` entre parênteses (`2d20kh1 [15, (8)] = 15`),
+já que o chat renderiza `{{ }}` puro (sem tachado/HTML possível).
+
+**Conveniência no botão "Rolar" de atributo:**
+`MesaVirtualBoard::rolarValorFichaToken()` (ramo `tipo=numero`) ganha
+uma prop nova, `modoRolagemAtributo` (`normal`|`vantagem`|
+`desvantagem`), que troca `1d20±valor` por `2d20kh1±valor`/
+`2d20kl1±valor` ao montar a expressão -- um toggle de 3 botões acima
+do painel "Atributos da ficha" (mesmo padrão visual já usado pra
+"Ferramenta" no editor de layout), disponível pra jogador E mestre
+(diferente de `rolagemOculta`, que é só do mestre -- quem decide
+vantagem/desvantagem é quem está rolando). O ramo `tipo=dado` (dano de
+arma) fica deliberadamente de fora -- vantagem/desvantagem é de teste
+de atributo/perícia/resistência, não de dano, mesma convenção já
+documentada nesse método ("dano é rolado PURO"). A rolagem livre por
+chat (`rolarDados()`) ganha a notação de graça, sem nenhuma mudança --
+digitar `2d20kh1+5` direto já funciona assim que o motor aceita.
+
+**Achado do agente de design (Plan) antes do código, corrigido aqui:**
+tratar `modoRolagemAtributo` como um análogo direto de `rolagemOculta`
+(persistente até trocar) seria um risco real de "silenciosamente
+errado" -- um mestre que liga desvantagem pra um teste específico e
+depois clica em "Rolar" num atributo de OUTRO token/campo aplicaria
+desvantagem numa rolagem que não deveria, sem nenhum aviso.
+Corrigido com semântica de "1 tiro só": a prop é lida e resetada pra
+`'normal'` no MOMENTO em que a expressão é montada (antes de qualquer
+`abort_if` mais abaixo), nunca fica "armada" pra rolagem seguinte de
+outro campo -- e também é resetada em `abrirToken()`, como defesa
+extra ao trocar de token selecionado. Consequência aceita e testada
+explicitamente: como o reset só acontece dentro do ramo `numero`, uma
+vantagem "armada" e uma rolagem de dano (`tipo=dado`) no meio do
+caminho NÃO a consome -- ela continua valendo pro próximo atributo
+rolado depois. Também confirmado pelo agente: `usort` por valor nunca
+muda a SOMA mesmo com empate (só importa quais valores entram no
+conjunto mantido, não qual dado físico "é" o mantido); e o guard de
+sinal do `dado_combinado_id` (que olha só o primeiro caractere) não
+quebra com `k`/`h`/`l`/dígitos.
+
+**Segunda correção do mesmo agente:** o `formatar()` original só
+parentetizava os dados descartados sem reescrever o rótulo -- perderia
+o próprio `kh1`/`kl1` da notação no resultado exibido. Corrigido
+incluindo o sufixo de volta no rótulo (`"{$quantidade}d{$lados}k
+{$manter}{$manterQtd}"`). E as 3 chaves novas de `detalhes`
+(`manter`/`manter_quantidade`/`mantidos_indices`) são SEMPRE
+gravadas (mesmo como `null` numa rolagem sem keep-clause), nunca
+omitidas -- senão `formatar()` bateria em chave inexistente em toda
+rolagem de dado comum, não só nas novas.
+
+**Verificação:** 14 testes novos (9 em `RolagemDados::rolar()` --
+vantagem/desvantagem/keep-3-de-4, combinação com termo aditivo,
+limites de manter-quantidade, formatação, no-op de 1 dado só,
+`ehNotacaoValida()` -- e 5 em `SessoesCampanhaTest.php` cobrindo o
+toggle no token: vantagem, desvantagem, normal por padrão, "1 tiro só"
+não fica armado, não afeta `tipo=dado`, reset ao trocar de token).
+Suíte completa: 362 passed (942 assertions), sem regressão.
+
+---
+
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
 Registrado aqui pra não se perder -- são lacunas reais que impedem a

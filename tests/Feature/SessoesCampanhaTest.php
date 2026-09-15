@@ -1553,6 +1553,127 @@ test('rolar valor calculado por formula travada com modificador negativo nao ger
     expect($mensagem->texto)->not->toContain('+ -2');
 });
 
+// ── Vantagem/desvantagem no botao "Rolar" de atributo (modoRolagemAtributo) ──
+
+test('modoRolagemAtributo=vantagem monta 2d20kh1 ao rolar atributo pelo token', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $furtividade = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Furtividade', 'tipo' => 'numero', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $furtividade->id, 'valor' => '7']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)
+        ->set('modoRolagemAtributo', 'vantagem')
+        ->call('rolarValorFichaToken', $furtividade->id);
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->first();
+    expect($mensagem->texto)->toContain('2d20kh1');
+    // 2d20kh1 (1 a 20) + 7 -> total entre 8 e 27, igual ao normal (só muda
+    // COMO os 2 dados de d20 são combinados, não o range possível).
+    expect($mensagem->rolagem_total)->toBeGreaterThanOrEqual(8);
+    expect($mensagem->rolagem_total)->toBeLessThanOrEqual(27);
+    // "1 tiro só" -- não fica armado pra próxima rolagem.
+    expect($mesa->get('modoRolagemAtributo'))->toBe('normal');
+});
+
+test('modoRolagemAtributo=desvantagem monta 2d20kl1 ao rolar atributo pelo token', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $furtividade = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Furtividade', 'tipo' => 'numero', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $furtividade->id, 'valor' => '7']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)
+        ->set('modoRolagemAtributo', 'desvantagem')
+        ->call('rolarValorFichaToken', $furtividade->id);
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->first();
+    expect($mensagem->texto)->toContain('2d20kl1');
+});
+
+test('modoRolagemAtributo sem escolha nenhuma continua rolando 1d20 normal', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $furtividade = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Furtividade', 'tipo' => 'numero', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $furtividade->id, 'valor' => '7']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)->call('rolarValorFichaToken', $furtividade->id);
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->first();
+    expect($mensagem->texto)->not->toContain('2d20');
+});
+
+test('modoRolagemAtributo nao afeta rolagem de campo tipo=dado (dano continua puro)', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $dano = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Dano da Espada', 'tipo' => 'dado', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $dano->id, 'valor' => '1d8+3']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)
+        ->set('modoRolagemAtributo', 'vantagem')
+        ->call('rolarValorFichaToken', $dano->id);
+
+    $mensagem = ChatMensagem::where('sessao_id', $sessao->id)->where('tipo', ChatMensagem::TIPO_ROLAGEM)->first();
+    expect($mensagem->texto)->toContain('1d8');
+    expect($mensagem->texto)->not->toContain('2d20');
+    expect($mensagem->texto)->not->toContain('kh');
+    // ainda consome/reseta o "tiro" mesmo não usando -- rolarValorFichaToken()
+    // só lê modoRolagemAtributo no ramo numero, então continua armado (o
+    // ramo dado nunca chega no ponto que reseta). Documentado aqui pra não
+    // virar surpresa: quem rolar dano com vantagem "armada" e depois um
+    // atributo de verdade ainda pega a vantagem no atributo.
+    expect($mesa->get('modoRolagemAtributo'))->toBe('vantagem');
+});
+
+test('abrirToken reseta modoRolagemAtributo pra normal ao trocar de token', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Furtividade', 'tipo' => 'numero', 'ordem' => 1]);
+    $ficha1 = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    $outroJogadorUser = \App\Models\User::factory()->create();
+    CampanhaJogador::create(['campanha_id' => $campanha->id, 'jogador_id' => $outroJogadorUser->jogador->id]);
+    $ficha2 = criarFichaVinculadaNaCampanha($campanha, $outroJogadorUser);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha1->id)->call('criarToken', 0, 0)
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha2->id)->call('criarToken', 1, 0);
+    [$token1, $token2] = $sessao->fresh()->mesa->tokens()->orderBy('id')->get();
+
+    $mesa->call('abrirToken', $token1->id)->set('modoRolagemAtributo', 'vantagem');
+    expect($mesa->get('modoRolagemAtributo'))->toBe('vantagem');
+
+    $mesa->call('abrirToken', $token2->id);
+    expect($mesa->get('modoRolagemAtributo'))->toBe('normal');
+});
+
 test('mestre rola atributo da ficha de outro jogador pelo token e o chat mostra o nome do personagem', function () {
     [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
     $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
@@ -1959,6 +2080,70 @@ test('notacao aditiva antiga continua funcionando sem regressao depois da extens
     $resultado = \App\Support\RolagemDados::rolar('1d20+5');
     expect($resultado['total'])->toBeGreaterThanOrEqual(6);
     expect($resultado['total'])->toBeLessThanOrEqual(25);
+});
+
+// ── Vantagem/desvantagem: keep-highest/keep-lowest (RolagemDados::rolar) ────
+
+test('2d20kh1 (vantagem) mantem so o maior dos 2 dados rolados', function () {
+    $resultado = \App\Support\RolagemDados::rolar('2d20kh1');
+    $rolagens = $resultado['detalhes'][0]['rolagens'];
+
+    expect($resultado['total'])->toBe(max($rolagens));
+    expect($resultado['detalhes'][0]['manter'])->toBe('h');
+    expect($resultado['detalhes'][0]['manter_quantidade'])->toBe(1);
+});
+
+test('2d20kl1 (desvantagem) mantem so o menor dos 2 dados rolados', function () {
+    $resultado = \App\Support\RolagemDados::rolar('2d20kl1');
+    $rolagens = $resultado['detalhes'][0]['rolagens'];
+
+    expect($resultado['total'])->toBe(min($rolagens));
+    expect($resultado['detalhes'][0]['manter'])->toBe('l');
+});
+
+test('4d6kh3 soma os 3 maiores de 4 dados, descartando o menor', function () {
+    $resultado = \App\Support\RolagemDados::rolar('4d6kh3');
+    $rolagens = $resultado['detalhes'][0]['rolagens'];
+    $ordenados = $rolagens;
+    rsort($ordenados);
+    $esperado = array_sum(array_slice($ordenados, 0, 3));
+
+    expect($resultado['total'])->toBe($esperado);
+});
+
+test('keep-clause combinada com termo aditivo funciona (2d20kh1+5)', function () {
+    $resultado = \App\Support\RolagemDados::rolar('2d20kh1+5');
+    $rolagens = $resultado['detalhes'][0]['rolagens'];
+
+    expect($resultado['total'])->toBe(max($rolagens) + 5);
+});
+
+test('manter quantidade maior que a quantidade rolada lanca erro', function () {
+    expect(fn () => \App\Support\RolagemDados::rolar('2d20kh3'))->toThrow(InvalidArgumentException::class);
+});
+
+test('manter quantidade zero lanca erro', function () {
+    expect(fn () => \App\Support\RolagemDados::rolar('2d20kh0'))->toThrow(InvalidArgumentException::class);
+});
+
+test('formatado da keep-clause mostra o sufixo kh/kl e marca os dados descartados entre parenteses', function () {
+    $resultado = \App\Support\RolagemDados::rolar('2d20kh1');
+    $rolagens = $resultado['detalhes'][0]['rolagens'];
+    $descartado = $rolagens[0] === max($rolagens) ? $rolagens[1] : $rolagens[0];
+
+    expect($resultado['formatado'])->toContain('2d20kh1');
+    expect($resultado['formatado'])->toContain("({$descartado})");
+});
+
+test('1d20kh1 (keep-clause com 1 dado so) e um no-op', function () {
+    $resultado = \App\Support\RolagemDados::rolar('1d20kh1');
+    expect($resultado['total'])->toBe($resultado['detalhes'][0]['rolagens'][0]);
+});
+
+test('ehNotacaoValida aceita keep-clause e continua rejeitando lixo', function () {
+    expect(\App\Support\RolagemDados::ehNotacaoValida('2d20kh1'))->toBeTrue();
+    expect(\App\Support\RolagemDados::ehNotacaoValida('2d20kh1+5'))->toBeTrue();
+    expect(\App\Support\RolagemDados::ehNotacaoValida('espada longa'))->toBeFalse();
 });
 
 // ── Campo::modo=tabela num token "criatura" (Gap 3) ─────────────────────────
