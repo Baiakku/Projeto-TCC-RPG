@@ -5,6 +5,7 @@ namespace App\Livewire\Jogador;
 use App\Models\Campanha;
 use App\Models\Sessao;
 use Illuminate\Support\Facades\Auth;
+use Livewire\Attributes\On;
 use Livewire\Component;
 
 class SessaoPainel extends Component
@@ -16,6 +17,19 @@ class SessaoPainel extends Component
         $this->autorizarParticipante($campanha);
 
         $this->campanha = $campanha;
+    }
+
+    /**
+     * Vazio de propósito, mesmo raciocínio de MesaVirtualBoard::
+     * onTokenMovido() -- só precisamos FORÇAR um novo render() pra pegar a
+     * sessão aberta/status novo direto do banco, sem o jogador precisar
+     * recarregar a página quando o mestre abre/inicia/encerra uma sessão
+     * (ver App\Events\SessaoStatusAtualizado).
+     */
+    #[On('echo-private:campanha.{campanha.id},SessaoStatusAtualizado')]
+    public function onSessaoStatusAtualizado(): void
+    {
+        //
     }
 
     protected function autorizarParticipante(Campanha $campanha): void

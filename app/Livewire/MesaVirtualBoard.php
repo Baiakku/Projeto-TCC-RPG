@@ -6,6 +6,7 @@ use App\Events\CombateAtualizado;
 use App\Events\FogAtualizada;
 use App\Events\MensagemEnviada;
 use App\Events\ParedeAtualizada;
+use App\Events\SessaoStatusAtualizado;
 use App\Events\TokenMovido;
 use App\Models\Campo;
 use App\Models\ChatMensagem;
@@ -160,6 +161,7 @@ class MesaVirtualBoard extends Component
         }
 
         $this->sessao->update(['status' => Sessao::STATUS_AGUARDANDO]);
+        $this->avisarSessaoStatusAtualizado();
     }
 
     public function iniciarSessao(): void
@@ -174,6 +176,7 @@ class MesaVirtualBoard extends Component
             'status'     => Sessao::STATUS_EM_ANDAMENTO,
             'comecou_em' => now(),
         ]);
+        $this->avisarSessaoStatusAtualizado();
     }
 
     public function encerrarSessao(): void
@@ -181,11 +184,29 @@ class MesaVirtualBoard extends Component
         $this->autorizarMestre();
 
         $this->sessao->update(['status' => Sessao::STATUS_ENCERRADO]);
+        $this->avisarSessaoStatusAtualizado();
     }
 
     protected function autorizarMestre(): void
     {
         abort_if($this->papel !== 'mestre', 403);
+    }
+
+    /**
+     * Avisa quem está esperando (painel "Minha Campanha" do jogador, ou já
+     * na própria mesa virtual) que o status da sessão mudou -- ver
+     * App\Events\SessaoStatusAtualizado. Mesmo cuidado de resiliência de
+     * avisarNovaMensagem()/avisarCombateAtualizado(): o broadcast nunca pode
+     * derrubar a troca de status que JÁ foi salva no banco se o Reverb
+     * estiver fora do ar por qualquer motivo.
+     */
+    protected function avisarSessaoStatusAtualizado(): void
+    {
+        try {
+            SessaoStatusAtualizado::dispatch($this->sessao->campanha_id, $this->sessao->id);
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 
     /**
@@ -393,6 +414,48 @@ class MesaVirtualBoard extends Component
         $this->novoTokenConteudoId = null;
         $this->novoTokenFichaId = null;
         $this->criandoToken = false;
+    }
+
+    /**
+     * Self-service: o PRÓPRIO jogador coloca o token do personagem dele na
+     * mesa, sem depender do mestre fazer isso por ele. Usa a MESMA ficha já
+     * vinculada em CampanhaJogador.ficha_id (a que FichaEditor edita) --
+     * nunca uma escolhida livremente, então não tem como um jogador criar
+     * um token a partir de qualquer ficha, só da que já é dele nesta
+     * campanha. Idempotente: não duplica se ele já tem um token
+     * "personagem" nesta mesa (chamar de novo por engano não cria um
+     * segundo).
+     */
+    public function adicionarMeuToken(): void
+    {
+        abort_if($this->papel === 'mestre', 403);
+
+        $jogador = Auth::user()->jogador;
+        abort_unless($jogador, 403);
+
+        $mesa = $this->mesa();
+
+        if ($mesa->tokens()->where('controlado_por_jogador_id', $jogador->id)->exists()) {
+            return;
+        }
+
+        $vinculo = CampanhaJogador::where('campanha_id', $this->sessao->campanha_id)
+            ->where('jogador_id', $jogador->id)
+            ->whereNotNull('ficha_id')
+            ->first();
+
+        abort_if(! $vinculo, 422);
+
+        $celula = $mesa->celulaMaisProxima(0, 0);
+
+        $mesa->tokens()->create([
+            'nome' => $vinculo->ficha->nome,
+            'cor' => '#C9A84C',
+            'pos_x' => $celula['x'],
+            'pos_y' => $celula['y'],
+            'ficha_id' => $vinculo->ficha_id,
+            'controlado_por_jogador_id' => $jogador->id,
+        ]);
     }
 
     public function removerToken(int $tokenId): void
@@ -1250,6 +1313,19 @@ class MesaVirtualBoard extends Component
         // direto do banco (já com a posição que o outro usuário salvou).
     }
 
+    /**
+     * Mesmo raciocínio de onTokenMovido() -- vazio de propósito. $this->sessao
+     * é uma prop tipada (model binding do Livewire), refeita do banco a
+     * cada request; só precisamos FORÇAR um novo request/render pra quem
+     * está esperando (jogador vendo "aguardando o mestre iniciar") pegar o
+     * status novo sem recarregar a página.
+     */
+    #[On('echo-private:mesa.{sessao.id},SessaoStatusAtualizado')]
+    public function onSessaoStatusAtualizado(): void
+    {
+        //
+    }
+
     // ── chat e rolagem de dados ─────────────────────────────────────────────
 
     protected function autorEChat(): array
@@ -1467,6 +1543,17 @@ class MesaVirtualBoard extends Component
                 ->get();
         }
 
+        // Só interessa pro jogador decidir se mostra o botão "Adicionar meu
+        // token" (ver adicionarMeuToken()) -- calculado em cima de $tokens
+        // já carregado acima (sem query nova) + 1 query barata pra saber se
+        // ele tem ficha vinculada nesta campanha.
+        $jogadorAtual = $this->papel !== 'mestre' ? Auth::user()->jogador : null;
+        $meuTokenExiste = $jogadorAtual && $tokens->contains(fn (MesaToken $t) => $t->controlado_por_jogador_id === $jogadorAtual->id);
+        $minhaFichaVinculada = $jogadorAtual && CampanhaJogador::where('campanha_id', $this->sessao->campanha_id)
+            ->where('jogador_id', $jogadorAtual->id)
+            ->whereNotNull('ficha_id')
+            ->exists();
+
         $tokenSelecionado = $this->tokenSelecionadoId ? $tokens->firstWhere('id', $this->tokenSelecionadoId) : null;
 
         // dados calculados da ficha (fórmula + atual/máximo de cada campo
@@ -1514,6 +1601,8 @@ class MesaVirtualBoard extends Component
             'paredesJson' => $paredesJson,
             'meusLayouts' => $meusLayouts,
             'layoutsComunidade' => $layoutsComunidade,
+            'meuTokenExiste' => $meuTokenExiste,
+            'minhaFichaVinculada' => $minhaFichaVinculada,
         ]);
     }
 }

@@ -1,5 +1,6 @@
 <?php
 
+use App\Events\SessaoStatusAtualizado;
 use App\Livewire\Jogador\SessaoPainel;
 use App\Livewire\Mestre\SessoesPainel;
 use App\Livewire\MesaVirtualBoard;
@@ -10,6 +11,7 @@ use App\Models\ChatMensagem;
 use App\Models\Ficha;
 use App\Models\FichaCampo;
 use App\Models\MesaLayout;
+use App\Models\MesaToken;
 use App\Models\Modulo;
 use App\Models\ModuloConteudo;
 use App\Models\Sessao;
@@ -17,6 +19,8 @@ use App\Models\SessaoJogador;
 use App\Models\Sistema;
 use App\Models\User;
 use App\Support\RolagemDados;
+use Illuminate\Support\Facades\Event;
+use Livewire\Attributes\On;
 use Livewire\Livewire;
 
 function criarCampanhaComJogador(): array
@@ -143,6 +147,167 @@ test('ciclo completo da mesa: abrir pra jogadores, iniciar e encerrar', function
 
     $mesa->call('encerrarSessao');
     expect($sessao->fresh()->status)->toBe(Sessao::STATUS_ENCERRADO);
+});
+
+test('as 3 transicoes de status da sessao disparam SessaoStatusAtualizado com o payload certo', function () {
+    Event::fake([SessaoStatusAtualizado::class]);
+
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+    $mesa->call('abrirParaJogadores')->call('iniciarSessao')->call('encerrarSessao');
+
+    Event::assertDispatched(SessaoStatusAtualizado::class, 3);
+    Event::assertDispatched(SessaoStatusAtualizado::class, fn ($e) => $e->campanhaId === $campanha->id && $e->sessaoId === $sessao->id);
+});
+
+test('listener de SessaoStatusAtualizado esta registrado no canal certo em MesaVirtualBoard e SessaoPainel', function () {
+    // Confere a string EXATA do canal/evento -- nenhum teste HTTP alcança o
+    // WebSocket de verdade, então um erro de digitação aqui (canal errado,
+    // nome de evento errado) nunca quebraria nenhum outro teste, só ficaria
+    // silenciosamente sem funcionar em produção.
+    $mesaAttrs = (new ReflectionMethod(MesaVirtualBoard::class, 'onSessaoStatusAtualizado'))->getAttributes(On::class);
+    expect($mesaAttrs)->toHaveCount(1);
+    expect($mesaAttrs[0]->newInstance()->event)->toBe('echo-private:mesa.{sessao.id},SessaoStatusAtualizado');
+
+    $painelAttrs = (new ReflectionMethod(SessaoPainel::class, 'onSessaoStatusAtualizado'))->getAttributes(On::class);
+    expect($painelAttrs)->toHaveCount(1);
+    expect($painelAttrs[0]->newInstance()->event)->toBe('echo-private:campanha.{campanha.id},SessaoStatusAtualizado');
+});
+
+// ── Jogador adiciona/move/abre o proprio token (self-service) ──────────────
+
+test('jogador com ficha vinculada adiciona o proprio token na mesa sem depender do mestre', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+    $mesa = $sessao->fresh()->mesa;
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('adicionarMeuToken');
+
+    $token = $mesa->fresh()->tokens()->first();
+    expect($token)->not->toBeNull();
+    expect($token->ficha_id)->toBe($ficha->id);
+    expect($token->controlado_por_jogador_id)->toBe($jogadorUser->jogador->id);
+    expect($token->nome)->toBe('Herói');
+});
+
+test('adicionarMeuToken e idempotente -- chamar de novo nao duplica o token', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+    $mesa = $sessao->fresh()->mesa;
+
+    $this->actingAs($jogadorUser);
+    $componenteJogador = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador']);
+    $componenteJogador->call('adicionarMeuToken');
+    $componenteJogador->call('adicionarMeuToken');
+
+    expect($mesa->fresh()->tokens()->count())->toBe(1);
+});
+
+test('jogador sem ficha vinculada nesta campanha nao consegue adicionar token', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    // sem criarFichaVinculadaNaCampanha() -- CampanhaJogador.ficha_id continua null.
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+    $mesa = $sessao->fresh()->mesa;
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('adicionarMeuToken')
+        ->assertStatus(422);
+
+    expect($mesa->fresh()->tokens()->count())->toBe(0);
+});
+
+test('mestre nao chama adicionarMeuToken (fluxo e so pra jogador, mestre ja tem criarToken)', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $this->actingAs($mestreUser);
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('adicionarMeuToken')
+        ->assertForbidden();
+});
+
+test('jogador move o proprio token que ele mesmo adicionou (self-service)', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+
+    $this->actingAs($jogadorUser);
+    $mesaJogador = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador']);
+    $mesaJogador->call('adicionarMeuToken');
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesaJogador->call('moverToken', $token->id, 4.0, 6.0)->assertOk();
+
+    expect($token->fresh()->pos_x)->toBe(4.5);
+    expect($token->fresh()->pos_y)->toBe(6.5);
+});
+
+test('jogador clica no proprio token self-adicionado e ve a ficha dele, igual mestre ve token criatura', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $vida = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Vida', 'tipo' => 'numero', 'ordem' => 1]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    FichaCampo::create(['ficha_id' => $ficha->id, 'campo_id' => $vida->id, 'valor' => '30']);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+
+    $this->actingAs($jogadorUser);
+    $mesaJogador = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador']);
+    $mesaJogador->call('adicionarMeuToken');
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesaJogador->call('abrirToken', $token->id);
+
+    expect($mesaJogador->get('tokenSelecionadoId'))->toBe($token->id);
+    $dados = $mesaJogador->viewData('dadosFichaToken');
+    expect($dados)->not->toBeNull();
+    expect($dados['valores'][$vida->id]['maximo'])->toBe(30.0);
+    $mesaJogador->assertSee('Herói');
+});
+
+test('botao de adicionar meu token so aparece pro jogador com ficha vinculada e sem token ainda', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+
+    $this->actingAs($jogadorUser);
+    // sem ficha vinculada ainda -- botão não aparece.
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->assertDontSee('Colocar meu personagem na mesa');
+
+    criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+
+    // com ficha vinculada e sem token -- botão aparece.
+    $mesaJogador = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->assertSee('Colocar meu personagem na mesa');
+
+    // depois de adicionar, o botão some (já tem token).
+    $mesaJogador->call('adicionarMeuToken')
+        ->assertDontSee('Colocar meu personagem na mesa');
 });
 
 test('jogador não acessa a mesa de uma sessão em preparo', function () {

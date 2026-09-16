@@ -653,6 +653,12 @@
                 @if ($sessao->status === 'aguardando')
                     <span class="text-[.85rem] italic text-parchment/40">Presença confirmada -- aguardando o mestre iniciar.</span>
                 @endif
+                @if ($minhaFichaVinculada && ! $meuTokenExiste)
+                    <button type="button" wire:click="adicionarMeuToken"
+                        class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
+                        + Colocar meu personagem na mesa
+                    </button>
+                @endif
             @endif
         </div>
     </div>

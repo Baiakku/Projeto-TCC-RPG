@@ -1663,6 +1663,130 @@ regressão.
 
 ---
 
+## 2026-09-16 -- Botão "Copiar código" da campanha não copiava nada
+
+Usuário reportou: o botão de copiar o código de convite (páginas
+`mestre/campanhas/{id}` e `.../edit`) não fazia nada ao clicar --
+nenhum erro visível, o ícone nunca virava o "check".
+
+**Causa raiz:** o `@click` do Alpine chamava
+`navigator.clipboard.writeText(...)` direto. `navigator.clipboard` só
+existe em CONTEXTO SEGURO (HTTPS, ou "localhost" literal -- um IP de
+rede tipo `192.168.x.x` NÃO conta como seguro) -- fora disso o objeto
+inteiro é `undefined`, e `undefined.writeText(...)` lança um
+`TypeError` SÍNCRONO, antes de qualquer `.then()`/`.catch()`. Não
+existia nenhum fallback, então o clique simplesmente não fazia nada,
+sem erro visível na tela (só no console do navegador).
+
+**Corrigido:** novo módulo `resources/js/clipboard.js`
+(`copiarParaClipboard(texto)`) com `if (navigator.clipboard &&
+window.isSecureContext)` ANTES de tentar usar a API -- fallback pro
+truque clássico de `<textarea>` oculto + `document.execCommand('copy')`
+quando a API não está disponível, sempre retornando uma Promise (dos 2
+jeitos) pra quem chama não precisar saber qual caminho rodou. Módulo
+compartilhado entre os 2 bundles do Vite (`app.js`, layout autenticado
+onde a página de campanha vive; `rpg.js`, layout de convidado) --
+cada um importa e expõe em `window` (Alpine inline roda no escopo
+global, não no escopo de módulo ES). O helper antigo `copiarTexto()`
+de `rpg.js` (não usado em lugar nenhum hoje, mas com o MESMO bug --
+`.catch()` também nunca rodaria) foi reescrito por cima do novo módulo
+em vez de deixar 2 implementações quebradas da mesma forma no
+código.
+
+**Verificado com navegador de verdade (Playwright), não só leitura de
+código** -- Pest não executa JavaScript, esse bug era literalmente
+invisível pra suíte de testes: 1) fluxo normal (localhost, contexto
+seguro) -- clipboard recebe o código certo, ícone vira check, zero
+erro de console; 2) fluxo com `navigator.clipboard` forçado pra
+`undefined` (simulando o cenário real do bug -- acesso por IP/host
+não-seguro) -- fallback via `execCommand` copia certo, ícone vira
+check do mesmo jeito. Sem o segundo teste, a correção só teria sido
+validada no caminho que JÁ funcionava (localhost é sempre contexto
+seguro) -- não provaria nada sobre o bug de verdade.
+
+**Sem teste Pest novo** -- isso é comportamento de navegador puro
+(Clipboard API, contexto seguro), não tem como um teste HTTP/Livewire
+alcançar essa camada. Verificação ficou só no Playwright manual acima.
+
+---
+
+## 2026-09-16 -- Jogador adiciona o próprio token + status de sessão em tempo real
+
+Usuário pediu 3 coisas relacionadas à experiência do jogador na mesa
+virtual: (1) o jogador poder colocar o token do próprio personagem na
+mesa sozinho, mover esse token e clicar nele pra ver a ficha, igual o
+mestre já faz com token de criatura; (2) o painel "Sessões" da tela
+"Minha Campanha" (jogador) só atualizar ao recarregar a página quando
+o mestre abre uma sessão; (3) o mesmo problema na própria mesa virtual
+-- jogador preso na tela "aguardando o mestre iniciar" só via a sessão
+começar recarregando a página.
+
+**Achado ao investigar (1): mover token e ver a ficha JÁ FUNCIONAVAM.**
+`MesaToken::podeSerMovidoPor()` já libera o dono do personagem, o
+`@click`/drag do token no blade já fica ativo pra `$token->
+controlado_por_jogador_id === jogador atual` (não só mestre), e
+`render()` já calcula `dadosFichaToken` pra QUALQUER papel, não só
+mestre. O único pedaço que faltava de verdade era o jogador nunca
+conseguir CRIAR esse token -- `criarToken()` sempre foi
+`autorizarMestre()`-only, e o botão "+ Token" nunca aparecia fora do
+`@if ($papel === 'mestre')`. Sem ponto de entrada, o resto (mover,
+ver ficha) nunca tinha sido exercitado por um jogador de verdade --
+confirmado com 6 testes novos que passaram de primeira assim que o
+ponto de entrada foi criado, sem precisar tocar em NADA da lógica de
+mover/abrir já existente.
+
+**Corrigido:** `MesaVirtualBoard::adicionarMeuToken()` -- self-service,
+usa a MESMA ficha já vinculada em `CampanhaJogador.ficha_id` (nunca
+uma escolhida livremente; um jogador não cria token de ficha
+qualquer), idempotente (não duplica se chamado de novo), 422 se o
+jogador não tem ficha vinculada nesta campanha ainda. Botão "+ Colocar
+meu personagem na mesa" aparece pro jogador só quando ele tem ficha
+vinculada e ainda não tem token nesta mesa.
+
+**Achado (2)/(3): as 3 transições de status de sessão
+(`abrirParaJogadores`/`iniciarSessao`/`encerrarSessao`) nunca
+disparavam NENHUM evento de broadcast.** Diferente de mover token,
+névoa, parede e combate (que já tinham `TokenMovido`/`FogAtualizada`/
+`ParedeAtualizada`/`CombateAtualizado` desde antes), status de sessão
+era 100% silencioso -- por isso só atualizava recarregando.
+
+**Corrigido:** novo evento `App\Events\SessaoStatusAtualizado`
+(`ShouldBroadcastNow`, mesmo padrão dos outros 4), mas com uma
+diferença -- transmite em **2 canais**, não 1, porque tem 2 audiências
+esperando a MESMA mudança em 2 telas diferentes: `mesa.{sessaoId}`
+(quem já está na mesa virtual -- `MesaVirtualBoard`) e
+`campanha.{campanhaId}` (quem está só na tela "Minha Campanha", antes
+de sequer ter uma sessão carregada pra assinar o canal da mesa --
+`Jogador\SessaoPainel`). Canal `campanha.{campanhaId}` novo,
+registrado em `routes/channels.php` com a MESMA regra de acesso de
+`mesa.{sessaoId}` (mestre da campanha, ou jogador participante).
+Handlers `#[On('echo-private:...,SessaoStatusAtualizado')]` em ambos
+os componentes ficam **vazios de propósito** -- mesmo raciocínio já
+usado em `onTokenMovido()`: qualquer método público chamado já dispara
+um novo `render()`, que busca o status fresco do banco sozinho (prop
+`Sessao $sessao` é model-binding do Livewire, refeito a cada request).
+
+**Verificação:** 373 passed (976 assertions), 9 testes novos (self-
+service de token: adicionar, idempotência, sem ficha vinculada,
+mestre não usa esse método, mover o token self-adicionado, abrir e
+ver a ficha, botão aparece/some certo; broadcast: as 3 transições
+disparam `SessaoStatusAtualizado` com o payload certo, e um teste de
+reflection conferindo a string EXATA do canal/evento em cada listener
+-- esse último existe porque um typo aqui (canal errado, nome de
+evento errado) nunca quebraria nenhum teste HTTP normal, só ficaria
+silenciosamente sem funcionar em produção). **Não testado**: a entrega
+de verdade via WebSocket (Reverb) ponta-a-ponta entre 2 sessões de
+navegador -- o driver de broadcast em teste é `null`
+(`phpunit.xml`), que nunca consulta os canais registrados de verdade;
+tentativa de trocar pra `reverb` só durante o teste (`config(...)`)
+esbarrou em complexidade não investigada a fundo (403 inesperado no
+endpoint `/broadcasting/auth`) e foi abandonada por não valer o
+esforço frente ao ganho -- a lógica dos 2 canais novos espelha
+exatamente o padrão já em produção de `mesa.{sessaoId}`, que também
+nunca teve teste de autorização de canal dedicado.
+
+---
+
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
 Registrado aqui pra não se perder -- são lacunas reais que impedem a
