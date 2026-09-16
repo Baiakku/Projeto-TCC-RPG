@@ -1866,6 +1866,111 @@ regressão.
 
 ---
 
+## 2026-09-16 -- Névoa/seleção em grade hexagonal viravam quadrado + UX de "arraste pra selecionar"
+
+Usuário reportou: numa mesa com layout hexagonal, revelar/ocultar névoa
+e "selecionar área" continuavam desenhando quadrados (não hexágonos), e
+perguntou se a UX de "arraste pra selecionar" tinha um jeito melhor de
+funcionar.
+
+**Causa raiz confirmada:** suporte a hexágono sempre existiu só em 2
+lugares -- o PADRÃO DE FUNDO (`hexSvgDataUri()`/`estiloFundo()`) e o
+encaixe de TOKEN ao soltar (`MesaVirtual::celulaHexagonal()`/
+`calcularCelula()` no JS). Névoa (`aplicarRetanguloFog`,
+`celulasFogOcultas`) e seleção (`celulasSelecionadas`) sempre usaram
+`Math.floor(mundo.x)`/`Math.floor(mundo.y)` puro como índice de
+célula -- matemática que só faz sentido em grade quadrada (1 unidade
+de mundo = 1 célula) -- e desenhavam sempre `<div>` retangular, nunca
+um hexágono de verdade.
+
+**Corrigido no JS do componente (`resources/views/livewire/
+mesa-virtual-board.blade.php`):**
+- `celulaHexIndice(x, y)`/`hexIndiceParaMundo(col, row)` -- conversão
+  ponto-do-mundo ↔ índice (col, row) de célula hexagonal, MESMA
+  matemática de `MesaVirtual::celulaHexagonal()` (odd-r offset),
+  extraída como funções próprias (antes só existia embutida dentro de
+  `calcularCelula()`, só pro encaixe de token).
+- `celulaIndiceGenerica(x, y, gridTipo)` -- novo ponto único que
+  `iniciarRetanguloFog()`/`atualizarRetanguloFog()` usam em vez de
+  `floor()` cru, decidindo hex vs. quadrado.
+- Retângulo em ÍNDICE (col, row) continua sendo iterado do mesmo jeito
+  de sempre (`for x1..x2, for y1..y2`) -- em coordenada hex "offset"
+  isso forma um paralelogramo na tela (não um retângulo reto), que é o
+  resultado ESPERADO/padrão pra seleção retangular em grade hexagonal
+  (mesmo comportamento de ferramentas de VTT estabelecidas) -- backend
+  (`aplicarRetanguloFog`) não mudou nada, já era agnóstico ao
+  significado de x/y.
+- Hexágono desenhado via `clip-path: polygon(50% 0%, 100% 25%, 100%
+  75%, 50% 100%, 0% 75%, 0% 25%)` -- os 6 vértices caem em quartos
+  exatos da altura, MESMA geometria do hexágono de fundo
+  (`hexSvgDataUri()`), então a célula pintada encaixa nas linhas da
+  grade sem ficar desalinhada. Sem borda (só preenchimento) -- borda
+  CSS comum desenha no retângulo ORIGINAL antes do recorte, não no
+  contorno do hexágono recortado (ficaria quebrada); as linhas da
+  própria grade de fundo já servem de contorno visual.
+- `celulasFogOcultas()` ganha ramo hexagonal -- sem a fusão em faixa
+  horizontal que a grade quadrada usa (otimização que não faz sentido
+  em hexágono, já que linhas ímpares são deslocadas): 1 `<div>` por
+  célula oculta. Aceito -- mapas de mesa são bem menores que o pior
+  caso (6400 células) que motivou aquela otimização.
+- Prévia AO VIVO do arraste (`celulasRetanguloFogPreview()`) desenha
+  CADA hexágono do arraste em grade hexagonal, em vez do 1 `<div>`
+  retângulo barato que a grade quadrada continua usando -- um
+  retângulo reto por cima de hexágonos mostraria uma área diferente da
+  que seria aplicada de verdade ao soltar.
+
+**Bug real introduzido e corrigido NO MEIO desta própria correção,
+achado com navegador de verdade, não em teste automatizado:** um
+comentário novo usava aspas duplas literais dentro de um comentário
+`//` (ex: `grade quadrada. "Sem grade" cai...`) -- esse bloco JS
+inteiro vive dentro do atributo HTML `x-data="..."`, TAMBÉM delimitado
+por aspas duplas (regra já documentada num comentário Blade `{{-- --}}`
+bem no topo do arquivo, que o autor desta correção leu e mesmo assim
+não seguiu à risca em 3 comentários novos). Uma aspa dupla literal aí
+dentro FECHA o atributo HTML no meio -- o navegador trunca o resto do
+`x-data` (o componente Alpine inteiro fica com só uma fração do
+código, ~4.6KB de ~34KB), quebrando toda a reatividade da mesa (painel
+de névoa parava de abrir, SVG de fundo aparecia corrompido, erro
+"Cannot read properties of undefined" no console). Diagnosticado
+comparando o HTML renderizado ANTES/DEPOIS via `git stash` +
+`curl`, extraindo o atributo `x-data` direto do DOM (não do HTML
+bruto -- o navegador já mostrava só a versão truncada) e comparando
+tamanho em bytes (4622 vs. ~34000 esperado). Corrigido trocando aspas
+duplas por simples/sem aspas nos 3 comentários (`celulaIndiceGenerica`,
+`celulasRetanguloFogPreview`, `clipPathHexagono`), com um comentário
+novo bem na função mais arriscada avisando explicitamente sobre essa
+armadilha específica.
+
+**UX de "selecionar área" -- pergunta do usuário: o que seria
+melhor?** Antes, cada célula do retângulo arrastado era invertida
+individualmente (`toggle` por célula) -- um único arraste cobrindo ao
+mesmo tempo células já marcadas E livres invertia cada uma pro lado
+oposto, sem "sentido" único pro gesto (parte marcava, parte
+desmarcava, dentro do MESMO arraste). Corrigido copiando o padrão já
+estabelecido em ferramentas de seleção por arraste (Photoshop,
+Excel): a CÉLULA ONDE O ARRASTE COMEÇOU decide o sentido do arraste
+INTEIRO -- começou numa célula já marcada, o arraste inteiro só
+DESMARCA; começou numa célula livre, o arraste inteiro só MARCA.
+Verificado com navegador de verdade: arrastar duas vezes pelo mesmo
+caminho marca 12 células na primeira vez e desmarca as 12 na segunda
+(sem sobra, sem mistura) -- alternativa de "maioria decide" (contar
+quantas já estavam marcadas dentro do retângulo antes de decidir) foi
+considerada e descartada por ser menos previsível (o mesmo arraste
+poderia inverter de sentido sozinho dependendo de quantas células
+cruzasse por acaso) e mais cara (precisa varrer o retângulo inteiro
+antes de agir, em vez de decidir na hora do clique inicial).
+
+**Verificação:** mudança 100% frontend (JS/blade), sem teste Pest
+possível pra geometria/canvas -- verificado com Playwright real:
+carregamento sem erro de console, névoa revelar/ocultar/selecionar
+desenhando hexágonos alinhados à grade (com screenshot conferido
+visualmente), filtragem célula-revelada-some-do-overlay correta, e o
+arraste-duplo-inverte-tudo confirmado via inspeção direta do estado
+Alpine (`celulasSelecionadas`). Suíte Pest: 378 passed (998
+assertions), sem regressão (nenhum arquivo PHP tocado).
+
+---
+
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
 Registrado aqui pra não se perder -- são lacunas reais que impedem a

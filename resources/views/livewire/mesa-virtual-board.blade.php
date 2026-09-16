@@ -7,6 +7,7 @@
     ];
 
     $imagemFundoUrl = $mesa->imagem_fundo ? \Illuminate\Support\Facades\Storage::url($mesa->imagem_fundo) : null;
+    $ehHex = $mesa->grid_tipo === 'hexagonal';
 @endphp
 
 <div
@@ -67,6 +68,11 @@
         retanguloFogAtivo: false,
         retanguloFogInicio: null,
         retanguloFogAtual: null,
+        // guardado no início do arraste (iniciarRetanguloFog) -- mover() só
+        // repassa o $event pro atualizarRetanguloFog(), sem saber o tipo de
+        // grade, então precisa estar em algum lugar acessível sem precisar
+        // furar essa cadeia de chamadas com mais um parâmetro.
+        retanguloFogGridTipo: 'quadrado',
 
         desenhandoParede: false,
         paredeInicio: null,
@@ -94,18 +100,63 @@
             this.panInicio = { x: clientX, y: clientY, camX: this.camX, camY: this.camY };
         },
 
+        // Converte um ponto do MUNDO no índice (col, row) da célula
+        // hexagonal que contém esse ponto -- mesma matemática de
+        // calcularCelula('hexagonal', ...) acima e do backend
+        // App\Models\MesaVirtual::celulaHexagonal(), só que devolve o
+        // ÍNDICE inteiro da célula (pra guardar de forma estável em
+        // MesaFogCelula/celulasSelecionadas -- comparar dois CENTROS teria
+        // erro de ponto flutuante, comparar dois índices inteiros com ===
+        // é seguro).
+        celulaHexIndice(x, y) {
+            const ESPACAMENTO = 0.8660254037844386;
+            const row = Math.round(y / ESPACAMENTO - 0.5);
+            const offset = (row % 2 !== 0) ? 0.5 : 0;
+            const col = Math.round(x - offset - 0.5);
+
+            return { x: col, y: row };
+        },
+
+        // Caminho inverso de celulaHexIndice() -- centro (em unidades de
+        // mundo) da célula hexagonal a partir do índice (col, row) dela.
+        // Usado só pra DESENHAR (posicionar um <div> no centro da célula);
+        // celulaHexIndice() é o único lugar que decide qual célula é qual.
+        hexIndiceParaMundo(col, row) {
+            const ESPACAMENTO = 0.8660254037844386;
+            const ALTURA = 1.1547005383792517;
+            const offset = (row % 2 !== 0) ? 0.5 : 0;
+
+            return { x: col + 0.5 + offset, y: row * ESPACAMENTO + (ALTURA / 2) };
+        },
+
+        // Índice de célula genérico -- pro pincel de névoa/seleção usar em
+        // vez de floor() cru, que só faz sentido em grade quadrada. Sem
+        // grade nenhuma cai no mesmo floor() de quadrado: não existe célula
+        // de verdade ali, mas o pincel precisa de ALGUMA unidade discreta
+        // pra desenhar em cima. NUNCA aspas duplas aqui dentro (nem em
+        // comentário) -- esse bloco inteiro vive dentro do atributo x-data,
+        // delimitado por aspas duplas; uma aspa dupla literal aqui fecha o
+        // atributo no meio e quebra a página inteira (foi exatamente esse
+        // bug, achado com o layout hexagonal).
+        celulaIndiceGenerica(x, y, gridTipo) {
+            if (gridTipo === 'hexagonal') return this.celulaHexIndice(x, y);
+
+            return { x: Math.floor(x), y: Math.floor(y) };
+        },
+
         // névoa de guerra: os três pincéis usam este arraste-retângulo (ver
         // finalizarRetanguloFog() logo abaixo pro que acontece ao soltar).
         // Só entra nesse modo quando o painel de edição da névoa está
         // aberto -- ver o mousedown/touchstart do viewport logo abaixo.
-        iniciarRetanguloFog(event) {
+        iniciarRetanguloFog(event, gridTipo) {
             event.preventDefault();
 
             const clientX = event.touches ? event.touches[0].clientX : event.clientX;
             const clientY = event.touches ? event.touches[0].clientY : event.clientY;
             const mundo = this.telaParaMundo(clientX, clientY);
-            const celula = { x: Math.floor(mundo.x), y: Math.floor(mundo.y) };
+            const celula = this.celulaIndiceGenerica(mundo.x, mundo.y, gridTipo);
 
+            this.retanguloFogGridTipo = gridTipo;
             this.retanguloFogAtivo = true;
             this.retanguloFogInicio = celula;
             this.retanguloFogAtual = celula;
@@ -116,7 +167,34 @@
             const clientY = event.touches ? event.touches[0].clientY : event.clientY;
             const mundo = this.telaParaMundo(clientX, clientY);
 
-            this.retanguloFogAtual = { x: Math.floor(mundo.x), y: Math.floor(mundo.y) };
+            this.retanguloFogAtual = this.celulaIndiceGenerica(mundo.x, mundo.y, this.retanguloFogGridTipo);
+        },
+
+        // Lista de células (índice {x,y}, quadrado OU hexagonal conforme
+        // retanguloFogGridTipo) dentro do retângulo sendo arrastado agora --
+        // reaproveitada tanto pela prévia ao vivo em grade hexagonal (ver o
+        // x-for no template, grade quadrada continua usando 1 <div> só via
+        // estiloRetanguloFog(), mais barato pra área grande) quanto pelo
+        // pincel 'selecionar' abaixo, que soma/tira exatamente estas mesmas
+        // células.
+        celulasRetanguloFogPreview() {
+            const inicio = this.retanguloFogInicio;
+            const fim = this.retanguloFogAtual;
+            if (!inicio || !fim) return [];
+
+            const x1 = Math.min(inicio.x, fim.x);
+            const x2 = Math.max(inicio.x, fim.x);
+            const y1 = Math.min(inicio.y, fim.y);
+            const y2 = Math.max(inicio.y, fim.y);
+
+            const celulas = [];
+            for (let x = x1; x <= x2; x++) {
+                for (let y = y1; y <= y2; y++) {
+                    celulas.push({ x, y });
+                }
+            }
+
+            return celulas;
         },
 
         finalizarRetanguloFog() {
@@ -134,16 +212,28 @@
             const y2 = Math.max(inicio.y, fim.y);
 
             if ($wire.fogPincel === 'selecionar') {
-                // puramente local -- inverte cada célula na seleção que só
-                // vira grupo quando o mestre clicar 'Salvar grupo'. Não mexe
-                // no estado revelado/oculto de nenhuma célula no banco.
+                // puramente local -- não mexe no estado revelado/oculto de
+                // nenhuma célula no banco, só vira grupo quando o mestre
+                // clicar 'Salvar grupo'.
+                //
+                // A CÉLULA ONDE O ARRASTE COMEÇOU decide o sentido do
+                // arraste inteiro (igual pincel de seleção do Photoshop/
+                // Excel): começou numa célula JÁ marcada -> o arraste
+                // inteiro APAGA (só tira, nunca adiciona); começou numa
+                // célula livre -> o arraste inteiro MARCA (só adiciona,
+                // nunca tira). Sem isso, arrastar um retângulo que cobre ao
+                // mesmo tempo células já marcadas E livres inverteria cada
+                // uma pro lado oposto dentro do MESMO arraste -- resultado
+                // confuso, sem sentido único pra aquele gesto.
+                const inicioJaMarcado = this.celulasSelecionadas.some(c => c.x === inicio.x && c.y === inicio.y);
+
                 for (let x = x1; x <= x2; x++) {
                     for (let y = y1; y <= y2; y++) {
                         const idx = this.celulasSelecionadas.findIndex(c => c.x === x && c.y === y);
-                        if (idx === -1) {
+                        if (inicioJaMarcado) {
+                            if (idx !== -1) this.celulasSelecionadas.splice(idx, 1);
+                        } else if (idx === -1) {
                             this.celulasSelecionadas.push({ x, y });
-                        } else {
-                            this.celulasSelecionadas.splice(idx, 1);
                         }
                     }
                 }
@@ -418,7 +508,7 @@
         // quantidade de <div> de centenas/milhares pra poucas dezenas no
         // caso comum (mapa com pouca coisa revelada) -- mesmo resultado
         // visual, muito menos trabalho de DOM a cada frame do arraste.
-        celulasFogOcultas(reveladas) {
+        celulasFogOcultas(reveladas, gridTipo) {
             const jaReveladas = new Set(reveladas);
             const escala = this.escalaAtual();
             if (!escala) return [];
@@ -428,6 +518,55 @@
             const minY = Math.floor(this.camY - (this.viewportH / 2) / escala) - 1;
             const maxY = Math.ceil(this.camY + (this.viewportH / 2) / escala) + 1;
 
+            // Grade hexagonal não empilha em faixa reta (linhas ímpares
+            // deslocadas meia célula) -- 1 <div> por célula oculta, sempre
+            // largura 1; estiloFaixaFog() detecta esse caso e desenha um
+            // hexágono em vez de uma faixa retangular. Mapas de mesa
+            // costumam ser bem menores que o pior caso de 6400 células que
+            // motivou a fusão em faixa pra grade quadrada (comentário
+            // abaixo), então o custo de 1 <div> por célula aqui é aceitável.
+            if (gridTipo === 'hexagonal') {
+                const ESPACAMENTO = 0.8660254037844386;
+                const linhaMin = Math.floor(minY / ESPACAMENTO) - 1;
+                const linhaMax = Math.ceil(maxY / ESPACAMENTO) + 1;
+                const celulas = [];
+
+                for (let row = linhaMin; row <= linhaMax; row++) {
+                    const offset = (row % 2 !== 0) ? 0.5 : 0;
+                    const colMin = Math.floor(minX - offset) - 1;
+                    const colMax = Math.ceil(maxX - offset) + 1;
+
+                    for (let col = colMin; col <= colMax; col++) {
+                        if (!jaReveladas.has(col + '_' + row)) {
+                            celulas.push({ x: col, y: row, largura: 1 });
+                        }
+                    }
+                }
+
+                return celulas;
+            }
+
+            // Lista FAIXAS horizontais (1 célula de altura, várias de
+            // largura) dentro do viewport atual que estão ocultas -- usado
+            // pra desenhar a névoa por cima delas. reveladas vem como
+            // argumento (lista de 'x_y') pelo mesmo motivo do
+            // estiloFundo(): o Livewire precisa ver o texto da expressão
+            // mudar pra saber que precisa reavaliar.
+            //
+            // Por que faixa, não célula por célula (era assim antes): dar
+            // zoom out no mínimo (0.2, ver ajustarZoom()) com o tabuleiro no
+            // max-w-5xl (1024px) precisa cobrir uns 80x80 = 6400 células.
+            // Uma <div> por célula oculta nesse tamanho todo -- e
+            // recalculado a cada pixel de mouse enquanto arrasta a câmera,
+            // porque camX/camY mudam a cada frame -- travava o navegador (o
+            // sintoma era 'mexer a câmera com zoom bem aberto fica lento').
+            // Como célula oculta quase sempre aparece em sequência (tudo
+            // que o mestre não revelou ainda é uma área contígua, não
+            // intercalada com reveladas), fundir cada sequência horizontal
+            // de células ocultas numa faixa só derruba a quantidade de
+            // <div> de centenas/milhares pra poucas dezenas no caso comum
+            // (mapa com pouca coisa revelada) -- mesmo resultado visual,
+            // muito menos trabalho de DOM a cada frame do arraste.
             const faixas = [];
 
             for (let y = minY; y <= maxY; y++) {
@@ -451,8 +590,30 @@
             return faixas;
         },
 
-        estiloCelulaFog(celX, celY) {
+        // Hexágono 'pointy-top' via clip-path -- os 6 vértices caem
+        // exatamente em quartos da altura (0%/25%/75%/100%), mesma
+        // geometria do hexágono de fundo (hexSvgDataUri()) -- por isso a
+        // célula desenhada aqui encaixa nas linhas da grade de fundo, não
+        // fica desalinhada. Sem borda (só preenchimento) -- uma borda CSS
+        // comum desenharia ao longo do retângulo ORIGINAL antes do recorte,
+        // não ao longo do contorno hexagonal recortado, ficando quebrada;
+        // as próprias linhas da grade de fundo já servem de contorno.
+        clipPathHexagono() {
+            return 'clip-path: polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%);';
+        },
+
+        estiloCelulaFog(celX, celY, gridTipo) {
             const escala = this.escalaAtual();
+
+            if (gridTipo === 'hexagonal') {
+                const centro = this.hexIndiceParaMundo(celX, celY);
+                const screenX = (centro.x - this.camX) * escala;
+                const screenY = (centro.y - this.camY) * escala;
+                const alturaHex = Math.round(escala * 1.1547005383792517);
+
+                return `left: calc(50% + ${screenX}px); top: calc(50% + ${screenY}px); width: ${escala}px; height: ${alturaHex}px; ${this.clipPathHexagono()}`;
+            }
+
             const screenX = (celX + 0.5 - this.camX) * escala;
             const screenY = (celY + 0.5 - this.camY) * escala;
 
@@ -463,8 +624,14 @@
         // células de largura por 1 de altura (ver celulasFogOcultas()) --
         // usado só pra névoa oculta, nunca pro destaque de seleção (que
         // continua célula a célula, um retângulo por vez, ver
-        // estiloCelulaFog() acima).
-        estiloFaixaFog(faixa) {
+        // estiloCelulaFog() acima). Em grade hexagonal, 'largura' é sempre 1
+        // (célula-a-célula, sem fusão em faixa -- ver celulasFogOcultas()),
+        // então delega direto pra estiloCelulaFog().
+        estiloFaixaFog(faixa, gridTipo) {
+            if (gridTipo === 'hexagonal') {
+                return this.estiloCelulaFog(faixa.x, faixa.y, gridTipo);
+            }
+
             const escala = this.escalaAtual();
             const screenX = (faixa.x + faixa.largura / 2 - this.camX) * escala;
             const screenY = (faixa.y + 0.5 - this.camY) * escala;
@@ -1089,8 +1256,8 @@
             MesaVirtualBoard::aplicarRetanguloFog()); "selecionar" só
             acumula do lado do cliente pra formar um grupo nomeado depois.
         --}}
-        @mousedown="$wire.editandoParedes ? iniciarDesenhoParede($event) : ($wire.editandoFog ? iniciarRetanguloFog($event) : iniciarPanCamera($event))"
-        @touchstart="$wire.editandoParedes ? iniciarDesenhoParede($event) : ($wire.editandoFog ? iniciarRetanguloFog($event) : iniciarPanCamera($event))"
+        @mousedown="$wire.editandoParedes ? iniciarDesenhoParede($event) : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : iniciarPanCamera($event))"
+        @touchstart="$wire.editandoParedes ? iniciarDesenhoParede($event) : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : iniciarPanCamera($event))"
         :style="estiloFundo('{{ $mesa->grid_tipo }}', {!! $imagemFundoUrl ? "'" . addslashes($imagemFundoUrl) . "'" : 'null' !!})"
         class="relative aspect-square w-full max-w-5xl overflow-hidden rounded border border-accent/25 shadow-inner"
         :class="$wire.editandoParedes ? 'cursor-crosshair' : ($wire.editandoFog ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing')"
@@ -1201,9 +1368,14 @@
                  duplas literais, que fechariam esse atributo x-for="..." (também
                  delimitado por aspas duplas) no meio. O Blade escapa pra &quot; e o
                  navegador decodifica de volta antes do Alpine ler o atributo. --}}
-            <template x-for="faixa in celulasFogOcultas({{ json_encode($fogRevelado) }})" :key="faixa.x + '_' + faixa.y + '_' + faixa.largura">
-                <div :style="estiloFaixaFog(faixa)"
-                    class="pointer-events-none absolute z-[5] -translate-x-1/2 -translate-y-1/2 {{ $papel === 'mestre' ? 'border border-ember/20 bg-ember/25' : 'bg-black' }}"
+            <template x-for="faixa in celulasFogOcultas({{ json_encode($fogRevelado) }}, '{{ $mesa->grid_tipo }}')" :key="faixa.x + '_' + faixa.y + '_' + faixa.largura">
+                {{-- sem borda em hexágono -- clip-path recorta o preenchimento,
+                     mas uma borda CSS comum ficaria desenhada no retângulo
+                     ORIGINAL antes do recorte (quebrada, não faz o contorno do
+                     hexágono); as linhas da própria grade de fundo já bastam
+                     de contorno. Ver estiloCelulaFog(). --}}
+                <div :style="estiloFaixaFog(faixa, '{{ $mesa->grid_tipo }}')"
+                    class="pointer-events-none absolute z-[5] -translate-x-1/2 -translate-y-1/2 {{ $ehHex ? ($papel === 'mestre' ? 'bg-ember/25' : 'bg-black') : ($papel === 'mestre' ? 'border border-ember/20 bg-ember/25' : 'bg-black') }}"
                 ></div>
             </template>
         @endif
@@ -1223,21 +1395,40 @@
                 sendo desenhada já estavam escondidas dos jogadores.
             --}}
             <template x-for="celula in celulasSelecionadas" :key="'sel-' + celula.x + '_' + celula.y">
-                <div :style="estiloCelulaFog(celula.x, celula.y)"
-                    :class="celulaSelecaoJaOculta(celula.x, celula.y, {{ json_encode($fogRevelado) }}) ? 'border-violet-400 bg-violet-500/40' : 'border-lore bg-lore/30'"
-                    class="pointer-events-none absolute z-[6] -translate-x-1/2 -translate-y-1/2 border-2"
+                <div :style="estiloCelulaFog(celula.x, celula.y, '{{ $mesa->grid_tipo }}')"
+                    :class="celulaSelecaoJaOculta(celula.x, celula.y, {{ json_encode($fogRevelado) }})
+                        ? 'bg-violet-500/40 {{ $ehHex ? '' : 'border-2 border-violet-400' }}'
+                        : 'bg-lore/30 {{ $ehHex ? '' : 'border-2 border-lore' }}'"
+                    class="pointer-events-none absolute z-[6] -translate-x-1/2 -translate-y-1/2"
                 ></div>
             </template>
 
             {{-- retângulo sendo arrastado agora pelos pincéis "ocultar" e
                  "selecionar" -- cresce/encolhe seguindo o mouse; a cor muda
                  conforme o pincel ativo pra ficar claro o que vai acontecer
-                 ao soltar. --}}
-            <div x-show="retanguloFogAtivo" x-cloak
-                :style="estiloRetanguloFog(retanguloFogInicio, retanguloFogAtual)"
-                :class="$wire.fogPincel === 'ocultar' ? 'border-ember bg-ember/20' : ($wire.fogPincel === 'revelar' ? 'border-emerald-400 bg-emerald-400/20' : 'border-lore bg-lore/20')"
-                class="pointer-events-none absolute z-[7] border-2"
-            ></div>
+                 ao soltar. Em grade hexagonal desenha CADA célula do
+                 arraste (celulasRetanguloFogPreview()) em vez de 1 retângulo
+                 só -- um retângulo reto por cima de uma grade hexagonal
+                 mostraria uma área diferente da que vai ser aplicada de
+                 verdade ao soltar (linhas de hexágono são deslocadas, não
+                 formam um retângulo). Quadrado continua com 1 <div> só
+                 (mais barato pra arraste grande, ver comentário de
+                 celulasFogOcultas()). --}}
+            @if ($ehHex)
+                <template x-for="celula in celulasRetanguloFogPreview()" :key="'prev-' + celula.x + '_' + celula.y">
+                    <div x-show="retanguloFogAtivo" x-cloak
+                        :style="estiloCelulaFog(celula.x, celula.y, 'hexagonal')"
+                        :class="$wire.fogPincel === 'ocultar' ? 'bg-ember/20' : ($wire.fogPincel === 'revelar' ? 'bg-emerald-400/20' : 'bg-lore/20')"
+                        class="pointer-events-none absolute z-[7] -translate-x-1/2 -translate-y-1/2"
+                    ></div>
+                </template>
+            @else
+                <div x-show="retanguloFogAtivo" x-cloak
+                    :style="estiloRetanguloFog(retanguloFogInicio, retanguloFogAtual)"
+                    :class="$wire.fogPincel === 'ocultar' ? 'border-ember bg-ember/20' : ($wire.fogPincel === 'revelar' ? 'border-emerald-400 bg-emerald-400/20' : 'border-lore bg-lore/20')"
+                    class="pointer-events-none absolute z-[7] border-2"
+                ></div>
+            @endif
         @endif
     </div>
 
