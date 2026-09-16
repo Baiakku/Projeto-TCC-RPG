@@ -2,6 +2,8 @@
 //  rpg.js — JS global do tema Forjado em D20
 // ═══════════════════════════════════════════════════════
 
+import { copiarParaClipboard } from './clipboard';
+
 // ── 1. Partículas (brasas) ───────────────────────────────────────────────────
 export function initSparks(quantidade = 18) {
     const container = document.getElementById('sparks');
@@ -59,7 +61,7 @@ export function fecharModal(modalId) {
 
 // ── 3. Copiar para área de transferência ─────────────────────────────────────
 export function copiarTexto(texto, btnId, labelOriginal = 'Copiar') {
-    navigator.clipboard.writeText(texto).then(() => {
+    copiarParaClipboard(texto).then(() => {
         const btn = document.getElementById(btnId);
         if (!btn) return;
         const original = btn.textContent;
@@ -71,16 +73,6 @@ export function copiarTexto(texto, btnId, labelOriginal = 'Copiar') {
             btn.style.color       = '';
             btn.style.borderColor = '';
         }, 2000);
-    }).catch(() => {
-        // fallback para navegadores sem clipboard API
-        const ta = document.createElement('textarea');
-        ta.value = texto;
-        ta.style.position = 'fixed';
-        ta.style.opacity  = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
     });
 }
 
@@ -134,3 +126,8 @@ document.addEventListener('DOMContentLoaded', () => {
     initAlerts();
     initDeleteModal('modal-del');
 });
+
+// Alpine (`@click="..."` inline na blade) roda no escopo global, não no
+// escopo de módulo ES -- precisa estar em `window` pra ser chamável de lá,
+// mesmo padrão já usado acima pra `confirmarExclusao`/`fecharModalDel`.
+window.copiarParaClipboard = copiarParaClipboard;

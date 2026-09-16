@@ -61,7 +61,7 @@
                 </code>
                 <button
                     type="button"
-                    @click="navigator.clipboard.writeText('{{ $campanha->codigo }}'); copiado = true; setTimeout(() => copiado = false, 1500)"
+                    @click="window.copiarParaClipboard('{{ $campanha->codigo }}').then(() => { copiado = true; setTimeout(() => copiado = false, 1500) })"
                     class="text-parchment/40 transition-colors hover:text-parchment"
                     title="Copiar código"
                 >
