@@ -37,7 +37,11 @@ class CampanhaController extends Controller
             ->take(5)
             ->get();
 
-        return view('jogador.campanhas.show', compact('campanha', 'notas'));
+        $meuPersonagemId = CampanhaJogador::where('campanha_id', $campanha->id)
+            ->where('jogador_id', $jogador->id)
+            ->value('ficha_id');
+
+        return view('jogador.campanhas.show', compact('campanha', 'notas', 'meuPersonagemId'));
     }
 
     public function sair(Campanha $campanha)

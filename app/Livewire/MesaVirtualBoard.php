@@ -417,14 +417,19 @@ class MesaVirtualBoard extends Component
     }
 
     /**
-     * Self-service: o PRÓPRIO jogador coloca o token do personagem dele na
-     * mesa, sem depender do mestre fazer isso por ele. Usa a MESMA ficha já
-     * vinculada em CampanhaJogador.ficha_id (a que FichaEditor edita) --
-     * nunca uma escolhida livremente, então não tem como um jogador criar
-     * um token a partir de qualquer ficha, só da que já é dele nesta
-     * campanha. Idempotente: não duplica se ele já tem um token
-     * "personagem" nesta mesa (chamar de novo por engano não cria um
-     * segundo).
+     * Self-service: o PRÓPRIO jogador coloca um token dele na mesa, sem
+     * depender do mestre fazer isso por ele. Se ele já tem ficha vinculada
+     * nesta campanha (CampanhaJogador.ficha_id -- a mesma que FichaEditor
+     * edita), o token nasce "personagem" (ficha_id preenchido, mesma regra
+     * de sempre -- nunca uma ficha escolhida livremente). Se ainda NÃO tem
+     * ficha nenhuma, degrada graciosamente pra um token "livre" (sem
+     * ficha_id) com o nome da própria conta -- pelo menos ele já consegue
+     * mover alguma coisa na mesa em vez de ficar sem token nenhum enquanto
+     * não cria um personagem. Idempotente: não duplica se ele já tem
+     * QUALQUER token nesta mesa (chamar de novo por engano não cria um
+     * segundo, nem troca o "livre" por um "personagem" depois que ele criar
+     * a ficha -- isso o jogador faz manualmente removendo o antigo, se
+     * quiser).
      */
     public function adicionarMeuToken(): void
     {
@@ -444,16 +449,14 @@ class MesaVirtualBoard extends Component
             ->whereNotNull('ficha_id')
             ->first();
 
-        abort_if(! $vinculo, 422);
-
         $celula = $mesa->celulaMaisProxima(0, 0);
 
         $mesa->tokens()->create([
-            'nome' => $vinculo->ficha->nome,
+            'nome' => $vinculo?->ficha->nome ?? Auth::user()->name,
             'cor' => '#C9A84C',
             'pos_x' => $celula['x'],
             'pos_y' => $celula['y'],
-            'ficha_id' => $vinculo->ficha_id,
+            'ficha_id' => $vinculo?->ficha_id,
             'controlado_por_jogador_id' => $jogador->id,
         ]);
     }

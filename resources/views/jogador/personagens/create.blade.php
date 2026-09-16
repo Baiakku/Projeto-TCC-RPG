@@ -12,6 +12,9 @@
 
     <h1 class="mb-7 bg-gradient-to-br from-[rgb(var(--accent-light))] to-accent bg-clip-text font-heading text-2xl tracking-wide text-transparent">
         Novo Personagem
+        @if ($campanha)
+            <span class="text-lg text-parchment/40">para {{ $campanha->nome }}</span>
+        @endif
     </h1>
 
     @if ($errors->any())
@@ -35,6 +38,9 @@
         @else
             <form method="POST" action="{{ route('jogador.personagens.store') }}" class="flex flex-col gap-6">
                 @csrf
+                @if ($campanha)
+                    <input type="hidden" name="campanha_id" value="{{ $campanha->id }}">
+                @endif
 
                 <div>
                     <label for="nome" class="mb-1.5 block font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">
@@ -48,21 +54,31 @@
                 </div>
 
                 <div>
-                    <label for="sistema_id" class="mb-1.5 block font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">
+                    <label class="mb-1.5 block font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">
                         Sistema
                     </label>
-                    <select id="sistema_id" name="sistema_id"
-                        class="w-full rounded border border-accent/25 bg-white/[.04] px-3.5 py-2.5 text-parchment focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/10">
-                        <option value="" class="bg-ink">Selecione...</option>
-                        @foreach ($sistemas as $sistema)
-                            <option value="{{ $sistema->id }}" class="bg-ink" {{ old('sistema_id') == $sistema->id ? 'selected' : '' }}>
-                                {{ $sistema->nome }}
-                            </option>
-                        @endforeach
-                    </select>
-                    <p class="mt-2 text-[.8rem] italic text-parchment/30">
-                        Depois de criar, você preenche os atributos e escolhe classe/raça/magias (o que o sistema tiver definido) na tela seguinte.
-                    </p>
+                    @if ($campanha)
+                        <input type="hidden" name="sistema_id" value="{{ $campanha->sistema_id }}">
+                        <p class="rounded border border-white/10 bg-white/[.02] px-3.5 py-2.5 text-parchment/70">
+                            {{ $campanha->sistema->nome }}
+                        </p>
+                        <p class="mt-2 text-[.8rem] italic text-parchment/30">
+                            Já vinculado à campanha "{{ $campanha->nome }}" -- assim que criar, você já pode colocar esse personagem na mesa virtual dela.
+                        </p>
+                    @else
+                        <select id="sistema_id" name="sistema_id"
+                            class="w-full rounded border border-accent/25 bg-white/[.04] px-3.5 py-2.5 text-parchment focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/10">
+                            <option value="" class="bg-ink">Selecione...</option>
+                            @foreach ($sistemas as $sistema)
+                                <option value="{{ $sistema->id }}" class="bg-ink" {{ old('sistema_id') == $sistema->id ? 'selected' : '' }}>
+                                    {{ $sistema->nome }}
+                                </option>
+                            @endforeach
+                        </select>
+                        <p class="mt-2 text-[.8rem] italic text-parchment/30">
+                            Depois de criar, você preenche os atributos e escolhe classe/raça/magias (o que o sistema tiver definido) na tela seguinte.
+                        </p>
+                    @endif
                 </div>
 
                 <div class="mt-2 flex items-center gap-3">

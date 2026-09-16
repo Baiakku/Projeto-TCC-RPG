@@ -216,7 +216,7 @@ test('adicionarMeuToken e idempotente -- chamar de novo nao duplica o token', fu
     expect($mesa->fresh()->tokens()->count())->toBe(1);
 });
 
-test('jogador sem ficha vinculada nesta campanha nao consegue adicionar token', function () {
+test('jogador sem ficha vinculada nesta campanha ainda assim ganha um token livre com o nome da conta', function () {
     [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
     // sem criarFichaVinculadaNaCampanha() -- CampanhaJogador.ficha_id continua null.
     $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
@@ -228,9 +228,14 @@ test('jogador sem ficha vinculada nesta campanha nao consegue adicionar token', 
     $this->actingAs($jogadorUser);
     Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
         ->call('adicionarMeuToken')
-        ->assertStatus(422);
+        ->assertOk();
 
-    expect($mesa->fresh()->tokens()->count())->toBe(0);
+    $token = $mesa->fresh()->tokens()->first();
+    expect($token)->not->toBeNull();
+    expect($token->ficha_id)->toBeNull();
+    expect($token->ehPersonagem())->toBeFalse();
+    expect($token->controlado_por_jogador_id)->toBe($jogadorUser->jogador->id);
+    expect($token->nome)->toBe($jogadorUser->name);
 });
 
 test('mestre nao chama adicionarMeuToken (fluxo e so pra jogador, mestre ja tem criarToken)', function () {
@@ -288,26 +293,30 @@ test('jogador clica no proprio token self-adicionado e ve a ficha dele, igual me
     $mesaJogador->assertSee('Herói');
 });
 
-test('botao de adicionar meu token so aparece pro jogador com ficha vinculada e sem token ainda', function () {
+test('botao de adicionar token muda de rotulo conforme tem ou nao ficha vinculada, e some depois de ter token', function () {
     [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
     $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
     $this->actingAs($mestreUser);
     Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
 
     $this->actingAs($jogadorUser);
-    // sem ficha vinculada ainda -- botão não aparece.
-    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+    // sem ficha vinculada ainda -- botão aparece com rótulo genérico (token
+    // livre), não o de "personagem".
+    $semFicha = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador']);
+    $semFicha->assertSee('+ Adicionar meu token')
         ->assertDontSee('Colocar meu personagem na mesa');
+    $semFicha->call('adicionarMeuToken')->assertDontSee('+ Adicionar meu token');
 
-    criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    // outro jogador, agora COM ficha vinculada -- rótulo de "personagem".
+    $outroJogadorUser = User::factory()->create();
+    CampanhaJogador::create(['campanha_id' => $campanha->id, 'jogador_id' => $outroJogadorUser->jogador->id]);
+    criarFichaVinculadaNaCampanha($campanha, $outroJogadorUser);
 
-    // com ficha vinculada e sem token -- botão aparece.
-    $mesaJogador = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+    $this->actingAs($outroJogadorUser);
+    $comFicha = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
         ->assertSee('Colocar meu personagem na mesa');
 
-    // depois de adicionar, o botão some (já tem token).
-    $mesaJogador->call('adicionarMeuToken')
-        ->assertDontSee('Colocar meu personagem na mesa');
+    $comFicha->call('adicionarMeuToken')->assertDontSee('Colocar meu personagem na mesa');
 });
 
 test('jogador não acessa a mesa de uma sessão em preparo', function () {

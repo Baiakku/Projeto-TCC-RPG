@@ -53,6 +53,19 @@
         @endif
     </div>
 
+    @unless ($meuPersonagemId)
+        <div class="mb-8 flex flex-wrap items-center justify-between gap-4 rounded border border-accent/30 bg-accent/5 p-5">
+            <div>
+                <p class="font-heading text-[.8rem] uppercase tracking-wider text-parchment/70">Você ainda não tem um personagem nesta campanha</p>
+                <p class="mt-1 text-[.82rem] text-parchment/40">Crie um personagem pro sistema "{{ $campanha->sistema->nome }}" pra já poder colocá-lo na mesa virtual.</p>
+            </div>
+            <a href="{{ route('jogador.personagens.create', ['campanha_id' => $campanha->id]) }}"
+                class="shrink-0 rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-5 py-2.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] no-underline transition-all hover:brightness-110">
+                + Criar Personagem
+            </a>
+        </div>
+    @endunless
+
     {{-- conteúdo --}}
     <div class="grid grid-cols-1 gap-5 lg:grid-cols-3">
 

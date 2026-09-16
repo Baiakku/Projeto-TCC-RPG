@@ -1787,6 +1787,85 @@ nunca teve teste de autorização de canal dedicado.
 
 ---
 
+## 2026-09-16 -- Botão "Criar Personagem" na campanha + token sem ficha vinculada
+
+Fechamento de um gap real encontrado ao testar a rodada anterior (jogador
+adiciona o próprio token): **não existia NENHUM jeito, na aplicação de
+verdade, de um jogador vincular uma ficha a uma campanha**
+(`CampanhaJogador.ficha_id`) -- só o teste automatizado fazia isso direto
+no banco (`criarFichaVinculadaNaCampanha()`). Sem essa peça, o botão "+
+Colocar meu personagem na mesa" da rodada anterior nunca aparecia pra
+nenhum jogador de verdade, só em teste.
+
+**Corrigido:** botão "+ Criar Personagem" na tela "Minha Campanha"
+(jogador), visível só enquanto ele não tem personagem NESSA campanha
+(`CampanhaJogador.ficha_id` nulo). Leva pra
+`jogador.personagens.create?campanha_id=X` -- `FichaController::
+create()` carrega essa campanha (só se o jogador REALMENTE participa
+dela, nunca confia no query string sozinho) e a view mostra o sistema
+JÁ TRAVADO (texto fixo + `<input type=hidden>`, não mais um `<select>`
+livre) em vez de deixar escolher um sistema qualquer -- criar um
+personagem "pra esta campanha" só faz sentido pro sistema DELA.
+`FichaController::store()` recebe esse `campanha_id` de volta (também
+nunca confia só nele -- reconfirma participação e que o sistema bate)
+e, se tudo bater, vincula automaticamente
+(`CampanhaJogador.ficha_id = $ficha->id`) -- só quando ainda não havia
+vínculo nenhum (`whereNull`), nunca sobrescreve um personagem que já
+existia. O fluxo de criar personagem SOLTO (sem vir de uma campanha,
+`jogador.personagens.create` sem query string) continua idêntico a
+antes -- sistema livre pra escolher, sem vínculo automático.
+
+**Segunda mudança, na mesa virtual: `adicionarMeuToken()` deixa de
+exigir ficha vinculada.** Pedido explícito -- mesmo sem personagem
+ainda, o jogador precisa conseguir colocar PELO MENOS 1 token na mesa
+pra ter algo pra mover enquanto não cria a ficha. Sem `CampanhaJogador.
+ficha_id`, o método agora degrada graciosamente pra um token "livre"
+(sem `ficha_id`, `MesaToken::ehPersonagem()` fica `false`) com o nome
+da própria conta (`Auth::user()->name`) em vez de abortar com 422 como
+na rodada anterior. O rótulo do botão muda conforme o caso ("+ Colocar
+meu personagem na mesa" com ficha vinculada, "+ Adicionar meu token"
+sem) -- mesma ação (`adicionarMeuToken`), só o texto e o resultado
+(personagem vs. livre) mudam.
+
+**Verificado com navegador de verdade (Playwright), ciclo completo --
+não só os testes Pest:** login → "Minha Campanha" mostra "Criar
+Personagem" → clica → tela vem com sistema travado no nome certo →
+envia → ficha criada E vinculada → volta pra "Minha Campanha", botão
+sumiu → entra na mesa virtual → vê "+ Colocar meu personagem na mesa"
+(rótulo certo, confirma que detectou o vínculo) → clica → token
+aparece no tabuleiro. **2 armadilhas do próprio processo de
+verificação, não bugs da aplicação, documentadas aqui porque quase
+levaram a um diagnóstico errado:**
+1. Nesta máquina, a porta 8000 já estava ocupada por um Laravel Herd
+   rodando em background (servindo o MESMO projeto) -- o script de
+   verificação tentou subir `php artisan serve` nela, falhou
+   silenciosamente, e acabou testando contra o processo do Herd sem
+   perceber. O Herd tinha uma ACL do Windows com DENY explícito pro
+   usuário do processo em `storage/framework/views`, quebrando
+   qualquer página com `<x-breadcrumb>` com "Access denied" na hora de
+   compilar a view -- nada a ver com o código desta mudança. Resolvido
+   simplesmente rodando a verificação numa porta própria (8001).
+2. O script de teste usava um seletor genérico
+   (`button[type="submit"]`) que, na página de criar personagem, casava
+   com 2 botões -- o do formulário de verdade E o botão de "Sair"
+   (logout) escondido no menu do layout -- e clicava no primeiro da
+   ordem do DOM (o de logout), derrubando a sessão e produzindo um
+   302 pra "/" que parecia (e quase foi lido como) um bug de
+   redirecionamento no controller. Confirmado como problema só do
+   script comparando com `curl` puro (funcionou perfeito de primeira)
+   e depois corrigido escopando o seletor ao formulário certo.
+
+**Verificação automatizada:** 5 testes novos em
+`ModuloReferenciaEFichaTest.php` (trava o sistema na tela, vincula
+automaticamente, ignora `campanha_id` de campanha que o jogador não
+participa, nunca sobrescreve vínculo existente, botão aparece/some
+certo) + 2 testes reescritos em `SessoesCampanhaTest.php` (token sem
+ficha agora funciona em vez de dar 422; rótulo do botão muda
+conforme o caso). Suíte completa: 378 passed (998 assertions), sem
+regressão.
+
+---
+
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
 Registrado aqui pra não se perder -- são lacunas reais que impedem a

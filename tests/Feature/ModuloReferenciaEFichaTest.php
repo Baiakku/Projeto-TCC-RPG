@@ -255,6 +255,104 @@ test('jogador exclui a propria ficha', function () {
     expect(Ficha::find($ficha->id))->toBeNull();
 });
 
+// ── Ficha criada a partir do botão "Criar Personagem" de uma campanha ───────
+
+function criarCampanhaParaFicha(Sistema $sistema, User $jogadorUser): Campanha
+{
+    $mestreUser = User::factory()->create();
+    $campanha = Campanha::create(['mestre_id' => $mestreUser->mestre->id, 'sistema_id' => $sistema->id, 'nome' => 'Campanha Teste']);
+    CampanhaJogador::create(['campanha_id' => $campanha->id, 'jogador_id' => $jogadorUser->jogador->id]);
+
+    return $campanha;
+}
+
+test('tela de criar personagem via campanha_id trava o sistema no da campanha', function () {
+    [, $sistema] = criarSistemaComCriador(nome: 'Sistema da Campanha');
+    [, $outroSistema] = criarSistemaComCriador(nome: 'Outro Sistema');
+    $jogadorUser = User::factory()->create();
+    $campanha = criarCampanhaParaFicha($sistema, $jogadorUser);
+    $this->actingAs($jogadorUser);
+
+    $this->get(route('jogador.personagens.create', ['campanha_id' => $campanha->id]))
+        ->assertOk()
+        ->assertSee($campanha->nome)
+        ->assertSee('Sistema da Campanha')
+        ->assertDontSee('Outro Sistema');
+});
+
+test('criar personagem com campanha_id vincula automaticamente como o personagem do jogador nessa campanha', function () {
+    [, $sistema] = criarSistemaComCriador();
+    $jogadorUser = User::factory()->create();
+    $campanha = criarCampanhaParaFicha($sistema, $jogadorUser);
+    $this->actingAs($jogadorUser);
+
+    $this->post(route('jogador.personagens.store'), [
+        'nome' => 'Herói da Campanha',
+        'sistema_id' => $sistema->id,
+        'campanha_id' => $campanha->id,
+    ])->assertRedirect();
+
+    $ficha = Ficha::where('nome', 'Herói da Campanha')->first();
+    expect($ficha)->not->toBeNull();
+
+    $vinculo = CampanhaJogador::where('campanha_id', $campanha->id)->where('jogador_id', $jogadorUser->jogador->id)->first();
+    expect($vinculo->ficha_id)->toBe($ficha->id);
+});
+
+test('campanha_id de campanha que o jogador nao participa e ignorado, ficha criada mas sem vinculo', function () {
+    [, $sistema] = criarSistemaComCriador();
+    $jogadorUser = User::factory()->create();
+    $outroJogadorUser = User::factory()->create();
+    $campanha = criarCampanhaParaFicha($sistema, $outroJogadorUser); // jogadorUser NÃO participa
+    $this->actingAs($jogadorUser);
+
+    $this->post(route('jogador.personagens.store'), [
+        'nome' => 'Intruso',
+        'sistema_id' => $sistema->id,
+        'campanha_id' => $campanha->id,
+    ])->assertRedirect();
+
+    expect(Ficha::where('nome', 'Intruso')->exists())->toBeTrue();
+    $vinculoAlheio = CampanhaJogador::where('campanha_id', $campanha->id)->where('jogador_id', $outroJogadorUser->jogador->id)->first();
+    expect($vinculoAlheio->ficha_id)->toBeNull();
+});
+
+test('criar personagem com campanha_id nunca sobrescreve um vinculo que ja existia', function () {
+    [, $sistema] = criarSistemaComCriador();
+    $jogadorUser = User::factory()->create();
+    $campanha = criarCampanhaParaFicha($sistema, $jogadorUser);
+    $fichaAntiga = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Antigo']);
+    CampanhaJogador::where('campanha_id', $campanha->id)->where('jogador_id', $jogadorUser->jogador->id)->update(['ficha_id' => $fichaAntiga->id]);
+    $this->actingAs($jogadorUser);
+
+    $this->post(route('jogador.personagens.store'), [
+        'nome' => 'Novo',
+        'sistema_id' => $sistema->id,
+        'campanha_id' => $campanha->id,
+    ])->assertRedirect();
+
+    $vinculo = CampanhaJogador::where('campanha_id', $campanha->id)->where('jogador_id', $jogadorUser->jogador->id)->first();
+    expect($vinculo->ficha_id)->toBe($fichaAntiga->id);
+});
+
+test('tela "minha campanha" mostra botao criar personagem so quando o jogador ainda nao tem um nesta campanha', function () {
+    [, $sistema] = criarSistemaComCriador();
+    $jogadorUser = User::factory()->create();
+    $campanha = criarCampanhaParaFicha($sistema, $jogadorUser);
+    $this->actingAs($jogadorUser);
+
+    $this->get(route('jogador.campanhas.show', $campanha))
+        ->assertOk()
+        ->assertSee('Criar Personagem');
+
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Já Tenho']);
+    CampanhaJogador::where('campanha_id', $campanha->id)->where('jogador_id', $jogadorUser->jogador->id)->update(['ficha_id' => $ficha->id]);
+
+    $this->get(route('jogador.campanhas.show', $campanha))
+        ->assertOk()
+        ->assertDontSee('Criar Personagem');
+});
+
 // ── FichaEditor: atributos e conteúdos ───────────────────────────────────────
 
 test('jogador preenche atributos de ficha (modulo papel=ficha) de tipos diferentes', function () {
