@@ -77,6 +77,10 @@
         desenhandoParede: false,
         paredeInicio: null,
         paredeFimAtual: null,
+        // guardado no início do arraste (iniciarDesenhoParede) -- mesmo
+        // motivo de retanguloFogGridTipo acima: atualizarDesenhoParede()
+        // só recebe o $event, sem saber o tipo de grade.
+        paredeGridTipo: 'quadrado',
 
         iniciarArraste(id, event, tamanho) {
             event.preventDefault();
@@ -142,6 +146,48 @@
             if (gridTipo === 'hexagonal') return this.celulaHexIndice(x, y);
 
             return { x: Math.floor(x), y: Math.floor(y) };
+        },
+
+        // Vértice do hexágono (dos 6 da célula que contém o ponto) mais
+        // próximo de (x, y) -- pra encaixar ponta de parede na quina do
+        // hexágono, equivalente ao Math.round() de quadrado (que encaixa
+        // no CANTO da célula). Um hexágono não tem 'canto = coordenada
+        // inteira arredondada': os 6 vértices ficam espalhados ao redor do
+        // CENTRO da célula (ver hexIndiceParaMundo() acima), então é
+        // preciso calcular os 6 e escolher o mais perto.
+        verticeHexMaisProximo(x, y) {
+            const ALTURA = 1.1547005383792517;
+            const indice = this.celulaHexIndice(x, y);
+            const centro = this.hexIndiceParaMundo(indice.x, indice.y);
+
+            const vertices = [
+                { x: centro.x, y: centro.y - ALTURA / 2 },
+                { x: centro.x + 0.5, y: centro.y - ALTURA / 4 },
+                { x: centro.x + 0.5, y: centro.y + ALTURA / 4 },
+                { x: centro.x, y: centro.y + ALTURA / 2 },
+                { x: centro.x - 0.5, y: centro.y + ALTURA / 4 },
+                { x: centro.x - 0.5, y: centro.y - ALTURA / 4 },
+            ];
+
+            let melhor = vertices[0];
+            let menorDist = Infinity;
+            for (const vertice of vertices) {
+                const dist = (vertice.x - x) ** 2 + (vertice.y - y) ** 2;
+                if (dist < menorDist) {
+                    menorDist = dist;
+                    melhor = vertice;
+                }
+            }
+
+            return melhor;
+        },
+
+        // Ponto de encaixe genérico pra ponta de parede -- canto da célula
+        // em grade quadrada, vértice do hexágono em grade hexagonal.
+        pontoParedeGenerico(x, y, gridTipo) {
+            if (gridTipo === 'hexagonal') return this.verticeHexMaisProximo(x, y);
+
+            return { x: Math.round(x), y: Math.round(y) };
         },
 
         // névoa de guerra: os três pincéis usam este arraste-retângulo (ver
@@ -265,18 +311,21 @@
         },
 
         // paredes: clique-e-arraste desenha 1 segmento, encaixando as duas
-        // pontas no canto da grade mais próximo (número inteiro de unidade
-        // de mundo) -- só entra nesse modo quando o painel de Paredes está
-        // aberto (ver mousedown/touchstart do viewport).
-        iniciarDesenhoParede(event) {
+        // pontas no ponto da grade mais próximo -- canto (número inteiro de
+        // unidade de mundo) em grade quadrada, vértice do hexágono em
+        // grade hexagonal (ver pontoParedeGenerico() acima) -- só entra
+        // nesse modo quando o painel de Paredes está aberto (ver
+        // mousedown/touchstart do viewport).
+        iniciarDesenhoParede(event, gridTipo) {
             event.preventDefault();
             this.desenhandoParede = true;
+            this.paredeGridTipo = gridTipo;
 
             const clientX = event.touches ? event.touches[0].clientX : event.clientX;
             const clientY = event.touches ? event.touches[0].clientY : event.clientY;
             const mundo = this.telaParaMundo(clientX, clientY);
 
-            this.paredeInicio = { x: Math.round(mundo.x), y: Math.round(mundo.y) };
+            this.paredeInicio = this.pontoParedeGenerico(mundo.x, mundo.y, gridTipo);
             this.paredeFimAtual = this.paredeInicio;
         },
 
@@ -285,7 +334,7 @@
             const clientY = event.touches ? event.touches[0].clientY : event.clientY;
             const mundo = this.telaParaMundo(clientX, clientY);
 
-            this.paredeFimAtual = { x: Math.round(mundo.x), y: Math.round(mundo.y) };
+            this.paredeFimAtual = this.pontoParedeGenerico(mundo.x, mundo.y, this.paredeGridTipo);
         },
 
         finalizarDesenhoParede() {
@@ -590,30 +639,34 @@
             return faixas;
         },
 
-        // Hexágono 'pointy-top' via clip-path -- os 6 vértices caem
-        // exatamente em quartos da altura (0%/25%/75%/100%), mesma
-        // geometria do hexágono de fundo (hexSvgDataUri()) -- por isso a
-        // célula desenhada aqui encaixa nas linhas da grade de fundo, não
-        // fica desalinhada. Sem borda (só preenchimento) -- uma borda CSS
-        // comum desenharia ao longo do retângulo ORIGINAL antes do recorte,
-        // não ao longo do contorno hexagonal recortado, ficando quebrada;
-        // as próprias linhas da grade de fundo já servem de contorno.
-        clipPathHexagono() {
-            return 'clip-path: polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%);';
+        // Posição/tamanho/clip-path de uma célula hexagonal de névoa/seleção
+        // -- só preenchimento (fill via classe Tailwind de quem chama), sem
+        // contorno colorido próprio: decisão do usuário, depois que o bug
+        // de verdade (a grade de FUNDO distorcida, não a névoa) foi
+        // corrigido -- ver docs/decisoes-estruturais.md. As linhas douradas
+        // da própria grade (agora certas) já mostram o contorno da célula
+        // por baixo do preenchimento translúcido, sem precisar de mais
+        // nada. (Chegou a usar <svg><polygon fill=... stroke=...> pra ter
+        // um contorno colorido próprio quando a grade de fundo ainda
+        // parecia quebrada -- revertido pra clip-path simples aqui, ver
+        // histórico no docs.)
+        estiloCelulaHexPos(celX, celY) {
+            const escala = this.escalaAtual();
+            const centro = this.hexIndiceParaMundo(celX, celY);
+            const screenX = (centro.x - this.camX) * escala;
+            const screenY = (centro.y - this.camY) * escala;
+            const alturaHex = Math.round(escala * 1.1547005383792517);
+            const clipPath = 'clip-path: polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%);';
+
+            return `left: calc(50% + ${screenX}px); top: calc(50% + ${screenY}px); width: ${escala}px; height: ${alturaHex}px; ${clipPath}`;
         },
 
         estiloCelulaFog(celX, celY, gridTipo) {
-            const escala = this.escalaAtual();
-
             if (gridTipo === 'hexagonal') {
-                const centro = this.hexIndiceParaMundo(celX, celY);
-                const screenX = (centro.x - this.camX) * escala;
-                const screenY = (centro.y - this.camY) * escala;
-                const alturaHex = Math.round(escala * 1.1547005383792517);
-
-                return `left: calc(50% + ${screenX}px); top: calc(50% + ${screenY}px); width: ${escala}px; height: ${alturaHex}px; ${this.clipPathHexagono()}`;
+                return this.estiloCelulaHexPos(celX, celY);
             }
 
+            const escala = this.escalaAtual();
             const screenX = (celX + 0.5 - this.camX) * escala;
             const screenY = (celY + 0.5 - this.camY) * escala;
 
@@ -725,11 +778,28 @@
                     `calc(50% + ${escala / 2 + offsetX}px) calc(50% + ${escala / 2 + offsetY}px)`
                 );
             } else if (gridTipo === 'hexagonal') {
-                // a altura do ladrilho também precisa ser um inteiro, pelo
-                // mesmo motivo do escalaAtual() -- senão as LINHAS do
-                // hexágono (não só as colunas) acumulam erro de
+                // O svg de hexSvgDataUri() é 64 de largura por 110.851 de
+                // altura -- NÃO é a altura de 1 hexágono (que seria
+                // 64*ALTURA_HEX=73.9), é a altura de 1 LADRILHO inteiro,
+                // feito de propósito com 1.5 hexágono de altura (hexágono
+                // principal + metade de cima e de baixo de outros 2) pra
+                // fechar sem costura ao repetir -- 2 linhas de hexágono
+                // (2*ESPACAMENTO_LINHA_HEX) = 1.5 hexágono de altura
+                // (1.5*ALTURA_HEX) = raiz de 3 vezes a largura, não
+                // ALTURA_HEX vezes. Usar ALTURA_HEX aqui (bug real, achado
+                // com um print do usuário mostrando os hexágonos quebrados)
+                // espremia o ladrilho INTEIRO -- fundo e padrão junto --
+                // pra 2/3 da altura certa: o CSS background-size estica a
+                // imagem INTEIRA (declarada como 64x110.851) pra caber na
+                // caixa pedida, então pedir uma caixa com a proporção
+                // errada distorce tudo dentro dela, não só arredonda mal --
+                // por isso o padrão saía com hexágonos claramente errados,
+                // não só levemente tortos.
+                //
+                // Continua arredondando pra inteiro, mesmo motivo de
+                // escalaAtual() -- senão as linhas acumulam erro de
                 // arredondamento a cada repetição vertical do padrão.
-                const alturaTile = Math.round(escala * 1.1547005383792517);
+                const alturaTile = Math.round(escala * 1.7320508075688772);
                 camadas.push(`url(&quot;${this.hexSvgDataUri()}&quot;)`);
                 tamanhos.push(`${escala}px ${alturaTile}px`);
                 // metade da ALTURA do tile aqui (não escala/2) -- o tile
@@ -1256,8 +1326,8 @@
             MesaVirtualBoard::aplicarRetanguloFog()); "selecionar" só
             acumula do lado do cliente pra formar um grupo nomeado depois.
         --}}
-        @mousedown="$wire.editandoParedes ? iniciarDesenhoParede($event) : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : iniciarPanCamera($event))"
-        @touchstart="$wire.editandoParedes ? iniciarDesenhoParede($event) : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : iniciarPanCamera($event))"
+        @mousedown="$wire.editandoParedes ? iniciarDesenhoParede($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : iniciarPanCamera($event))"
+        @touchstart="$wire.editandoParedes ? iniciarDesenhoParede($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : iniciarPanCamera($event))"
         :style="estiloFundo('{{ $mesa->grid_tipo }}', {!! $imagemFundoUrl ? "'" . addslashes($imagemFundoUrl) . "'" : 'null' !!})"
         class="relative aspect-square w-full max-w-5xl overflow-hidden rounded border border-accent/25 shadow-inner"
         :class="$wire.editandoParedes ? 'cursor-crosshair' : ($wire.editandoFog ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing')"
@@ -1368,16 +1438,22 @@
                  duplas literais, que fechariam esse atributo x-for="..." (também
                  delimitado por aspas duplas) no meio. O Blade escapa pra &quot; e o
                  navegador decodifica de volta antes do Alpine ler o atributo. --}}
-            <template x-for="faixa in celulasFogOcultas({{ json_encode($fogRevelado) }}, '{{ $mesa->grid_tipo }}')" :key="faixa.x + '_' + faixa.y + '_' + faixa.largura">
-                {{-- sem borda em hexágono -- clip-path recorta o preenchimento,
-                     mas uma borda CSS comum ficaria desenhada no retângulo
-                     ORIGINAL antes do recorte (quebrada, não faz o contorno do
-                     hexágono); as linhas da própria grade de fundo já bastam
-                     de contorno. Ver estiloCelulaFog(). --}}
-                <div :style="estiloFaixaFog(faixa, '{{ $mesa->grid_tipo }}')"
-                    class="pointer-events-none absolute z-[5] -translate-x-1/2 -translate-y-1/2 {{ $ehHex ? ($papel === 'mestre' ? 'bg-ember/25' : 'bg-black') : ($papel === 'mestre' ? 'border border-ember/20 bg-ember/25' : 'bg-black') }}"
-                ></div>
-            </template>
+            @if ($ehHex)
+                {{-- sem contorno próprio -- só o preenchimento translúcido
+                     por cima das linhas douradas da grade de fundo (já
+                     corrigida, ver docs/decisoes-estruturais.md). --}}
+                <template x-for="faixa in celulasFogOcultas({{ json_encode($fogRevelado) }}, 'hexagonal')" :key="faixa.x + '_' + faixa.y + '_' + faixa.largura">
+                    <div :style="estiloFaixaFog(faixa, 'hexagonal')"
+                        class="pointer-events-none absolute z-[5] -translate-x-1/2 -translate-y-1/2 {{ $papel === 'mestre' ? 'bg-ember/25' : 'bg-black' }}"
+                    ></div>
+                </template>
+            @else
+                <template x-for="faixa in celulasFogOcultas({{ json_encode($fogRevelado) }}, 'quadrado')" :key="faixa.x + '_' + faixa.y + '_' + faixa.largura">
+                    <div :style="estiloFaixaFog(faixa, 'quadrado')"
+                        class="pointer-events-none absolute z-[5] -translate-x-1/2 -translate-y-1/2 {{ $papel === 'mestre' ? 'border border-ember/20 bg-ember/25' : 'bg-black' }}"
+                    ></div>
+                </template>
+            @endif
         @endif
 
         @if ($papel === 'mestre')
@@ -1386,22 +1462,31 @@
                  o mestre salvar como grupo), por isso não precisa de nenhum
                  dado vindo do Blade aqui. --}}
             {{--
-                border-lore (não border-accent -- mesmo motivo do botão
-                "Selecionar área" acima) pra célula recém-marcada; quando ela
-                já estava oculta pela névoa (bg-ember por baixo, no bloco
-                acima), some pra uma terceira cor (violeta) em vez de só
-                empilhar dois retângulos translúcidos por cima um do outro --
-                assim fica claro, de relance, quais células da sala que está
-                sendo desenhada já estavam escondidas dos jogadores.
+                lore (azul), não a cor de destaque do mestre, pra célula
+                recém-marcada; quando ela já estava oculta pela névoa (ember
+                por baixo, no bloco acima), some pra uma terceira cor
+                (violeta) em vez de só empilhar duas camadas translúcidas por
+                cima uma da outra -- assim fica claro, de relance, quais
+                células da sala que está sendo desenhada já estavam
+                escondidas dos jogadores.
             --}}
-            <template x-for="celula in celulasSelecionadas" :key="'sel-' + celula.x + '_' + celula.y">
-                <div :style="estiloCelulaFog(celula.x, celula.y, '{{ $mesa->grid_tipo }}')"
-                    :class="celulaSelecaoJaOculta(celula.x, celula.y, {{ json_encode($fogRevelado) }})
-                        ? 'bg-violet-500/40 {{ $ehHex ? '' : 'border-2 border-violet-400' }}'
-                        : 'bg-lore/30 {{ $ehHex ? '' : 'border-2 border-lore' }}'"
-                    class="pointer-events-none absolute z-[6] -translate-x-1/2 -translate-y-1/2"
-                ></div>
-            </template>
+            @if ($ehHex)
+                <template x-for="celula in celulasSelecionadas" :key="'sel-' + celula.x + '_' + celula.y">
+                    <div :style="estiloCelulaFog(celula.x, celula.y, 'hexagonal')"
+                        :class="celulaSelecaoJaOculta(celula.x, celula.y, {{ json_encode($fogRevelado) }}) ? 'bg-violet-500/40' : 'bg-lore/30'"
+                        class="pointer-events-none absolute z-[6] -translate-x-1/2 -translate-y-1/2"
+                    ></div>
+                </template>
+            @else
+                <template x-for="celula in celulasSelecionadas" :key="'sel-' + celula.x + '_' + celula.y">
+                    <div :style="estiloCelulaFog(celula.x, celula.y, 'quadrado')"
+                        :class="celulaSelecaoJaOculta(celula.x, celula.y, {{ json_encode($fogRevelado) }})
+                            ? 'bg-violet-500/40 border-2 border-violet-400'
+                            : 'bg-lore/30 border-2 border-lore'"
+                        class="pointer-events-none absolute z-[6] -translate-x-1/2 -translate-y-1/2"
+                    ></div>
+                </template>
+            @endif
 
             {{-- retângulo sendo arrastado agora pelos pincéis "ocultar" e
                  "selecionar" -- cresce/encolhe seguindo o mouse; a cor muda

@@ -1971,6 +1971,220 @@ assertions), sem regressão (nenhum arquivo PHP tocado).
 
 ---
 
+## 2026-09-16 -- Contorno dourado da célula hexagonal (névoa/seleção) estava ausente
+
+Usuário mandou um screenshot depois da correção anterior: o preenchimento
+da névoa/seleção JÁ formava um hexágono certo, mas o CONTORNO colorido
+da célula (o "traço dourado"/colorido que marca visualmente aquela
+célula específica, equivalente ao `border-2` que a grade quadrada já
+tinha) não aparecia -- a célula ficava só com a cor de preenchimento,
+sem contorno próprio, dependendo só das linhas neutras da grade de
+fundo por baixo.
+
+**Causa raiz:** a correção anterior desenhava a célula hexagonal como
+um `<div>` com `clip-path: polygon(...)` -- decisão deliberada na
+hora (documentada explicitamente), mas que tinha uma limitação real:
+`clip-path` recorta o PREENCHIMENTO certinho, mas uma `border` CSS
+comum desenha ao longo do RETÂNGULO ORIGINAL do elemento, antes do
+recorte -- nunca ao longo do contorno hexagonal já recortado. Resultado:
+sem jeito nenhum de dar uma borda visível que siga o hexágono com CSS
+puro num `<div>` recortado.
+
+**Corrigido:** trocado `<div>` + `clip-path` por `<svg>` +
+`<polygon fill=... stroke=...>` nos 3 lugares que desenham célula
+hexagonal (névoa oculta, destaque de "selecionar área", prévia ao vivo
+do arraste) -- um `<polygon>` desenha preenchimento E contorno seguindo
+exatamente o MESMO caminho, sem o problema do `clip-path`. Cores
+mantidas equivalentes às da grade quadrada (ember pro mestre ver
+névoa oculta, preto sólido pro jogador, violeta pra célula selecionada
+que já estava oculta, azul "lore" pra selecionada normal, e as 3 cores
+de prévia conforme o pincel ativo) -- só que agora como `fill`/`stroke`
+inline no polygon em vez de classe Tailwind (SVG não lê `bg-*`/`border-*`
+do Tailwind da mesma forma que HTML).
+
+**Mesmo bug de aspas duplas dentro do `x-data` se repetiu NESTA
+correção também** (2 comentários novos), pego pela mesma varredura
+que já virou hábito depois da rodada anterior (`grep` procurando `"`
+literal dentro do range de linhas do `x-data`, antes de considerar a
+mudança pronta) -- corrigido antes de testar no navegador desta vez,
+não depois.
+
+**Verificação:** só frontend de novo. Testado com Playwright em zoom
+150% (pra ficar bem visível) nos 3 contextos -- névoa oculta com
+contorno ember nítido, seleção com contorno violeta nítido, prévia ao
+vivo do arraste com contorno esmeralda nítido -- screenshot conferido
+visualmente confirmando o contorno colorido agora acompanha CADA
+hexágono individualmente, igual a grade quadrada sempre teve. 378
+passed (998 assertions), sem regressão (nenhum PHP tocado).
+
+---
+
+## 2026-09-16 -- Grade hexagonal de FUNDO distorcida (bug antigo, achado com print do usuário)
+
+Usuário mandou um print da mesa hexagonal SEM névoa nenhuma ativa
+("mesa normal") mostrando as linhas douradas da grade formando um
+padrão estranho, não hexágonos de verdade -- diferente dos 2 achados
+anteriores desta mesma semana (que eram sobre a NÉVOA/SELEÇÃO por
+cima da grade), este era sobre a GRADE DE FUNDO em si, pré-existente
+desde muito antes de qualquer mudança desta semana.
+
+**Causa raiz:** `estiloFundo()` monta o fundo hexagonal com um `<svg>`
+de 64 de largura por 110.851 de altura como `background-image`,
+esticado via `background-size` pra `escala x alturaTile`. Esse SVG
+NÃO é "1 hexágono" -- é 1 LADRILHO inteiro (hexágono principal +
+metade de cima/baixo de outros 2), feito de propósito 1.5 hexágono de
+altura pra fechar sem costura ao repetir. A proporção certa de
+altura/largura desse ladrilho é `2 * ESPACAMENTO_LINHA_HEX` = `1.5 *
+ALTURA_HEX` = **raiz de 3** (≈1.732) -- só que `alturaTile` usava
+`ALTURA_HEX` (≈1.1547, a proporção de **1 hexágono só**, não do
+ladrilho inteiro) por engano. Como `background-size` estica a imagem
+INTEIRA (com a proporção original 64:110.851) pra caber na caixa
+pedida, pedir uma caixa com a proporção ERRADA (1.1547 em vez de
+1.732) distorce a imagem inteira de forma NÃO uniforme (X e Y
+escalam por fatores diferentes) -- resultado: hexágonos visivelmente
+espremidos/deformados, não uma grade "levemente torta". A prova de
+que o valor certo é raiz de 3, não a escolha ao acaso: `1.5 *
+ALTURA_HEX = 1.5 * 1.1547 = 1.7320508 = raiz de 3` bate exatamente
+com `110.851/64 = 1.7320484` (a proporção que o próprio SVG já
+declarava, dentro do erro de arredondamento de quem desenhou aqueles
+pontos à mão).
+
+**Corrigido:** `alturaTile = Math.round(escala * 1.7320508075688772)`
+(raiz de 3) em vez de `escala * 1.1547005383792517` (ALTURA_HEX).
+Continua arredondando pra inteiro, mesmo motivo de sempre
+(`escalaAtual()`) -- só o multiplicador estava errado, não a
+estratégia de arredondar.
+
+**Por que não foi achado nas 2 rodadas anteriores desta semana:**
+aquelas mexiam só na NÉVOA/SELEÇÃO (elementos desenhados POR CIMA da
+grade, usando a matemática CERTA de `hexIndiceParaMundo()`/
+`ALTURA_HEX`, nunca tocando `estiloFundo()`) -- o bug sempre esteve
+só na função do FUNDO, que é código bem mais antigo (de antes desta
+semana), nunca antes testado de perto o suficiente pra notar a
+distorção. A prova de que a névoa/seleção sempre esteve
+matematicamente CERTA, só o fundo errado: depois desta correção, a
+área revelada bate perfeitamente com as linhas da grade de fundo (nem
+precisou mexer em `hexIndiceParaMundo()`/`estiloCelulaFog()` -- eles
+já usavam a constante certa o tempo todo).
+
+**Verificação:** testado com Playwright em viewport grande (1400x1400,
+muitas repetições do ladrilho visíveis) em 60%/100% de zoom, sem
+distorção nem costura visível -- e a névoa revelada por cima batendo
+perfeitamente com a grade corrigida (print conferido visualmente).
+378 passed (998 assertions), sem regressão (nenhum PHP tocado).
+
+---
+
+## 2026-09-16 -- Revertido o contorno SVG da névoa/seleção hexagonal (virou gambiarra desnecessária)
+
+Depois da correção da grade de FUNDO (entrada anterior), o usuário
+pediu pra tirar o contorno `<svg>`+`<polygon stroke=...>` da névoa/
+seleção (entrada "Contorno dourado..." acima) e deixar só o
+preenchimento, com a célula contando com as linhas douradas da grade
+de FUNDO por baixo pra "desenhar o hexágono" -- exatamente como a
+grade quadrada sempre fez (o `<div>` da célula quadrada nunca teve
+`border` própria, só preenchimento; quem desenha a linha é o
+`background-image` por baixo).
+
+**Por que fazia sentido tirar:** o contorno SVG só existia porque, na
+hora em que foi criado, a grade de FUNDO estava com o bug do
+`ALTURA_HEX` (entrada anterior a esta), e um contorno próprio por
+célula deixava a névoa "parecer certa" mesmo com o fundo torto por
+baixo -- era uma gambiarra em cima de um sintoma, não a causa. Uma vez
+que a grade de fundo foi corrigida pra usar a proporção certa
+(raiz de 3), a linha de fundo sozinha já desenha um hexágono perfeito
+sob a área de preenchimento, tornando o contorno extra redundante --
+e, pior, mantê-lo geraria DUAS bordas levemente desalinhadas (o
+polígono da célula desenhado com `ALTURA_HEX`/preenchimento vs. a
+grade de fundo com a proporção raiz-de-3) que só ficariam idênticas
+por coincidência de escala, não por serem a mesma fonte de verdade.
+
+**Corrigido:** revertidos os 3 lugares que usavam `<svg>`+`<polygon
+fill=... stroke=...>` (névoa oculta, destaque de "selecionar área",
+prévia ao vivo do arraste) de volta pro `<div>` + `estiloCelulaHexPos()`
+com `clip-path: polygon(...)`, igual a versão anterior à entrada
+"Contorno dourado...", só preenchimento (`fill`/`bg-*`), sem
+`stroke`/borda -- consistente com o mesmo princípio que a grade
+quadrada sempre seguiu: a linha do grid vem do fundo, não de cada
+célula individualmente. Comentários que citavam o motivo do SVG (agora
+desatualizados) foram limpos junto.
+
+**Mesmo cuidado de aspas duplas no `x-data` de novo:** comentários
+reescritos verificados com o mesmo `grep`/`awk` de sempre antes de
+testar -- desta vez sem nenhuma aspa dupla literal introduzida.
+
+**Verificação:** só frontend. Testado com Playwright em zoom 100%/150%
+confirmando visualmente que a névoa/seleção continua formando hexágonos
+certos (preenchimento seguindo o `clip-path`), agora sem contorno
+próprio duplicado -- só a linha dourada da grade de fundo (já corrigida
+na entrada anterior) marcando o hexágono. 378 passed (998 assertions),
+sem regressão (nenhum PHP tocado).
+
+---
+
+## 2026-09-16 -- Paredes em grade hexagonal encaixavam no canto de quadrado, não no vértice do hexágono
+
+`iniciarDesenhoParede()`/`atualizarDesenhoParede()` sempre encaixaram
+as pontas da parede em `Math.round(x)`/`Math.round(y)` -- correto pra
+grade quadrada (onde cada canto de célula É uma coordenada inteira de
+mundo), mas sem sentido pra grade hexagonal: um hexágono não tem
+"canto = coordenada inteira arredondada", os 6 vértices de cada célula
+ficam espalhados ao redor do CENTRO dela (mesma matemática de
+`hexIndiceParaMundo()`), quase nunca caindo em cima de um número
+inteiro. Resultado: numa mesa hexagonal, desenhar uma parede produzia
+uma linha reta qualquer, sem relação nenhuma com os vértices do
+hexágono desenhado por baixo.
+
+**Corrigido:** duas funções novas no `x-data` de
+`mesa-virtual-board.blade.php`, perto de `celulaHexIndice()`/
+`hexIndiceParaMundo()`:
+- `verticeHexMaisProximo(x, y)` -- acha a célula hexagonal que contém
+  o ponto (via `celulaHexIndice()`), calcula os 6 vértices dela a
+  partir do centro (mesma fórmula de `ALTURA_HEX` usada em todo o
+  resto do arquivo) e devolve o mais próximo do ponto clicado.
+- `pontoParedeGenerico(x, y, gridTipo)` -- dispatcher: vértice do
+  hexágono mais próximo em grade hexagonal, `Math.round()` de sempre
+  em grade quadrada/sem grade.
+
+`iniciarDesenhoParede()` ganhou um segundo parâmetro `gridTipo`
+(passado pelo `@mousedown`/`@touchstart` do blade, mesmo `{{
+$mesa->grid_tipo }}` que `iniciarRetanguloFog()` já recebia), guardado
+em `paredeGridTipo` -- mesmo padrão de `retanguloFogGridTipo`, porque
+`atualizarDesenhoParede()` só recebe o `$event` do
+`@mousemove.window`, sem acesso direto a um parâmetro novo.
+
+**Zero mudança de backend.** Conferido lendo
+`MesaVirtualBoard::criarParede(float $x1, float $y1, float $x2, float
+$y2)`: só valida comprimento mínimo do segmento e grava os 4 floats
+crus em `MesaParede`, sem NENHUMA matemática de célula/grade -- o
+backend já era inteiramente agnóstico ao tipo de grade. Toda a decisão
+fica isolada no JS: o ponto de encaixe é calculado no cliente ANTES de
+chamar `$wire.criarParede(...)`, então qualquer geometria de grade
+futura (ex: um grid triangular) só precisaria de mais um `case` em
+`pontoParedeGenerico()`, sem tocar o model/migration.
+
+**Verificação:** `verticeHexMaisProximo()` testado via
+`Alpine.$data()` direto no navegador (Playwright), comparando contra
+os 6 vértices calculados manualmente pra célula (0,0) -- bateu exato
+nos 2 vértices testados (topo e inferior-direito). Parede de verdade
+desenhada por arraste de mouse numa mesa hexagonal: gravou
+`x1=0, y1=-0.86602540378444, x2=0.5, y2=0` em `mesa_paredes` --
+coordenadas fracionárias derivadas da geometria hexagonal (não
+inteiros), confirmando o encaixe no vértice em vez do arredondamento
+de quadrado. Print conferido visualmente: a parede desenhada acompanha
+exatamente 2 vértices adjacentes do hexágono de fundo. 378 passed (998
+assertions), sem regressão (nenhum PHP tocado).
+
+Nota à parte, não relacionada a esta mudança: reproduzido também num
+teste de controle numa mesa de grade QUADRADA um erro de console
+pré-existente ("parede is not defined", durante o `x-for` que lista
+paredes já criadas) -- confirmado que acontece igual em grade quadrada
+sem nenhuma das mudanças desta rodada, então é falha antiga e alheia a
+este trabalho; registrado aqui só pra não ser confundido com regressão
+numa auditoria futura, não corrigido (fora do escopo pedido).
+
+---
+
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
 Registrado aqui pra não se perder -- são lacunas reais que impedem a
