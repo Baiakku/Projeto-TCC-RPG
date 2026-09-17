@@ -3,6 +3,7 @@
 namespace App\Livewire;
 
 use App\Events\CombateAtualizado;
+use App\Events\DesenhoAtualizado;
 use App\Events\FogAtualizada;
 use App\Events\MensagemEnviada;
 use App\Events\ParedeAtualizada;
@@ -12,6 +13,7 @@ use App\Models\Campo;
 use App\Models\ChatMensagem;
 use App\Models\CampanhaJogador;
 use App\Models\Ficha;
+use App\Models\MesaDesenho;
 use App\Models\MesaFogCelula;
 use App\Models\MesaFogGrupo;
 use App\Models\MesaFogGrupoCelula;
@@ -22,6 +24,7 @@ use App\Models\MesaVirtual;
 use App\Models\ModuloConteudo;
 use App\Models\Sessao;
 use App\Models\SessaoJogador;
+use App\Support\LinhaDeVisao;
 use App\Support\RolagemDados;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -33,6 +36,10 @@ use Livewire\WithFileUploads;
 class MesaVirtualBoard extends Component
 {
     use WithFileUploads;
+
+    // raio de visão automática (unidades de mundo == células) revelado
+    // quando um jogador move o próprio token -- ver revelarVisaoDoToken().
+    protected const RAIO_VISAO_JOGADOR = 8.0;
 
     public Sessao $sessao;
     public string $papel; // 'mestre' | 'jogador'
@@ -776,7 +783,7 @@ class MesaVirtualBoard extends Component
         // rolando o atributo da ficha de OUTRO jogador apareceria no chat
         // só como "Mestre: Furtividade: ..." sem dizer de qual personagem.
         $mensagem = ChatMensagem::create([
-            ...$this->autorEChat(),
+            ...$this->autorAtual(),
             'sessao_id' => $this->sessao->id,
             'tipo' => ChatMensagem::TIPO_ROLAGEM,
             'texto' => "{$token->nome} — {$campo->nome}: {$resultado['formatado']}",
@@ -1133,6 +1140,129 @@ class MesaVirtualBoard extends Component
         // render(), que busca as paredes de novo direto do banco.
     }
 
+    // ── régua de medição (linha/cone/círculo) e desenho livre ───────────────
+    // Ao contrário de paredes/névoa/layout, ESTAS ações NÃO são exclusivas do
+    // mestre -- tanto mestre quanto jogador podem desenhar a própria régua
+    // pra conferir alcance de magia/habilidade (ver docs/decisoes-
+    // estruturais.md). A geometria de "quantos tokens estão dentro da área"
+    // roda inteiramente no cliente (Alpine); aqui só guarda/retransmite a
+    // forma em unidades de mundo.
+
+    /**
+     * @return int id do desenho criado -- o Alpine usa esse retorno (via
+     *             $wire.call(), que devolve uma Promise) pra saber qual
+     *             registro apagar depois do timeout, no modo "some sozinho"
+     *             (ver finalizarDesenhoForma() no blade).
+     */
+    public function criarDesenho(string $tipo, array $dados, bool $persistente): int
+    {
+        abort_unless(in_array($tipo, ['linha', 'cone', 'circulo', 'livre'], true), 422);
+
+        $desenho = $this->mesa()->desenhos()->create([
+            ...$this->autorAtual(),
+            'tipo' => $tipo,
+            'dados' => $this->validarDadosDesenho($tipo, $dados),
+            'persistente' => $persistente,
+        ]);
+
+        $this->avisarDesenhoAtualizado();
+
+        return $desenho->id;
+    }
+
+    /**
+     * Só quem desenhou (comparando o usuário autenticado, não o papel --
+     * um jogador não apaga o desenho de OUTRO jogador) ou o mestre da
+     * campanha pode remover -- mesmo espírito de MesaToken::
+     * podeSerMovidoPor(), só que comparando o user_id bruto em vez de um id
+     * de jogador/mestre, porque autor_user_id é simétrico pros dois papéis
+     * (ver App\Models\ChatMensagem, mesmo padrão de autoria).
+     */
+    public function removerDesenho(int $desenhoId): void
+    {
+        $desenho = $this->mesa()->desenhos()->findOrFail($desenhoId);
+
+        abort_unless($desenho->autor_user_id === Auth::id() || $this->papel === 'mestre', 403);
+
+        $desenho->delete();
+
+        $this->avisarDesenhoAtualizado();
+    }
+
+    public function limparTodosDesenhos(): void
+    {
+        $this->autorizarMestre();
+
+        $this->mesa()->desenhos()->delete();
+
+        $this->avisarDesenhoAtualizado();
+    }
+
+    /**
+     * Validação defensiva e leve -- este método é chamado por QUALQUER
+     * jogador autenticado (não só mestre, ver criarDesenho() acima), então
+     * não dá pra confiar cegamente no array vindo do cliente. Não precisa
+     * ser exaustiva, só evitar NaN/infinito ou valores absurdos quebrando o
+     * desenho pra todo mundo na mesa.
+     */
+    protected function validarDadosDesenho(string $tipo, array $dados): array
+    {
+        $numero = function (string $chave) use ($dados) {
+            $valor = $dados[$chave] ?? null;
+
+            abort_unless(is_numeric($valor), 422);
+
+            $valor = (float) $valor;
+
+            abort_unless(is_finite($valor) && abs($valor) <= 10000, 422);
+
+            return $valor;
+        };
+
+        return match ($tipo) {
+            'linha' => [
+                'x1' => $numero('x1'), 'y1' => $numero('y1'),
+                'x2' => $numero('x2'), 'y2' => $numero('y2'),
+                'largura' => max(0.1, min(10, $numero('largura'))),
+            ],
+            'cone' => [
+                'origemX' => $numero('origemX'), 'origemY' => $numero('origemY'),
+                'alvoX' => $numero('alvoX'), 'alvoY' => $numero('alvoY'),
+            ],
+            'circulo' => [
+                'origemX' => $numero('origemX'), 'origemY' => $numero('origemY'),
+                'raio' => max(0.1, $numero('raio')),
+            ],
+            'livre' => [
+                'pontos' => collect($dados['pontos'] ?? [])
+                    ->take(300)
+                    ->map(function ($ponto) {
+                        abort_unless(is_array($ponto) && is_numeric($ponto['x'] ?? null) && is_numeric($ponto['y'] ?? null), 422);
+
+                        return ['x' => (float) $ponto['x'], 'y' => (float) $ponto['y']];
+                    })
+                    ->values()
+                    ->all(),
+            ],
+            default => abort(422),
+        };
+    }
+
+    protected function avisarDesenhoAtualizado(): void
+    {
+        try {
+            DesenhoAtualizado::dispatch($this->sessao->id);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
+
+    #[On('echo-private:mesa.{sessao.id},DesenhoAtualizado')]
+    public function onDesenhoAtualizado(): void
+    {
+        // vazio de propósito -- mesma ideia do onParedeAtualizada().
+    }
+
     // ── rastreador de iniciativa / rodadas ──────────────────────────────────
 
     public function iniciarEdicaoIniciativa(): void
@@ -1296,6 +1426,17 @@ class MesaVirtualBoard extends Component
 
         $token->update(['pos_x' => $celula['x'], 'pos_y' => $celula['y']]);
 
+        // jogador move o PRÓPRIO token (podeSerMovidoPor() acima já
+        // garante isso -- um jogador só move o token dele mesmo) ->
+        // revela a área que ele enxergaria dali, respeitando paredes.
+        // Mestre movendo qualquer token (o dele ou um NPC) nunca aciona
+        // isso -- ele já vê tudo e revela manualmente quando quiser. Só
+        // faz sentido com névoa ligada e num grid de verdade (sem_grid
+        // não tem célula de névoa pra revelar).
+        if ($this->papel === 'jogador' && $mesa->fog_ativo && $mesa->grid_tipo !== 'sem_grid') {
+            $this->revelarVisaoDoToken($mesa, $celula['x'], $celula['y']);
+        }
+
         // O broadcast é só pra atualizar os OUTROS navegadores em tempo real --
         // se o Reverb estiver fora do ar (ou a conexão falhar por qualquer
         // motivo), isso não pode derrubar a requisição inteira e fazer o
@@ -1306,6 +1447,49 @@ class MesaVirtualBoard extends Component
         } catch (\Throwable $e) {
             report($e);
         }
+    }
+
+    /**
+     * Revela em mesa_fog_celulas tudo que é visível a partir de
+     * (origemX, origemY) -- ver App\Support\LinhaDeVisao. Permanente
+     * (mesmo modelo da névoa hoje): uma vez revelada, a célula continua
+     * revelada pra todo mundo mesmo que o token saia dali depois -- não
+     * é "visão dinâmica" que esconde de novo.
+     */
+    protected function revelarVisaoDoToken(MesaVirtual $mesa, float $origemX, float $origemY): void
+    {
+        $paredes = $mesa->paredes->map(fn (MesaParede $p) => [
+            'x1' => $p->x1, 'y1' => $p->y1, 'x2' => $p->x2, 'y2' => $p->y2,
+        ])->all();
+
+        $celulas = LinhaDeVisao::celulasVisiveis($origemX, $origemY, self::RAIO_VISAO_JOGADOR, $paredes);
+
+        if ($celulas === []) {
+            return;
+        }
+
+        // mesmo padrão de aplicarRetanguloFog() -- só insere o que ainda
+        // não existe, pra não estourar a unique(mesa_id, cel_x, cel_y)
+        // de mesa_fog_celulas.
+        $existentes = MesaFogCelula::where('mesa_id', $mesa->id)
+            ->whereBetween('cel_x', [min(array_column($celulas, 'x')), max(array_column($celulas, 'x'))])
+            ->whereBetween('cel_y', [min(array_column($celulas, 'y')), max(array_column($celulas, 'y'))])
+            ->get(['cel_x', 'cel_y'])
+            ->map(fn ($c) => $c->cel_x.'_'.$c->cel_y)
+            ->flip();
+
+        $novas = collect($celulas)
+            ->reject(fn ($c) => $existentes->has($c['x'].'_'.$c['y']))
+            ->map(fn ($c) => ['mesa_id' => $mesa->id, 'cel_x' => $c['x'], 'cel_y' => $c['y']])
+            ->values()->all();
+
+        if ($novas === []) {
+            return;
+        }
+
+        MesaFogCelula::insert($novas);
+
+        $this->avisarFogAtualizada();
     }
 
     #[On('echo-private:mesa.{sessao.id},TokenMovido')]
@@ -1331,7 +1515,7 @@ class MesaVirtualBoard extends Component
 
     // ── chat e rolagem de dados ─────────────────────────────────────────────
 
-    protected function autorEChat(): array
+    protected function autorAtual(): array
     {
         $user = Auth::user();
 
@@ -1351,7 +1535,7 @@ class MesaVirtualBoard extends Component
         }
 
         $mensagem = ChatMensagem::create([
-            ...$this->autorEChat(),
+            ...$this->autorAtual(),
             'sessao_id' => $this->sessao->id,
             'tipo' => ChatMensagem::TIPO_MENSAGEM,
             'texto' => mb_substr($texto, 0, 1000),
@@ -1389,7 +1573,7 @@ class MesaVirtualBoard extends Component
         $oculta = $this->papel === 'mestre' && $this->rolagemOculta;
 
         $mensagem = ChatMensagem::create([
-            ...$this->autorEChat(),
+            ...$this->autorAtual(),
             'sessao_id' => $this->sessao->id,
             'tipo' => ChatMensagem::TIPO_ROLAGEM,
             'texto' => $resultado['formatado'],
@@ -1524,6 +1708,50 @@ class MesaVirtualBoard extends Component
         // aqui; ver App\Models\MesaParede.
         $paredesJson = $mesa->paredes->map(fn (MesaParede $p) => [$p->id, $p->x1, $p->y1, $p->x2, $p->y2])->values()->all();
 
+        // réguas/desenhos livres também trafegam pros dois papéis -- cada
+        // um só decide se apaga o PRÓPRIO ou (se for mestre) qualquer um,
+        // ver removerDesenho()/limparTodosDesenhos().
+        $desenhosJson = $mesa->desenhos->map(fn (MesaDesenho $d) => [
+            'id' => $d->id,
+            'tipo' => $d->tipo,
+            'dados' => $d->dados,
+            'autorUserId' => $d->autor_user_id,
+            'autorNome' => $d->autor_nome,
+            'persistente' => $d->persistente,
+        ])->values()->all();
+
+        // snapshot leve de posição dos tokens -- só pro Alpine calcular
+        // "quantos tokens estão dentro da régua" JÁ durante o arraste, sem
+        // esperar round-trip nenhum (ver iniciarDesenhoForma() no blade).
+        // Reaproveita $tokens já carregado acima, sem query nova -- MAS
+        // filtra pela MESMA regra de visibilidade que a div de cada token
+        // usa no blade (visivel + névoa): sem isso, o nome/posição de um
+        // token escondido vazaria pro jogador direto no HTML/JS da página,
+        // mesmo com a div dele corretamente escondida (bug real, achado
+        // pelos testes de névoa desta sessão).
+        $meuJogadorId = $this->papel !== 'mestre' ? Auth::user()->jogador?->id : null;
+        $tokensPosJson = $tokens->filter(function (MesaToken $t) use ($mesa, $fogRevelado, $meuJogadorId) {
+            if (! $t->visivel && $this->papel !== 'mestre') {
+                return false;
+            }
+
+            if ($mesa->fog_ativo && $this->papel !== 'mestre') {
+                $celulaFog = ((int) floor($t->pos_x)).'_'.((int) floor($t->pos_y));
+
+                if (! in_array($celulaFog, $fogRevelado, true) && $t->controlado_por_jogador_id !== $meuJogadorId) {
+                    return false;
+                }
+            }
+
+            return true;
+        })->map(fn (MesaToken $t) => [
+            'id' => $t->id,
+            'x' => (float) $t->pos_x,
+            'y' => (float) $t->pos_y,
+            'nome' => $t->nome,
+            'tamanho' => $t->tamanho,
+        ])->values()->all();
+
         // só busca layouts salvos enquanto o painel "Carregar Mapa" está
         // aberto -- não faz sentido gastar query nenhuma a cada render se o
         // mestre nem abriu esse painel.
@@ -1602,6 +1830,8 @@ class MesaVirtualBoard extends Component
             'fogRevelado' => $fogRevelado,
             'fogGrupos' => $fogGrupos,
             'paredesJson' => $paredesJson,
+            'desenhosJson' => $desenhosJson,
+            'tokensPosJson' => $tokensPosJson,
             'meusLayouts' => $meusLayouts,
             'layoutsComunidade' => $layoutsComunidade,
             'meuTokenExiste' => $meuTokenExiste,

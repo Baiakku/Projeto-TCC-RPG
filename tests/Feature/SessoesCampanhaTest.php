@@ -10,6 +10,7 @@ use App\Models\Campo;
 use App\Models\ChatMensagem;
 use App\Models\Ficha;
 use App\Models\FichaCampo;
+use App\Models\MesaDesenho;
 use App\Models\MesaLayout;
 use App\Models\MesaToken;
 use App\Models\Modulo;
@@ -479,6 +480,126 @@ test('jogador só move o token que ele controla, não os dos outros', function (
     // a aborts durante uma ação (só durante o mount inicial do componente).
     $mesa->call('moverToken', $tokenDoMestre->id, 30.2, 40.9);
     expect((float) $tokenDoMestre->fresh()->pos_x)->toBe(0.5);
+});
+
+test('jogador move o proprio token com nevoa ativa e revela a area ao redor', function () {
+    [, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1', 'fog_ativo' => true]);
+
+    $token = $mesa->tokens()->create([
+        'nome' => 'Meu Herói', 'controlado_por_jogador_id' => $jogadorUser->jogador->id,
+    ]);
+
+    expect($mesa->fogCelulas()->count())->toBe(0);
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('moverToken', $token->id, 10.2, 10.9);
+
+    // token encaixou na célula (10,10), centro (10.5,10.5) -- a célula
+    // onde ele está sempre é revelada (distância 0, nenhuma parede).
+    expect($mesa->fogCelulas()->count())->toBeGreaterThan(0);
+    expect($mesa->fogCelulas()->where('cel_x', 10)->where('cel_y', 10)->exists())->toBeTrue();
+});
+
+test('parede entre o token e uma celula proxima impede so aquela celula de ser revelada', function () {
+    [, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1', 'fog_ativo' => true]);
+
+    $token = $mesa->tokens()->create([
+        'nome' => 'Meu Herói', 'controlado_por_jogador_id' => $jogadorUser->jogador->id,
+    ]);
+
+    // parede vertical longa em x=3 -- fica entre a célula (0,0) (onde o
+    // token vai parar) e a célula (5,0), mas não bloqueia a célula
+    // (0,1) (bem perto, sem parede no caminho).
+    $mesa->paredes()->create(['x1' => 3.0, 'y1' => -10.0, 'x2' => 3.0, 'y2' => 10.0]);
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('moverToken', $token->id, 0.2, 0.9);
+
+    expect($mesa->fogCelulas()->where('cel_x', 5)->where('cel_y', 0)->exists())->toBeFalse();
+    expect($mesa->fogCelulas()->where('cel_x', 0)->where('cel_y', 1)->exists())->toBeTrue();
+});
+
+test('mestre movendo um token nunca revela nevoa automaticamente', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1', 'fog_ativo' => true]);
+
+    $tokenDoJogador = $mesa->tokens()->create([
+        'nome' => 'Meu Herói', 'controlado_por_jogador_id' => $jogadorUser->jogador->id,
+    ]);
+    $tokenDoMestre = $mesa->tokens()->create(['nome' => 'Goblin']);
+
+    $this->actingAs($mestreUser);
+    $mesaComponente = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+    $mesaComponente->call('moverToken', $tokenDoMestre->id, 5.2, 5.9);
+    $mesaComponente->call('moverToken', $tokenDoJogador->id, 6.2, 6.9);
+
+    expect($mesa->fogCelulas()->count())->toBe(0);
+});
+
+test('nevoa desativada -- jogador move o token e nada e revelado', function () {
+    [, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1', 'fog_ativo' => false]);
+
+    $token = $mesa->tokens()->create([
+        'nome' => 'Meu Herói', 'controlado_por_jogador_id' => $jogadorUser->jogador->id,
+    ]);
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('moverToken', $token->id, 5.2, 5.9);
+
+    expect($mesa->fogCelulas()->count())->toBe(0);
+});
+
+test('mesa sem_grid -- jogador move o token e nada e revelado', function () {
+    [, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1', 'fog_ativo' => true, 'grid_tipo' => 'sem_grid']);
+
+    $token = $mesa->tokens()->create([
+        'nome' => 'Meu Herói', 'controlado_por_jogador_id' => $jogadorUser->jogador->id,
+    ]);
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('moverToken', $token->id, 5.2, 5.9);
+
+    expect($mesa->fogCelulas()->count())->toBe(0);
+});
+
+test('jogador move o token pra area ja totalmente revelada sem estourar a unique constraint', function () {
+    [, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1', 'fog_ativo' => true]);
+
+    $token = $mesa->tokens()->create([
+        'nome' => 'Meu Herói', 'controlado_por_jogador_id' => $jogadorUser->jogador->id,
+    ]);
+
+    // pré-revela um raio bem generoso ao redor de onde o token vai parar
+    // (10.5, 10.5) -- maior que o raio de visão automática, cobrindo tudo
+    // que ele tentaria revelar de novo.
+    for ($x = 0; $x <= 20; $x++) {
+        for ($y = 0; $y <= 20; $y++) {
+            $mesa->fogCelulas()->create(['cel_x' => $x, 'cel_y' => $y]);
+        }
+    }
+    $totalAntes = $mesa->fogCelulas()->count();
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('moverToken', $token->id, 10.2, 10.9)
+        ->assertOk();
+
+    expect($mesa->fogCelulas()->count())->toBe($totalAntes);
 });
 
 test('mestre envia e remove imagem de fundo da mesa', function () {
@@ -1380,6 +1501,120 @@ test('jogador não pode criar, remover nem limpar paredes', function () {
         ->call('removerParede', $parede->id)->assertForbidden();
     Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
         ->call('limparParedes')->assertForbidden();
+});
+
+test('mestre cria uma régua (linha) e ela aparece na mesa', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $this->actingAs($mestreUser);
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('criarDesenho', 'linha', ['x1' => 0, 'y1' => 0, 'x2' => 4, 'y2' => 0, 'largura' => 1], false);
+
+    $mesa = $sessao->fresh()->mesa;
+    expect($mesa->desenhos()->count())->toBe(1);
+
+    $desenho = $mesa->desenhos()->first();
+    expect($desenho->tipo)->toBe('linha');
+    expect($desenho->autor_tipo)->toBe('mestre');
+    expect($desenho->autor_user_id)->toBe($mestreUser->id);
+});
+
+test('jogador também pode criar régua (círculo) -- diferente de paredes, isso não é exclusivo do mestre', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('criarDesenho', 'circulo', ['origemX' => 2, 'origemY' => 2, 'raio' => 3], true)
+        ->assertOk();
+
+    $mesa = $sessao->fresh()->mesa;
+    expect($mesa->desenhos()->count())->toBe(1);
+
+    $desenho = $mesa->desenhos()->first();
+    expect($desenho->tipo)->toBe('circulo');
+    expect($desenho->autor_tipo)->toBe('jogador');
+    expect($desenho->autor_user_id)->toBe($jogadorUser->id);
+    expect($desenho->persistente)->toBeTrue();
+});
+
+test('jogador remove a própria régua, mas não a de outro jogador nem a do mestre -- mestre remove qualquer uma', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1']);
+
+    $outroJogadorUser = User::factory()->create();
+    CampanhaJogador::create(['campanha_id' => $campanha->id, 'jogador_id' => $outroJogadorUser->jogador->id]);
+
+    $desenhoDoJogador = $mesa->desenhos()->create([
+        'autor_user_id' => $jogadorUser->id, 'autor_nome' => $jogadorUser->name, 'autor_tipo' => 'jogador',
+        'tipo' => 'circulo', 'dados' => ['origemX' => 0, 'origemY' => 0, 'raio' => 1], 'persistente' => true,
+    ]);
+    $desenhoDoMestre = $mesa->desenhos()->create([
+        'autor_user_id' => $mestreUser->id, 'autor_nome' => $mestreUser->name, 'autor_tipo' => 'mestre',
+        'tipo' => 'circulo', 'dados' => ['origemX' => 0, 'origemY' => 0, 'raio' => 1], 'persistente' => true,
+    ]);
+
+    // outro jogador não remove nem a do primeiro jogador, nem a do mestre.
+    $this->actingAs($outroJogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('removerDesenho', $desenhoDoJogador->id)->assertForbidden();
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('removerDesenho', $desenhoDoMestre->id)->assertForbidden();
+    expect($mesa->desenhos()->count())->toBe(2);
+
+    // dono remove a própria.
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('removerDesenho', $desenhoDoJogador->id)->assertOk();
+    expect($mesa->desenhos()->count())->toBe(1);
+
+    // mestre remove a de qualquer um (override).
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('removerDesenho', $desenhoDoMestre->id)->assertOk();
+    expect($mesa->desenhos()->count())->toBe(0);
+});
+
+test('só o mestre pode limpar todos os desenhos de uma vez', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1']);
+    $mesa->desenhos()->create([
+        'autor_user_id' => $jogadorUser->id, 'autor_nome' => $jogadorUser->name, 'autor_tipo' => 'jogador',
+        'tipo' => 'circulo', 'dados' => ['origemX' => 0, 'origemY' => 0, 'raio' => 1], 'persistente' => true,
+    ]);
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('limparTodosDesenhos')->assertForbidden();
+    expect($mesa->desenhos()->count())->toBe(1);
+
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('limparTodosDesenhos')->assertOk();
+    expect($mesa->desenhos()->count())->toBe(0);
+});
+
+test('criarDesenho rejeita tipo fora da lista permitida e dados não numéricos/absurdos', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $this->actingAs($mestreUser);
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('criarDesenho', 'triangulo', ['x' => 1], false)
+        ->assertStatus(422);
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('criarDesenho', 'circulo', ['origemX' => 0, 'origemY' => 0, 'raio' => 'abacate'], false)
+        ->assertStatus(422);
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('criarDesenho', 'circulo', ['origemX' => 0, 'origemY' => 0, 'raio' => 999999], false)
+        ->assertStatus(422);
+
+    expect($sessao->fresh()->mesa->desenhos()->count())->toBe(0);
 });
 
 test('jogador não pode mexer no rastreador de iniciativa', function () {

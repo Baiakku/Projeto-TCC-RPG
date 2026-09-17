@@ -82,6 +82,29 @@
         // só recebe o $event, sem saber o tipo de grade.
         paredeGridTipo: 'quadrado',
 
+        // régua de medição (linha/cone/círculo) e desenho livre -- ao
+        // contrário de paredes/névoa, mestre E jogador usam isso, e não
+        // guarda nenhum estado privilegiado de servidor, então fica
+        // inteiramente aqui no Alpine (nunca uma prop Livewire). Dois
+        // botões/painéis separados na barra (Régua e Desenhar), mas os
+        // dois só setam a MESMA desenhoFerramenta -- todo o resto do
+        // arquivo (arraste, geometria, contagem de acerto, renderização)
+        // não sabe nem precisa saber qual botão foi clicado.
+        desenhoPainelAberto: false,
+        desenharPainelAberto: false,
+        desenhoFerramenta: null, // null | 'linha' | 'cone' | 'circulo' | 'livre'
+        desenhoPersistente: false,
+        desenhandoForma: false,
+        desenhoInicio: null,
+        desenhoAtual: null,
+        desenhoPontosLivres: [],
+        // snapshot de posição dos tokens no instante em que o arraste
+        // começou (ver iniciarDesenhoForma()) -- usado só pra já contar/
+        // destacar tokens atingidos ENQUANTO arrasta, sem esperar o
+        // servidor; os desenhos já SALVOS usam sempre o desenhosJson mais
+        // recente vindo do render(), não este snapshot.
+        desenhoTokensSnapshot: [],
+
         iniciarArraste(id, event, tamanho) {
             event.preventDefault();
             this.arrastando = id;
@@ -385,6 +408,321 @@
             return `left: ${meio.x}px; top: ${meio.y}px;`;
         },
 
+        // ── régua de medição (linha/cone/círculo) e desenho livre ───────────
+
+        corPorUsuario(userId) {
+            const PALETA = ['#C9A84C', '#C0441A', '#6B9FD4', '#8B5CF6', '#10B981', '#EC4899', '#F59E0B', '#22D3EE'];
+
+            if (!userId) return PALETA[0];
+
+            return PALETA[userId % PALETA.length];
+        },
+
+        // Mesma conta de exibição de tamanho que o Blade usa pros desenhos
+        // já salvos (ver o bloco PHP de tamanhoLabel na renderização dos
+        // desenhos) -- duplicada aqui em JS só porque a prévia AO VIVO
+        // (antes de soltar/salvar) não passa pelo servidor a cada
+        // movimento do mouse, então não tem como pedir esse texto pronto
+        // do PHP a tempo.
+        formatarTamanho(distanciaMundo, gridTipo) {
+            const formatarNumero = (n) => {
+                const arredondado = Math.round(n * 10) / 10;
+                return Number.isInteger(arredondado) ? String(arredondado) : arredondado.toFixed(1);
+            };
+
+            if (gridTipo === 'hexagonal') {
+                return formatarNumero(distanciaMundo) + (distanciaMundo === 1 ? ' hexágono' : ' hexágonos');
+            }
+
+            if (gridTipo === 'sem_grid') {
+                return formatarNumero(distanciaMundo * 1.5) + ' m';
+            }
+
+            return formatarNumero(distanciaMundo) + (distanciaMundo === 1 ? ' quadrado' : ' quadrados');
+        },
+
+        // Distância (em unidades de mundo) do desenho EM ANDAMENTO --
+        // reaproveita montarDesenhoEmAndamento() em vez de reler
+        // desenhoInicio/desenhoAtual direto, pra nunca calcular diferente
+        // da forma que tokenAtingido() já usa pra esse mesmo desenho.
+        tamanhoDesenhoEmAndamento() {
+            const desenho = this.montarDesenhoEmAndamento();
+            if (!desenho) return null;
+
+            const d = desenho.dados;
+
+            if (desenho.tipo === 'circulo') return d.raio;
+            if (desenho.tipo === 'linha') return Math.hypot(d.x2 - d.x1, d.y2 - d.y1);
+            if (desenho.tipo === 'cone') return Math.hypot(d.alvoX - d.origemX, d.alvoY - d.origemY);
+
+            return null;
+        },
+
+        distanciaPontoSegmento(px, py, x1, y1, x2, y2) {
+            const dx = x2 - x1;
+            const dy = y2 - y1;
+            const comprimentoAoQuadrado = dx * dx + dy * dy;
+
+            if (comprimentoAoQuadrado === 0) return Math.hypot(px - x1, py - y1);
+
+            let t = ((px - x1) * dx + (py - y1) * dy) / comprimentoAoQuadrado;
+            t = Math.max(0, Math.min(1, t));
+
+            return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+        },
+
+        // Metade do ângulo total do cone -- 30° pra cada lado = 60° de
+        // abertura (reduzido de 90°, largo demais). Compartilhado entre
+        // pontosDesenhoCone() (desenha o triângulo) e tokenAtingido()
+        // (testa acerto) -- os dois TÊM que usar o mesmo ângulo, senão o
+        // desenho na tela mentiria sobre quem é atingido.
+        metadeAnguloCone() {
+            return Math.PI / 6;
+        },
+
+        // Testa se o CÍRCULO do token (centro tokenX/tokenY, raio
+        // raioToken em unidades de mundo) toca a forma de um desenho
+        // {tipo, dados} -- não só o ponto central: um token grande (ou
+        // qualquer token na borda) conta como atingido se a BORDA dele já
+        // encosta na régua, mesmo com o centro ainda fora. Roda
+        // inteiramente no cliente (ver docs/decisoes-estruturais.md):
+        // precisa funcionar já ENQUANTO a pessoa arrasta, antes de
+        // qualquer round-trip.
+        tokenAtingido(desenho, tokenX, tokenY, raioToken = 0) {
+            const d = desenho.dados;
+
+            if (desenho.tipo === 'circulo') {
+                return Math.hypot(tokenX - d.origemX, tokenY - d.origemY) <= d.raio + raioToken;
+            }
+
+            if (desenho.tipo === 'linha') {
+                return this.distanciaPontoSegmento(tokenX, tokenY, d.x1, d.y1, d.x2, d.y2) <= (d.largura / 2) + raioToken;
+            }
+
+            if (desenho.tipo === 'cone') {
+                const dirX = d.alvoX - d.origemX;
+                const dirY = d.alvoY - d.origemY;
+                const comprimento = Math.hypot(dirX, dirY);
+                if (comprimento === 0) return false;
+
+                const anguloMetade = this.metadeAnguloCone();
+                const anguloBase = Math.atan2(dirY, dirX);
+                const p1x = d.origemX + comprimento * Math.cos(anguloBase - anguloMetade);
+                const p1y = d.origemY + comprimento * Math.sin(anguloBase - anguloMetade);
+                const p2x = d.origemX + comprimento * Math.cos(anguloBase + anguloMetade);
+                const p2y = d.origemY + comprimento * Math.sin(anguloBase + anguloMetade);
+
+                const vX = tokenX - d.origemX;
+                const vY = tokenY - d.origemY;
+                const distancia = Math.hypot(vX, vY);
+
+                // centro já dentro do triângulo -- sempre acerto, com ou
+                // sem raio.
+                if (distancia <= comprimento) {
+                    let diferenca = Math.abs(anguloBase - Math.atan2(vY, vX));
+                    if (diferenca > Math.PI) diferenca = 2 * Math.PI - diferenca;
+                    if (diferenca <= anguloMetade) return true;
+                }
+
+                // centro fora -- só conta se a BORDA do token (raioToken)
+                // alcança algum dos 3 lados do triângulo do cone.
+                if (raioToken <= 0) return false;
+
+                const distanciaBorda = Math.min(
+                    this.distanciaPontoSegmento(tokenX, tokenY, d.origemX, d.origemY, p1x, p1y),
+                    this.distanciaPontoSegmento(tokenX, tokenY, p1x, p1y, p2x, p2y),
+                    this.distanciaPontoSegmento(tokenX, tokenY, d.origemX, d.origemY, p2x, p2y),
+                );
+
+                return distanciaBorda <= raioToken;
+            }
+
+            // 'livre' é só anotação -- não participa de contagem de acerto.
+            return false;
+        },
+
+        // tamanho do token (1=normal, 2=grande...) -> raio em unidades de
+        // mundo -- 1 célula de tamanho ocupa 1 unidade de largura, então o
+        // raio (do centro até a borda) é metade disso.
+        raioToken(tamanho) {
+            return (tamanho || 1) * 0.5;
+        },
+
+        tokensAtingidosPor(desenho, tokens) {
+            return (tokens || []).filter(t => this.tokenAtingido(desenho, t.x, t.y, this.raioToken(t.tamanho)));
+        },
+
+        contarAtingidos(desenho, tokens) {
+            return this.tokensAtingidosPor(desenho, tokens).length;
+        },
+
+        // Monta um objeto {tipo, dados} a partir do arraste EM ANDAMENTO
+        // (antes de soltar/salvar) -- pra reaproveitar tokenAtingido() tanto
+        // na prévia ao vivo quanto nos desenhos já persistidos, sem duplicar
+        // a geometria.
+        montarDesenhoEmAndamento() {
+            if (!this.desenhandoForma || !this.desenhoFerramenta) return null;
+
+            const inicio = this.desenhoInicio;
+            const atual = this.desenhoAtual;
+            if (!inicio || !atual) return null;
+
+            if (this.desenhoFerramenta === 'linha') {
+                // 0.2 (um quinto de célula) -- fina o bastante pra não
+                // parecer um círculo curto quando arrastada pouco (1
+                // célula inteira de espessura, testado, ficava larga
+                // demais e virava uma pílula quase redonda pra
+                // arrastes curtos).
+                return { tipo: 'linha', dados: { x1: inicio.x, y1: inicio.y, x2: atual.x, y2: atual.y, largura: 0.2 } };
+            }
+
+            if (this.desenhoFerramenta === 'cone') {
+                return { tipo: 'cone', dados: { origemX: inicio.x, origemY: inicio.y, alvoX: atual.x, alvoY: atual.y } };
+            }
+
+            if (this.desenhoFerramenta === 'circulo') {
+                return { tipo: 'circulo', dados: { origemX: inicio.x, origemY: inicio.y, raio: Math.hypot(atual.x - inicio.x, atual.y - inicio.y) } };
+            }
+
+            return null;
+        },
+
+        // Verdadeiro se o CÍRCULO do token (centro + raio, ver
+        // raioToken()) toca QUALQUER desenho ativo -- o em andamento
+        // localmente (antes de salvar) OU algum já persistido/transmitido
+        // (desenhosLiteral, injetado igual paredesJson). Usado no :class
+        // de cada token pra destacar quem foi atingido.
+        tokenDestacado(tokenId, tokenX, tokenY, tokenTamanho, desenhosLiteral) {
+            const raio = this.raioToken(tokenTamanho);
+            const emAndamento = this.montarDesenhoEmAndamento();
+            if (emAndamento && this.tokenAtingido(emAndamento, tokenX, tokenY, raio)) return true;
+
+            return (desenhosLiteral || []).some(d => this.tokenAtingido(d, tokenX, tokenY, raio));
+        },
+
+        estiloDesenhoLinha(x1, y1, x2, y2, largura) {
+            const escala = this.escalaAtual();
+            const p1 = this.pontoTelaParede(x1, y1);
+            const p2 = this.pontoTelaParede(x2, y2);
+
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const comprimento = Math.sqrt(dx * dx + dy * dy);
+            const angulo = Math.atan2(dy, dx) * (180 / Math.PI);
+            const espessura = largura * escala;
+
+            return `left: ${p1.x}px; top: ${p1.y - espessura / 2}px; width: ${comprimento}px; height: ${espessura}px; transform: rotate(${angulo}deg);`;
+        },
+
+        estiloDesenhoCirculo(origemX, origemY, raio) {
+            const escala = this.escalaAtual();
+            const centro = this.pontoTelaParede(origemX, origemY);
+            const diametro = raio * 2 * escala;
+
+            return `left: ${centro.x - diametro / 2}px; top: ${centro.y - diametro / 2}px; width: ${diametro}px; height: ${diametro}px;`;
+        },
+
+        // Os 3 vértices (em pixel de tela) do triângulo do cone -- origem +
+        // as duas bordas a ±metadeAnguloCone() na distância do arraste --
+        // prontos pra virar points= de um <svg><polygon>.
+        pontosDesenhoCone(origemX, origemY, alvoX, alvoY) {
+            const ANGULO_METADE = this.metadeAnguloCone();
+            const origem = this.pontoTelaParede(origemX, origemY);
+            const alvo = this.pontoTelaParede(alvoX, alvoY);
+
+            const dx = alvo.x - origem.x;
+            const dy = alvo.y - origem.y;
+            const comprimento = Math.sqrt(dx * dx + dy * dy);
+            const anguloBase = Math.atan2(dy, dx);
+
+            const p1x = origem.x + comprimento * Math.cos(anguloBase - ANGULO_METADE);
+            const p1y = origem.y + comprimento * Math.sin(anguloBase - ANGULO_METADE);
+            const p2x = origem.x + comprimento * Math.cos(anguloBase + ANGULO_METADE);
+            const p2y = origem.y + comprimento * Math.sin(anguloBase + ANGULO_METADE);
+
+            return `${origem.x},${origem.y} ${p1x},${p1y} ${p2x},${p2y}`;
+        },
+
+        pontosTelaLivre(pontos) {
+            return (pontos || []).map(p => {
+                const tela = this.pontoTelaParede(p.x, p.y);
+                return `${tela.x},${tela.y}`;
+            }).join(' ');
+        },
+
+        iniciarDesenhoForma(event, ferramenta, tokensSnapshot) {
+            event.preventDefault();
+            this.desenhandoForma = true;
+            this.desenhoFerramenta = ferramenta;
+            this.desenhoTokensSnapshot = tokensSnapshot || [];
+
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+            const mundo = this.telaParaMundo(clientX, clientY);
+
+            this.desenhoInicio = { x: mundo.x, y: mundo.y };
+            this.desenhoAtual = this.desenhoInicio;
+            this.desenhoPontosLivres = [this.desenhoInicio];
+        },
+
+        atualizarDesenhoForma(event) {
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+            const mundo = this.telaParaMundo(clientX, clientY);
+
+            this.desenhoAtual = { x: mundo.x, y: mundo.y };
+
+            if (this.desenhoFerramenta === 'livre') {
+                const ultimo = this.desenhoPontosLivres[this.desenhoPontosLivres.length - 1];
+                // só empilha se moveu mais que uma fração de célula, senão
+                // vira um array gigante sem ganho visual nenhum.
+                if (!ultimo || Math.hypot(mundo.x - ultimo.x, mundo.y - ultimo.y) > 0.15) {
+                    this.desenhoPontosLivres.push(this.desenhoAtual);
+                }
+            }
+        },
+
+        finalizarDesenhoForma() {
+            const ferramenta = this.desenhoFerramenta;
+            const inicio = this.desenhoInicio;
+            const atual = this.desenhoAtual;
+            const pontosLivres = this.desenhoPontosLivres;
+            const persistente = this.desenhoPersistente;
+
+            this.desenhandoForma = false;
+            this.desenhoInicio = null;
+            this.desenhoAtual = null;
+            this.desenhoPontosLivres = [];
+
+            if (!inicio || !atual || !ferramenta) return;
+
+            let dados = null;
+
+            if (ferramenta === 'linha' && (inicio.x !== atual.x || inicio.y !== atual.y)) {
+                dados = { x1: inicio.x, y1: inicio.y, x2: atual.x, y2: atual.y, largura: 0.2 };
+            } else if (ferramenta === 'cone' && (inicio.x !== atual.x || inicio.y !== atual.y)) {
+                dados = { origemX: inicio.x, origemY: inicio.y, alvoX: atual.x, alvoY: atual.y };
+            } else if (ferramenta === 'circulo') {
+                const raio = Math.hypot(atual.x - inicio.x, atual.y - inicio.y);
+                if (raio >= 0.1) dados = { origemX: inicio.x, origemY: inicio.y, raio };
+            } else if (ferramenta === 'livre' && pontosLivres.length >= 2) {
+                dados = { pontos: pontosLivres };
+            }
+
+            if (!dados) return;
+
+            // some sozinho (!persistente): o PRÓPRIO navegador de quem
+            // desenhou agenda a remoção de verdade (apaga do banco +
+            // avisa todo mundo) depois de alguns segundos -- não tem
+            // worker de fila nesse projeto pra fazer isso no servidor (ver
+            // docs/decisoes-estruturais.md).
+            $wire.call('criarDesenho', ferramenta, dados, persistente).then((novoId) => {
+                if (!persistente && novoId) {
+                    setTimeout(() => $wire.call('removerDesenho', novoId), 5000);
+                }
+            });
+        },
+
         ajustarZoom(delta) {
             this.zoom = Math.min(8, Math.max(0.2, +(this.zoom + delta).toFixed(2)));
         },
@@ -409,6 +747,11 @@
         mover(event) {
             if (this.desenhandoParede) {
                 this.atualizarDesenhoParede(event);
+                return;
+            }
+
+            if (this.desenhandoForma) {
+                this.atualizarDesenhoForma(event);
                 return;
             }
 
@@ -477,6 +820,11 @@
         soltar(gridTipo) {
             if (this.desenhandoParede) {
                 this.finalizarDesenhoParede();
+                return;
+            }
+
+            if (this.desenhandoForma) {
+                this.finalizarDesenhoForma();
                 return;
             }
 
@@ -830,6 +1178,34 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
+            {{--
+                Régua/desenho livre -- ao contrário de Layout/Iniciativa/
+                Névoa/Paredes (todos exclusivos do mestre, dentro do @if
+                abaixo), este botão fica FORA da divisão por papel: tanto
+                mestre quanto jogador podem medir alcance de magia/
+                habilidade. O painel que abre é controlado só por Alpine
+                (x-show), não por uma propriedade Livewire -- diferente dos
+                outros painéis, não guarda nenhum estado privilegiado de
+                servidor, só qual ferramenta está selecionada.
+            --}}
+            <button type="button" @click="desenhoPainelAberto = !desenhoPainelAberto; desenharPainelAberto = false; desenhoFerramenta = null"
+                :class="desenhoFerramenta && desenhoFerramenta !== 'livre' ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50'"
+                class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors hover:border-white/20 hover:text-parchment/80">
+                Régua
+            </button>
+
+            {{-- Desenhar (livre, tipo "Paint") -- separado da Régua a
+                 pedido do usuário, era confuso ter o traço livre junto
+                 das formas de medição (linha/cone/círculo). Só existe
+                 UMA "ferramenta" possível aqui, então o próprio botão já
+                 ativa desenhoFerramenta='livre' ao abrir, sem precisar de
+                 um sub-botão dentro do painel como a Régua tem. --}}
+            <button type="button" @click="desenharPainelAberto = !desenharPainelAberto; desenhoPainelAberto = false; desenhoFerramenta = desenharPainelAberto ? 'livre' : null"
+                :class="desenhoFerramenta === 'livre' ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50'"
+                class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors hover:border-white/20 hover:text-parchment/80">
+                Desenhar
+            </button>
+
             @if ($papel === 'mestre')
                 <button type="button" wire:click="iniciarEdicaoLayout"
                     class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
@@ -899,6 +1275,67 @@
             @endif
         </div>
     </div>
+
+    <div x-show="desenhoPainelAberto" x-cloak
+        class="mb-4 flex flex-wrap items-center gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+        <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Régua</span>
+
+        <div class="flex items-center gap-1.5">
+            <template x-for="ferramenta in ['linha', 'cone', 'circulo']" :key="ferramenta">
+                <button type="button" @click="desenhoFerramenta = (desenhoFerramenta === ferramenta ? null : ferramenta)"
+                    :class="desenhoFerramenta === ferramenta ? 'border-accent/50 bg-accent/15 text-accent' : 'border-white/10 text-parchment/50 hover:border-white/20'"
+                    class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider capitalize transition-colors"
+                    x-text="ferramenta"
+                ></button>
+            </template>
+        </div>
+
+        <div class="flex items-center gap-1.5">
+            <button type="button" @click="desenhoPersistente = false"
+                :class="!desenhoPersistente ? 'border-emerald-400/50 bg-emerald-400/15 text-emerald-400' : 'border-white/10 text-parchment/50 hover:border-white/20'"
+                class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors">
+                Some sozinho
+            </button>
+            <button type="button" @click="desenhoPersistente = true"
+                :class="desenhoPersistente ? 'border-lore/50 bg-lore/15 text-lore' : 'border-white/10 text-parchment/50 hover:border-white/20'"
+                class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors">
+                Manter marcado
+            </button>
+        </div>
+
+        <p class="text-[.72rem] italic text-parchment/30">Escolha uma forma e arraste na mesa. "Some sozinho" some ~5s depois de soltar; "Manter marcado" fica até alguém apagar.</p>
+
+        <button type="button" @click="desenhoFerramenta = null; desenhoPainelAberto = false"
+            class="ml-auto rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+            Fechar
+        </button>
+    </div>
+
+    <div x-show="desenharPainelAberto" x-cloak
+        class="mb-4 flex flex-wrap items-center gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+        <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Desenhar</span>
+
+        <div class="flex items-center gap-1.5">
+            <button type="button" @click="desenhoPersistente = false"
+                :class="!desenhoPersistente ? 'border-emerald-400/50 bg-emerald-400/15 text-emerald-400' : 'border-white/10 text-parchment/50 hover:border-white/20'"
+                class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors">
+                Some sozinho
+            </button>
+            <button type="button" @click="desenhoPersistente = true"
+                :class="desenhoPersistente ? 'border-lore/50 bg-lore/15 text-lore' : 'border-white/10 text-parchment/50 hover:border-white/20'"
+                class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors">
+                Manter marcado
+            </button>
+        </div>
+
+        <p class="text-[.72rem] italic text-parchment/30">Arraste na mesa pra desenhar livremente, como um pincel -- não conta acerto de token, só marca/aponta algo. "Some sozinho" some ~5s depois de soltar; "Manter marcado" fica até alguém apagar.</p>
+
+        <button type="button" @click="desenhoFerramenta = null; desenharPainelAberto = false"
+            class="ml-auto rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+            Fechar
+        </button>
+    </div>
+
     @if ($editandoLayout)
         <div class="mb-4 flex flex-wrap items-end gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
             <div>
@@ -1326,8 +1763,8 @@
             MesaVirtualBoard::aplicarRetanguloFog()); "selecionar" só
             acumula do lado do cliente pra formar um grupo nomeado depois.
         --}}
-        @mousedown="$wire.editandoParedes ? iniciarDesenhoParede($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : iniciarPanCamera($event))"
-        @touchstart="$wire.editandoParedes ? iniciarDesenhoParede($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : iniciarPanCamera($event))"
+        @mousedown="$wire.editandoParedes ? iniciarDesenhoParede($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : (desenhoFerramenta ? iniciarDesenhoForma($event, desenhoFerramenta, {{ json_encode($tokensPosJson) }}) : iniciarPanCamera($event)))"
+        @touchstart="$wire.editandoParedes ? iniciarDesenhoParede($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : (desenhoFerramenta ? iniciarDesenhoForma($event, desenhoFerramenta, {{ json_encode($tokensPosJson) }}) : iniciarPanCamera($event)))"
         :style="estiloFundo('{{ $mesa->grid_tipo }}', {!! $imagemFundoUrl ? "'" . addslashes($imagemFundoUrl) . "'" : 'null' !!})"
         class="relative aspect-square w-full max-w-5xl overflow-hidden rounded border border-accent/25 shadow-inner"
         :class="$wire.editandoParedes ? 'cursor-crosshair' : ($wire.editandoFog ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing')"
@@ -1401,6 +1838,15 @@
                 <div
                     wire:key="token-{{ $token->id }}"
                     :style="estiloToken({{ $token->id }}, {{ $token->pos_x }}, {{ $token->pos_y }}, '{{ $token->cor }}', {{ $token->tamanho }}, {!! $tokenImagemUrl ? "'" . addslashes($tokenImagemUrl) . "'" : 'null' !!})"
+                    {{--
+                        Destaque de "atingido pela régua" -- combina o
+                        desenho EM ANDAMENTO (local, antes de salvar) com os
+                        já persistidos/transmitidos (desenhosJson, mesmo
+                        truque de injetar o literal Blade como argumento de
+                        chamada que paredesJson já usa). :class SOMA em cima
+                        do class= estático abaixo, não substitui.
+                    --}}
+                    :class="tokenDestacado({{ $token->id }}, {{ $token->pos_x }}, {{ $token->pos_y }}, {{ $token->tamanho }}, {{ json_encode($desenhosJson) }}) ? 'ring-4 ring-ember ring-offset-2 ring-offset-ink' : ''"
                     @if ($papel === 'mestre' || $token->controlado_por_jogador_id === auth()->user()->jogador?->id)
                         @mousedown.stop="iniciarArraste({{ $token->id }}, $event, {{ $token->tamanho }})"
                         @touchstart.stop="iniciarArraste({{ $token->id }}, $event, {{ $token->tamanho }})"
@@ -1515,6 +1961,176 @@
                 ></div>
             @endif
         @endif
+
+        {{--
+            Régua (linha/cone/círculo) e desenho livre já SALVOS/
+            transmitidos -- z-[8] fica acima da névoa (z-[5]-[7]) mas
+            abaixo dos tokens (z-10), pro token continuar sendo o foco
+            visual principal; o rótulo (nome + tamanho + contagem) e o
+            botão de remover ficam em z-[11], acima até dos tokens, pra
+            sempre dar pra clicar mesmo com um token em cima da régua.
+
+            @foreach do BLADE em vez de x-for do Alpine de propósito --
+            um x-for sobre um array que muda de tamanho (novo desenho
+            criado, removido) tem um bug real e já documentado neste
+            arquivo (ver "parede is not defined" nas entradas de
+            docs/decisoes-estruturais.md): o Livewire remonta o DOM e o
+            Alpine, num instante entre um render e outro, tenta reler o
+            item do x-for antes de re-vincular o escopo, jogando
+            "desenho is not defined" no console -- e nesse instante o
+            <template x-if> de dentro pode ficar preso mostrando o
+            branch de tipo ERRADO (ex: um círculo OU linha residual
+            aparecendo pra QUALQUER tipo de desenho), até o próximo
+            evento reativo consertar sozinho. Tokens nunca tiveram esse
+            problema porque sempre foram um @foreach do Blade puro (ver
+            token abaixo) -- trocando pro mesmo padrão aqui, o problema
+            desaparece de vez: o Blade já manda o HTML certo pronto a
+            cada render, sem o Alpine precisar reconciliar uma lista.
+        --}}
+        @foreach ($desenhosJson as $desenho)
+            @php
+                $dadosDesenho = $desenho['dados'];
+                $ehDonoOuMestre = $desenho['autorUserId'] === (int) Auth::id() || $papel === 'mestre';
+
+                // tamanho em unidades de mundo -> texto legível conforme o
+                // tipo de grid da mesa: "N quadrados"/"N hexágonos" quando
+                // tem grid (a unidade de mundo JÁ é 1 célula), "N m" numa
+                // mesa sem_grid (aí não existe célula nenhuma pra contar,
+                // então converte pra metros usando 1 unidade = 1.5m -- a
+                // mesma equivalência de "1 quadrado de 5 pés" já comum em
+                // sistemas d20, adotada aqui só como referência visual, não
+                // como regra de jogo nenhuma).
+                $distanciaMundo = match ($desenho['tipo']) {
+                    'circulo' => (float) $dadosDesenho['raio'],
+                    'linha' => hypot($dadosDesenho['x2'] - $dadosDesenho['x1'], $dadosDesenho['y2'] - $dadosDesenho['y1']),
+                    'cone' => hypot($dadosDesenho['alvoX'] - $dadosDesenho['origemX'], $dadosDesenho['alvoY'] - $dadosDesenho['origemY']),
+                    default => null,
+                };
+
+                $tamanhoLabel = null;
+                if ($distanciaMundo !== null) {
+                    $formatarNumero = fn (float $n) => rtrim(rtrim(number_format($n, 1), '0'), '.');
+
+                    $tamanhoLabel = match ($mesa->grid_tipo) {
+                        'hexagonal' => $formatarNumero($distanciaMundo).' hex'.($distanciaMundo == 1 ? 'ágono' : 'ágonos'),
+                        'sem_grid' => $formatarNumero($distanciaMundo * 1.5).' m',
+                        default => $formatarNumero($distanciaMundo).' quadrado'.($distanciaMundo == 1 ? '' : 's'),
+                    };
+                }
+
+                // ponto de ancoragem do rótulo, em unidades de mundo -- os 4
+                // tipos guardam os campos com nomes diferentes em 'dados'
+                // (ver App\Models\MesaDesenho), então cada um precisa do seu
+                // próprio par de coordenadas aqui.
+                [$rotuloX1, $rotuloY1, $rotuloX2, $rotuloY2] = match ($desenho['tipo']) {
+                    'linha' => [$dadosDesenho['x1'], $dadosDesenho['y1'], $dadosDesenho['x2'], $dadosDesenho['y2']],
+                    'cone' => [$dadosDesenho['origemX'], $dadosDesenho['origemY'], $dadosDesenho['alvoX'], $dadosDesenho['alvoY']],
+                    'circulo' => [$dadosDesenho['origemX'], $dadosDesenho['origemY'], $dadosDesenho['origemX'], $dadosDesenho['origemY']],
+                    'livre' => [
+                        $dadosDesenho['pontos'][0]['x'] ?? 0, $dadosDesenho['pontos'][0]['y'] ?? 0,
+                        $dadosDesenho['pontos'][0]['x'] ?? 0, $dadosDesenho['pontos'][0]['y'] ?? 0,
+                    ],
+                };
+            @endphp
+            <div wire:key="desenho-{{ $desenho['id'] }}">
+                @if ($desenho['tipo'] === 'linha')
+                    <div :style="estiloDesenhoLinha({{ $dadosDesenho['x1'] }}, {{ $dadosDesenho['y1'] }}, {{ $dadosDesenho['x2'] }}, {{ $dadosDesenho['y2'] }}, {{ $dadosDesenho['largura'] }}) + 'background-color:' + corPorUsuario({{ (int) $desenho['autorUserId'] }}) + '80;'"
+                        class="pointer-events-none absolute z-[8] origin-left rounded-full"
+                    ></div>
+                @elseif ($desenho['tipo'] === 'circulo')
+                    <div :style="estiloDesenhoCirculo({{ $dadosDesenho['origemX'] }}, {{ $dadosDesenho['origemY'] }}, {{ $dadosDesenho['raio'] }}) + 'background-color:' + corPorUsuario({{ (int) $desenho['autorUserId'] }}) + '33; border: 2px solid ' + corPorUsuario({{ (int) $desenho['autorUserId'] }}) + ';'"
+                        class="pointer-events-none absolute z-[8] rounded-full"
+                    ></div>
+                @elseif ($desenho['tipo'] === 'cone')
+                    <svg class="pointer-events-none absolute inset-0 z-[8] h-full w-full overflow-visible">
+                        <polygon :points="pontosDesenhoCone({{ $dadosDesenho['origemX'] }}, {{ $dadosDesenho['origemY'] }}, {{ $dadosDesenho['alvoX'] }}, {{ $dadosDesenho['alvoY'] }})"
+                            :fill="corPorUsuario({{ (int) $desenho['autorUserId'] }})" fill-opacity="0.25"
+                            :stroke="corPorUsuario({{ (int) $desenho['autorUserId'] }})" stroke-width="2"
+                        ></polygon>
+                    </svg>
+                @elseif ($desenho['tipo'] === 'livre')
+                    <svg class="pointer-events-none absolute inset-0 z-[8] h-full w-full overflow-visible">
+                        <polyline :points="pontosTelaLivre({{ json_encode($dadosDesenho['pontos']) }})" fill="none"
+                            :stroke="corPorUsuario({{ (int) $desenho['autorUserId'] }})" stroke-width="3"
+                            stroke-linecap="round" stroke-linejoin="round"
+                        ></polyline>
+                    </svg>
+                @endif
+
+                {{--
+                    rótulo (autor + tamanho + contagem, exceto pra 'livre'
+                    que não participa de contagem de acerto -- ver
+                    tokenAtingido()) e botão de remover -- só o dono do
+                    desenho ou o mestre conseguem clicar (o "×" só aparece
+                    nesses casos; os outros ainda veem o rótulo, só sem
+                    poder apagar).
+                --}}
+                <div :style="estiloPontoParede({{ $rotuloX1 }}, {{ $rotuloY1 }}, {{ $rotuloX2 }}, {{ $rotuloY2 }})"
+                    class="pointer-events-none absolute z-[11] flex -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 whitespace-nowrap rounded border border-white/10 bg-ink/80 px-1.5 py-0.5 text-[.65rem] text-parchment/70 backdrop-blur-sm"
+                >
+                    <span>{{ $desenho['autorNome'] }}</span>
+                    @if ($tamanhoLabel)
+                        <span class="text-parchment/50">-- {{ $tamanhoLabel }}</span>
+                    @endif
+                    @if ($desenho['tipo'] !== 'livre')
+                        <span x-text="'-- ' + contarAtingidos({{ json_encode($desenho) }}, {{ json_encode($tokensPosJson) }}) + ' atingido(s)'"></span>
+                    @endif
+                    @if ($ehDonoOuMestre)
+                        <button type="button" wire:click="removerDesenho({{ $desenho['id'] }})"
+                            class="pointer-events-auto ml-1 text-ember hover:text-ember/70">×</button>
+                    @endif
+                </div>
+            </div>
+        @endforeach
+
+        {{--
+            Prévia ao vivo do que EU estou desenhando agora, antes de
+            soltar/salvar -- <template x-if> em vez de x-show DE PROPÓSITO
+            (bug real encontrado testando esta função): Alpine, quando
+            `x-show` e `:style` ficam no MESMO elemento, às vezes deixa o
+            `:style` reativo sobrescrever o `display:none` que o `x-show`
+            tinha acabado de aplicar (a reatividade de um pisa na do
+            outro), fazendo a prévia de OUTRA ferramenta continuar visível
+            por engano -- exatamente o "aparece um círculo E uma linha
+            juntos, não importa a ferramenta escolhida" relatado pelo
+            usuário. `x-if` não sofre disso porque o elemento nem EXISTE
+            no DOM quando a condição é falsa -- nada pra sobrescrever.
+        --}}
+        <template x-if="desenhandoForma && desenhoFerramenta === 'linha'">
+            <div :style="estiloDesenhoLinha(desenhoInicio?.x ?? 0, desenhoInicio?.y ?? 0, desenhoAtual?.x ?? 0, desenhoAtual?.y ?? 0, 1) + 'background-color:' + corPorUsuario({{ (int) Auth::id() }}) + '80;'"
+                class="pointer-events-none absolute z-[8] origin-left rounded-full"
+            ></div>
+        </template>
+        <template x-if="desenhandoForma && desenhoFerramenta === 'circulo'">
+            <div :style="estiloDesenhoCirculo(desenhoInicio?.x ?? 0, desenhoInicio?.y ?? 0, (desenhoAtual && desenhoInicio) ? Math.hypot(desenhoAtual.x - desenhoInicio.x, desenhoAtual.y - desenhoInicio.y) : 0) + 'background-color:' + corPorUsuario({{ (int) Auth::id() }}) + '33; border: 2px dashed ' + corPorUsuario({{ (int) Auth::id() }}) + ';'"
+                class="pointer-events-none absolute z-[8] rounded-full"
+            ></div>
+        </template>
+        <template x-if="desenhandoForma && desenhoFerramenta === 'cone'">
+            <svg class="pointer-events-none absolute inset-0 z-[8] h-full w-full overflow-visible">
+                <polygon :points="pontosDesenhoCone(desenhoInicio?.x ?? 0, desenhoInicio?.y ?? 0, desenhoAtual?.x ?? 0, desenhoAtual?.y ?? 0)"
+                    :fill="corPorUsuario({{ (int) Auth::id() }})" fill-opacity="0.25"
+                    :stroke="corPorUsuario({{ (int) Auth::id() }})" stroke-width="2" stroke-dasharray="4"
+                ></polygon>
+            </svg>
+        </template>
+        <template x-if="desenhandoForma && desenhoFerramenta === 'livre'">
+            <svg class="pointer-events-none absolute inset-0 z-[8] h-full w-full overflow-visible">
+                <polyline :points="pontosTelaLivre(desenhoPontosLivres)" fill="none"
+                    :stroke="corPorUsuario({{ (int) Auth::id() }})" stroke-width="3"
+                    stroke-linecap="round" stroke-linejoin="round"
+                ></polyline>
+            </svg>
+        </template>
+        <template x-if="desenhandoForma && desenhoFerramenta !== 'livre' && desenhoAtual">
+        <div
+            :style="estiloPontoParede(desenhoAtual?.x ?? 0, desenhoAtual?.y ?? 0, desenhoAtual?.x ?? 0, desenhoAtual?.y ?? 0)"
+            class="pointer-events-none absolute z-[11] -translate-x-1/2 translate-y-3 whitespace-nowrap rounded border border-accent/30 bg-ink/80 px-1.5 py-0.5 text-[.65rem] text-accent/90 backdrop-blur-sm"
+            x-text="montarDesenhoEmAndamento()
+                ? (formatarTamanho(tamanhoDesenhoEmAndamento(), '{{ $mesa->grid_tipo }}') + ' -- ' + contarAtingidos(montarDesenhoEmAndamento(), desenhoTokensSnapshot) + ' atingido(s)')
+                : ''"
+        ></div>
+        </template>
     </div>
 
     <p class="mt-3 text-[.78rem] italic text-parchment/25">

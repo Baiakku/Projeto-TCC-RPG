@@ -75,6 +75,11 @@ class MesaVirtual extends Model
         return $this->hasMany(MesaParede::class, 'mesa_id');
     }
 
+    public function desenhos()
+    {
+        return $this->hasMany(MesaDesenho::class, 'mesa_id');
+    }
+
     /**
      * Tokens participando do rastreador de iniciativa (quem tem $iniciativa
      * definida), do maior pro menor -- empate desempata pelo id (quem

@@ -2185,6 +2185,397 @@ numa auditoria futura, não corrigido (fora do escopo pedido).
 
 ---
 
+## 2026-09-17 -- Régua de medição (linha/cone/círculo) + desenho livre na mesa virtual
+
+Usuário pediu uma ferramenta de régua/template de área -- linha, cone,
+círculo -- que tanto MESTRE quanto JOGADOR possam usar pra conferir
+alcance de magia/habilidade ("quantos acertariam"), já que hoje toda
+ferramenta de desenho na mesa (Paredes, Névoa, Layout) é exclusiva do
+mestre. Junto, pediu uma segunda ferramenta separada de desenho livre
+("como o Paint") pra anotar/apontar coisas na mesa.
+
+**Decisões de design** (revisadas com o usuário via plano antes de
+implementar):
+- Dois modos de duração: "some sozinho" (~5s) e "manter marcado" (até
+  alguém apagar manualmente). Sem worker de fila nesse projeto (mesmo
+  motivo de `TokenMovido`/`ShouldBroadcastNow`), então "some sozinho"
+  NÃO depende do servidor expirar nada -- o PRÓPRIO navegador de quem
+  desenhou agenda um `setTimeout(~5s)` que chama `removerDesenho()` de
+  verdade (apaga do banco + avisa todo mundo via broadcast). Aceito
+  como limitação: se a aba de quem desenhou fechar antes dos 5s, a
+  marcação fica até o mestre apagar manualmente -- confirmado na prática
+  durante os testes desta rodada (sobrou lixo de execuções anteriores
+  do Playwright que fecharam o navegador antes do timeout).
+- Cada pessoa tem a própria régua, simultânea com a de outras pessoas,
+  numa cor determinística por `user_id % paleta.length` (não existia
+  nenhum conceito de "cor por usuário" antes, só `cor` de TOKEN,
+  escolhida manualmente).
+- Régua destaca os tokens atingidos + mostra contagem. TODA a geometria
+  de "quais tokens estão dentro da forma" roda no CLIENTE (Alpine/JS),
+  não no PHP -- precisa aparecer já enquanto a pessoa arrasta o mouse,
+  antes de qualquer round-trip; o backend só guarda/retransmite a forma
+  em unidades de mundo. Cone com ângulo fixo de 90° (não existe um
+  ângulo "certo" único entre sistemas d20 -- meio-termo genérico,
+  mesmo espírito de manter a plataforma genérica). Desenho livre não
+  participa da contagem (é só anotação, sem geometria de área definida).
+
+**Novo:** tabela `mesa_desenhos` (mesmo padrão de `mesa_paredes`,
+`autor_user_id`/`autor_nome`/`autor_tipo` denormalizados igual
+`chat_mensagens`), model `MesaDesenho`, evento `DesenhoAtualizado`
+(cópia de `ParedeAtualizada`), relação `MesaVirtual::desenhos()`.
+Métodos novos em `MesaVirtualBoard.php`: `criarDesenho()` (SEM
+`autorizarMestre()` -- deliberado, é a exceção às outras ferramentas de
+desenho), `removerDesenho()` (dono OU mestre, comparando `autor_user_id`
+bruto -- reaproveita exatamente o formato de autoria que
+`ChatMensagem` já usava), `limparTodosDesenhos()` (mestre só),
+`validarDadosDesenho()` (validação defensiva leve -- `criarDesenho()`
+é chamável por QUALQUER jogador autenticado, não só mestre, então
+não dá pra confiar cegamente no payload: rejeita tipo fora da lista,
+valor não-finito/absurdo, mais de 300 pontos no desenho livre).
+Renomeado `autorEChat()` → `autorAtual()` (já existia, usado por
+`enviarMensagem()`/`rolarDados()`/`rolarValorFichaToken()` -- reaproveitado
+integralmente pra `criarDesenho()` em vez de duplicar a lógica de
+autoria mestre-ou-jogador).
+
+No blade, a régua é o PRIMEIRO botão de toolbar visível pros dois
+papéis (fora do `@if ($papel === 'mestre')` que engloba Layout/
+Iniciativa/Névoa/Paredes) -- o painel que abre é controlado só por
+Alpine (`x-show`), não por uma prop Livewire nova, já que não guarda
+nenhum estado privilegiado de servidor. Geometria (`distanciaPontoSegmento`,
+`tokenAtingido` por tipo, `estiloDesenhoLinha`/`estiloDesenhoCirculo`/
+`pontosDesenhoCone`/`pontosTelaLivre`) e handlers de arraste
+(`iniciarDesenhoForma`/`atualizarDesenhoForma`/`finalizarDesenhoForma`)
+ficam perto das funções equivalentes de parede, mesmo padrão de
+`paredeGridTipo` pra guardar contexto no início do gesto.
+
+**Achado real durante os testes (bug corrigido antes de terminar):**
+`$tokensPosJson` (snapshot de posição de token pro Alpine calcular
+"quantos atingidos" já durante o arraste) inicialmente vazava nome e
+posição de token ESCONDIDO (por `visivel=false` ou por névoa não
+revelada) direto no HTML/JS da página pro jogador, mesmo com a div do
+token corretamente escondida -- porque o snapshot usava `$tokens` sem
+repetir o filtro de visibilidade que só existia no loop Blade que
+desenha cada token. Pego pelos 2 testes já existentes de névoa
+(`assertDontSee`) que passaram a falhar rodando a suíte inteira --
+reforça o hábito de sempre rodar `php artisan test` completo, não só
+os testes novos filtrados. Corrigido replicando exatamente a mesma
+regra (`visivel` + névoa + `controlado_por_jogador_id`) antes de montar
+o snapshot.
+
+**Geometria é inteiramente agnóstica de grid** (`quadrado`/`hexagonal`/
+`sem_grid`) -- não existe nenhum branch por `grid_tipo` em nenhuma
+função nova, porque régua/desenho trabalham só em coordenadas de mundo
+contínuas (iguais às de token/parede), nunca em índice de célula. Não
+foi testado visualmente nos 3 tipos de grid por decorrência disso (o
+mesmo código roda idêntico nos três), só confirmado no quadrado.
+
+**Limitação aceita, não corrigida:** rótulos (nome + contagem) de
+réguas desenhadas muito perto umas das outras podem se sobrepor na
+tela e "roubar" o clique do botão "×" de remover uma da outra --
+confirmado durante os testes (precisou de `force: true` no clique pra
+contornar). Fora de escopo resolver arbitragem de colisão de rótulos
+nesta rodada; na prática normal (poucas réguas ativas por vez, não
+sobrepostas) não é um problema.
+
+**Verificação:** `php artisan test` -- 383 passed (1023 assertions),
+5 testes novos (mestre cria régua, jogador cria régua -- diferente de
+parede, isso TEM que funcionar --, jogador remove só a própria/mestre
+remove qualquer uma, só mestre limpa todas, validação rejeita tipo/
+dados inválidos). Fora do Pest (só JS, ver decisão de design acima):
+testado com Playwright em 2 sessões de navegador simultâneas (mestre +
+jogador logados ao mesmo tempo) -- círculo/cone destacando token com
+contagem ao vivo durante o arraste E depois de salvo, linha/livre
+funcionando, cores diferentes por pessoa confirmadas visualmente, modo
+"some sozinho" desaparecendo pra AMBOS os usuários depois de ~5s
+(via o timeout do lado de quem desenhou), modo "manter marcado"
+sobrevivendo ao mesmo período, botão "×" removendo de verdade
+(confirmado via contagem direto no banco).
+
+---
+
+## 2026-09-17 -- Régua desenhava círculo E linha juntos, não importa a ferramenta + tamanho em quadrados/hexágonos/metros
+
+Usuário reportou: "em todos os tipos [de régua] tem um círculo e uma
+linha" -- ou seja, escolher Linha, Cone ou Livre também desenhava um
+círculo residual junto, e vice-versa. Pediu também pra régua mostrar o
+TAMANHO (não só a contagem de atingidos): em quadrados/hexágonos numa
+mesa com grid, em metros numa mesa `sem_grid`.
+
+**Causa raiz do círculo fantasma, achada com Playwright + inspeção
+direta do DOM (não só visual):** as 4 prévias ao vivo (linha/cone/
+círculo/livre, desenhadas ENQUANTO a pessoa arrasta o mouse, antes de
+salvar) usavam `x-show` E `:style` no MESMO elemento -- ex.:
+```blade
+<div x-show="desenhandoForma && desenhoFerramenta === 'circulo'"
+    :style="estiloDesenhoCirculo(...) + '...'"
+></div>
+```
+O Alpine, quando `x-show` e `:style` ficam juntos assim, às vezes deixa
+a reatividade do `:style` (que recalcula o atributo `style` inteiro a
+cada movimento do mouse) SOBRESCREVER o `display:none` que o `x-show`
+tinha acabado de aplicar -- confirmado direto: escolhendo "Linha" e
+arrastando, `Alpine.$data(el).desenhoFerramenta` valia `'linha'`
+corretamente, mas o `<div>` da prévia de CÍRCULO aparecia com
+`display: block` mesmo assim, exibido ao lado do da linha. Os 4 tipos
+ficaram vulneráveis a isso (qualquer combinação podia "vazar").
+
+**Corrigido:** as 4 prévias trocadas de `x-show` pra
+`<template x-if="...">` -- com `x-if`, o elemento simplesmente não
+EXISTE no DOM quando a condição é falsa, então não sobra nenhum
+`:style` antigo pra conflitar com nada. Mesmo princípio de robustez já
+usado pra névoa/seleção (`x-if` em vez de `x-show` dentro de
+`x-for`, ver entrada de 2026-09-16 "Paredes em grade hexagonal...")
+-- esse caso aqui é o mesmo tipo de bug, só que fora de um `x-for`.
+
+**De quebra, outro bug real achado e corrigido na mesma varredura:**
+os desenhos já SALVOS/transmitidos (não a prévia ao vivo) usavam
+`<template x-for="desenho in {{ json_encode($desenhosJson) }}">` com
+`<template x-if>` aninhado por dentro pra escolher a forma -- MESMO
+padrão que `mesa_paredes` já tinha, e que já tinha um bug documentado
+("parede is not defined", entrada de 2026-09-16): o Livewire remonta o
+DOM e o Alpine tenta reler o item do `x-for` antes de revincular o
+escopo, jogando um erro de console nesse instante -- e, com um desenho
+de verdade em cena (não só uma parede), esse instante às vezes deixava
+o `<template x-if>` de dentro preso mostrando a forma ERRADA por um
+tempo, até o próximo evento reativo corrigir sozinho. **Trocado o
+`x-for` inteiro por um `@foreach` do Blade puro** (mesmo padrão que os
+TOKENS sempre usaram, e que nunca teve esse bug) -- cada desenho já
+sai pronto do servidor a cada render, sem o Alpine precisar reconciliar
+lista nenhuma; só a geometria de tela (`estiloDesenhoLinha()` etc.,
+que depende de câmera/zoom ao vivo) continua em JS, chamada com os
+valores literais injetados pelo Blade por item, igual
+`estiloToken({{ $token->id }}, {{ $token->pos_x }}, ...)` já fazia.
+
+**Tamanho em quadrados/hexágonos/metros:** calculado em PHP direto no
+`@foreach` pros desenhos salvos (`hypot()` da distância em unidades de
+mundo, formatado conforme `$mesa->grid_tipo`), e duplicado em JS
+(`formatarTamanho()`) só pra prévia ao vivo, que precisa aparecer antes
+de qualquer round-trip. Conversão adotada pra `sem_grid`: 1 unidade de
+mundo = 1.5 metro (mesma equivalência de "1 quadrado = 5 pés" comum em
+sistemas d20 -- só referência visual, não vira regra de jogo nenhuma).
+
+**Ajuste extra, mesma rodada:** a largura padrão da régua tipo "linha"
+era 1 unidade de mundo inteira (1 célula) -- larga demais: um arraste
+curto virava uma "pílula" quase redonda, o que ajudava a confundir com
+um círculo de verdade mesmo depois do bug principal corrigido. Reduzida
+pra 0.2 (um quinto de célula), bem mais fina e reconhecível como linha.
+
+**Mesmo cuidado de aspas duplas de sempre:** pego DUAS vezes nesta
+mesma rodada (um `@php` literal dentro de um comentário `//`, que o
+Blade tentou compilar como diretiva de verdade e quebrou a suíte
+inteira -- 110 testes falhando -- até ser achado e corrigido; depois
+uma aspa dupla literal num comentário novo) -- ambos achados pelo
+`grep`/`awk` de sempre ou pela suíte de testes, nunca em produção.
+
+**Verificação:** `php artisan test` -- 383 passed (1023 assertions),
+sem teste novo (mudança só de renderização/JS, comportamento das
+regras de autorização não mudou). Testado com Playwright, inspecionando
+o DOM diretamente (não só a screenshot) em quadrado/hexagonal/
+`sem_grid`: cada ferramenta agora desenha exatamente 1 forma na prévia
+ao vivo (confirmado contando elementos no DOM, não só olhando print);
+label mostra "N quadrados"/"N hexágonos"/"N m" corretamente conforme o
+grid da mesa, tanto na prévia ao vivo quanto no desenho já salvo.
+
+---
+
+## 2026-09-17 -- Cone menos largo + acerto da régua considera o tamanho do token, não só o centro
+
+Usuário reportou dois ajustes na régua: (1) a linha só contava acerto
+"na ponta", não ao longo dela -- na prática, o teste de acerto sempre
+foi matematicamente correto pro segmento inteiro (`distanciaPontoSegmento`
+já cobria do início ao fim), mas só considerava o CENTRO exato do
+token, com uma faixa de acerto bem fina (0.2 de largura, reduzida na
+entrada anterior) -- um token levemente fora do centro da linha, ou
+qualquer token maior que um ponto, ficava de fora mesmo encostando
+visualmente; (2) pediu o cone menos largo; (3) pediu que TOCAR na
+borda/extremidade do token conte como acerto, não só o centro dele.
+
+**Corrigido -- acerto agora considera o círculo do token (centro +
+raio), não um ponto:** `tokenAtingido(desenho, tokenX, tokenY,
+raioToken = 0)` ganhou um 4º parâmetro -- `raioToken`, calculado por
+`raioToken(tamanho) { return (tamanho || 1) * 0.5; }` (mesma convenção
+de tamanho já usada em `estiloToken()`/`MesaVirtual::celulaQuadrada()`:
+tamanho 1 = 1 célula = 1 unidade de mundo de diâmetro, então raio =
+metade disso). Cada tipo agora soma esse raio na margem de acerto:
+- `circulo`: `distancia <= raio + raioToken` (era só `<= raio`).
+- `linha`: `distancia_ao_segmento <= largura/2 + raioToken` (era só
+  `<= largura/2`) -- resolve o "só na ponta" (na verdade "só bem no
+  centro exato", em qualquer ponto do comprimento).
+- `cone`: mais delicado por não ser uma distância simples -- se o
+  CENTRO do token já está dentro do triângulo (mesmo teste de
+  ângulo+distância de antes), conta direto; se está FORA, calcula a
+  distância do centro até os 3 LADOS do triângulo (reaproveitando
+  `distanciaPontoSegmento` pra cada lado) e conta se essa distância
+  for `<= raioToken` -- ou seja, a BORDA do token (não o centro)
+  encostando em qualquer lado do triângulo já basta.
+
+`tokensAtingidosPor()` (usado na contagem/destaque dos desenhos já
+salvos) e `tokenDestacado()` (usado no anel de destaque de cada token
+individual) repassam esse raio -- `tokensPosJson`/`$token->tamanho`
+tiveram que ganhar o campo `tamanho` (antes só tinham id/x/y/nome) pra
+isso funcionar tanto na prévia ao vivo quanto nos desenhos persistidos.
+
+**Cone menos largo:** ângulo total reduzido de 90° pra 60° (30° de
+cada lado do eixo do arraste). Extraído pra um método só,
+`metadeAnguloCone()`, usado tanto por `pontosDesenhoCone()` (desenha o
+triângulo na tela) quanto por `tokenAtingido()` (testa o acerto) --
+antes o ângulo estava duplicado como `Math.PI / 4` cru em cada função;
+centralizar evita os dois ângulos um dia saírem dessincronizados (o
+desenho mostrando uma coisa, o acerto calculando outra).
+
+**Verificação:** `php artisan test` -- 383 passed (1023 assertions),
+sem regressão (mudança só de geometria em JS, nenhuma prop/método
+Livewire novo). A geometria em si foi verificada chamando
+`tokenAtingido()`/`metadeAnguloCone()` DIRETO via `Alpine.$data()` no
+Playwright, com casos controlados (não só visual):
+token no MEIO de uma linha comprida, deslocado 0.5 unidade pra fora da
+faixa fina -- sem considerar o raio do token, erra (confirma que o
+antigo comportamento realmente exigia proximidade quase exata); com o
+raio (tamanho 1 = raio 0.5), acerta. Círculo pequeno com token cujo
+CENTRO fica fora do raio desenhado mas a BORDA (tamanho 2 = raio 1.0)
+alcança -- erra sem raio, acerta com raio. Cone: `metadeAnguloCone()`
+confirmado em exatamente 30°; token fora do triângulo por uma margem
+pequena erra sem raio, acerta com raio grande o bastante pra tocar um
+dos lados. Print conferido confirmando o triângulo do cone visualmente
+mais estreito que a versão anterior (90° -> 60°).
+
+---
+
+## 2026-09-17 -- Desenho livre separado da régua num botão próprio ("Desenhar")
+
+Usuário achou confuso ter o traço livre ("Livre", tipo Paint) misturado
+com as formas de medição de área (Linha/Cone/Círculo) dentro do mesmo
+painel "Régua" -- pediu pra separar numa ferramenta/botão à parte,
+chamado "Desenhar".
+
+**Corrigido só na camada de UI/Alpine, zero mudança de model/evento/
+geometria:** o traço livre já era só mais um valor de
+`desenhoFerramenta` (`'livre'`), igual `'linha'`/`'cone'`/`'circulo'` --
+tudo que desenha, testa acerto ou salva (`iniciarDesenhoForma()`,
+`tokenAtingido()`, o `@foreach` que renderiza os desenhos salvos, etc.)
+já lia só essa variável, sem saber ou se importar com QUAL botão a
+setou. Bastou:
+- Novo estado `desenharPainelAberto` (ao lado do `desenhoPainelAberto`
+  já existente, que agora é só da Régua).
+- Novo botão "Desenhar" na toolbar, ao lado de "Régua" -- como só existe
+  UM modo possível (livre), o próprio clique já seta
+  `desenhoFerramenta = 'livre'` direto (sem precisar de um sub-botão
+  dentro do painel, diferente da Régua que tem 3 formas pra escolher).
+- Painel "Desenhar" próprio, com só o toggle "Some sozinho"/"Manter
+  marcado" (reaproveitando a mesma `desenhoPersistente`, que já era uma
+  configuração compartilhada) + descrição própria explicando que não
+  conta acerto de token.
+- Os dois botões se fecham mutuamente ao abrir um do outro (clicar
+  "Régua" zera `desenharPainelAberto`/`desenhoFerramenta`, e
+  vice-versa), pra nunca os dois painéis ficarem abertos ao mesmo tempo
+  nem sobrar uma ferramenta de um painel selecionada com o outro
+  aberto.
+- Removido `'livre'` do array de ferramentas do painel Régua
+  (`['linha', 'cone', 'circulo', 'livre']` -> só as 3 formas de
+  medição).
+
+**Verificação:** `php artisan test` -- 383 passed (1023 assertions),
+sem teste novo (mudança pura de toolbar/Alpine, nenhuma regra de
+autorização ou dado novo). Testado com Playwright: painel Régua
+confirmado só com linha/cone/circulo (sem livre); clicar "Desenhar"
+seta `desenhoFerramenta='livre'` e fecha o painel da Régua
+(`Alpine.$data()` conferido direto, não só visual); clicar "Régua" de
+volta fecha o painel Desenhar e zera a ferramenta; traço livre
+desenhado de verdade a partir do novo botão salva e renderiza
+normalmente, com "Manter marcado" funcionando.
+
+---
+
+## 2026-09-17 -- Revelação automática de névoa por linha de visão ao mover token
+
+Usuário perguntou (exploratório) se seria complicado fazer o jogador
+revelar a névoa automaticamente ao mover o próprio token, respeitando
+parede como bloqueio de visão. Combinado antes de implementar: reveal
+**permanente** (mesmo modelo de hoje -- uma vez revelada, fica revelada
+pra sempre, compartilhada, não é "visão dinâmica" que esconde de novo
+ao token sair) e paredes passam a bloquear visão **por padrão**, sem
+flag por parede -- eram só decorativas até agora (ver docblock de
+`MesaParede`, "não bloqueia line-of-sight"). Só se aplica a mesas com
+grid (`quadrado`/`hexagonal`); `sem_grid` não tem célula de névoa.
+
+**Novo `app/Support/LinhaDeVisao.php`** -- classe estática pura, sem
+Eloquent/Livewire, mesmo espírito de `RolagemDados`/`TabelaPorNivel`
+(testável direto com Pest, sem banco nem `Livewire::test()`).
+`celulasVisiveis($origemX, $origemY, $raio, $paredes)` varre um círculo
+de `$raio` unidades de mundo ao redor da origem (mesa_fog_celulas
+trabalha em quadrados de 1 unidade, independente do grid_tipo da mesa)
+e, pra cada célula candidata, testa se o segmento origem→centro-da-
+célula cruza alguma parede (teste clássico de interseção de 2 segmentos
+via orientação/produto vetorial de 3 pontos).
+
+**Limitação aceita:** testa só o CENTRO de cada célula candidata, não a
+célula inteira -- não é um algoritmo de polígono de visibilidade de
+verdade (uma célula quase toda visível mas com o centro exato atrás de
+uma quina de parede conta como oculta). Também não detecta os casos
+degenerados do teste de interseção (segmentos colineares, ou um
+tocando exatamente na ponta do outro) -- mesmo nível de simplificação
+já aceito em outras partes do projeto (ex: ciclo de 2 nós em
+`Campo::dado_combinado_id`).
+
+**Integração em `MesaVirtualBoard::moverToken()`:** logo depois de
+salvar a nova posição do token, se `papel === 'jogador'` (mestre nunca
+aciona -- ele já vê tudo e revela manualmente quando quiser;
+`podeSerMovidoPor()` já garante que um jogador só move o PRÓPRIO token,
+então esse `papel` já implica "jogador movendo o dele") e a névoa está
+ativa numa mesa com grid, chama `revelarVisaoDoToken()`: monta a lista
+de paredes da mesa, pede a `LinhaDeVisao` as células visíveis, e insere
+só as que ainda não existem em `mesa_fog_celulas` -- mesmo padrão
+diff-then-insert que `aplicarRetanguloFog()` já usava, necessário
+porque a tabela tem `unique(mesa_id, cel_x, cel_y)` (inserir uma célula
+já revelada de novo estouraria a constraint).
+
+**Zero mudança em JS/blade.** `TokenMovido` (já disparado) e
+`FogAtualizada` (disparado por `avisarFogAtualizada()`, chamado quando
+alguma célula nova é revelada) já forçam os outros navegadores a
+re-renderizar via os listeners vazios já existentes -- `render()` já
+recalcula `$fogRevelado` do banco a cada render, sem saber nem precisar
+saber quem revelou o quê.
+
+**Achado durante a verificação visual (não é bug da lógica nova, é o
+mesmo problema pré-existente já documentado 3x nesta sessão -- ver
+entradas "parede is not defined"/"desenho is not defined"):** a
+PRIMEIRA revelação automática de um jogador (o salto de 0 pra ~100+
+células reveladas de uma vez, bem maior que uma pincelada manual do
+mestre que normalmente revela poucas células por vez) as vezes deixa a
+tela do jogador presa mostrando a névoa toda preta, com o console
+acusando "faixa is not defined" -- mesmo tipo de falha de reconciliação
+do `x-for` do Alpine durante o morph do Livewire, só que mais visível
+aqui porque a lista de células ocultas muda de tamanho de um jeito bem
+mais drástico de uma vez. Confirmado com precisão que é só um problema
+de renderização, não de dado: a query no banco sempre mostra as
+células certas reveladas (paredes bloqueando exatamente onde deveriam);
+um F5 na página mostra tudo certo imediatamente; e o PRÓXIMO movimento
+do token (mesmo um pequeno) sempre corrige a tela sozinha, sem erro
+nenhum no console dessa vez. Não corrigido nesta rodada -- consertar a
+causa raiz exigiria reescrever a lista de células ocultas de Alpine
+`x-for` pra Blade `@foreach` (mesmo remédio já aplicado aos desenhos),
+mas essa lista depende de posição/zoom da câmera ao vivo, que só existe
+no JS do cliente, nunca chega no servidor -- não dá pra fazer o mesmo
+truque sem repensar a arquitetura inteira da névoa. Ficou registrado
+aqui pra não ser confundido com regressão numa auditoria futura.
+
+**Verificação:** `php artisan test` -- 395 passed (1040 assertions), 6
+testes novos em `tests/Feature/LinhaDeVisaoTest.php` (geometria pura:
+raio inclui/exclui por distância, parede bloqueia, parede fora do
+caminho não bloqueia, parede diagonal bloqueia diagonal, própria célula
+sempre visível, raio zero só revela a própria célula) e 6 testes novos
+em `SessoesCampanhaTest.php` (jogador revela a área ao mover, parede
+bloqueia só a célula certa, mestre nunca aciona reveal automático,
+névoa desativada não revela nada, mesa `sem_grid` não revela nada,
+mover pra área já totalmente revelada não estoura a unique constraint).
+Verificado também na prática com Playwright: parede desenhada
+separando duas "salas", jogador move o token pra perto da parede do
+lado de dentro -- confirmado direto no banco que ZERO células do outro
+lado da parede foram reveladas, mesmo estando bem dentro do raio de
+visão.
+
+---
+
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
 Registrado aqui pra não se perder -- são lacunas reais que impedem a
