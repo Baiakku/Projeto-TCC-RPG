@@ -3740,3 +3740,94 @@ entram como itens 8+ quando existirem:
    ainda mais combinado com `rastreia_atual` do item 5. Orçamento +
    quantidade no MESMO campo continua fora de escopo (limitação aceita,
    ver a entrada acima).
+
+---
+
+## 2026-09-18 -- Seeder dedicado pro sistema "Krigers" (substitui o placeholder "Kriger") + classe Caçador completa
+
+Usuário já tinha cadastrado à mão, pelo Painel do Criador, um sistema
+"Krigers" de verdade (id=26 no banco local) com 8 módulos reais
+(`magias`, `classes`, `antecedentes`, `itens`, `criaturas`, `pericias`
+[papel=ficha], `habilidades`, `Atributos` [papel=ficha]) -- bem mais
+completo que o placeholder "Kriger" que o `DatabaseSeeder` cria desde
+sempre (só `Modulo`+`ModuloConteudo` com nome solto, sem `Campo`
+nenhum: Vindicador/Feiticeiro de Gelo, Kriger/Forasteiro etc.). Pediu
+pra inspecionar a estrutura real do Krigers, colocá-la no seeder no
+lugar do Kriger, e usar um texto extenso (classe "Caçador" completa,
+narrativa + ~50 habilidades nomeadas com Tipo/Gasto/Ação/Alcance/
+Duração/Descrição por nível) pra popular os itens do sistema.
+
+**`database/seeders/KrigersSistemaSeeder.php`** (novo, mesmo padrão de
+`DndSistemaSeeder`: `moduloFicha()`/`moduloCatalogo()`/`campo()`/
+`item()`, tudo `firstOrCreate`/`updateOrCreate`, seguro rodar de novo)
+-- replica campo a campo a estrutura real inventariada em `Krigers`
+(nomes, tipos, `modo`, `necessario`, `multiplo`, `referencia_modulo_id`
+exatamente como estavam) e semeia:
+- **classes**: item "Caçador" com `Pontos de Vida`="2d4+Vigor",
+  `Pontos de Mana`="5 por Nível.", `Ramificações` com a descrição das
+  duas sub-classes (Domador de Feras / Predador), e `Habilidades`
+  (referencia+multiplo) apontando pras 52 habilidades abaixo.
+- **habilidades**: 52 itens (todos os níveis 1-7 do texto colado, mais
+  uma habilidade de ramificação sem nível fixo que o próprio usuário
+  marcou "(REVER)" no texto original -- mantido esse aviso na
+  descrição, não resolvido por conta própria).
+
+**Decisões em campos ambíguos** (documentadas em comentário no próprio
+seeder também):
+- `Pontos de Habilidade`/`Maestria`/`Treinamento`/`Estudo` (`modo=
+  tabela`) e `Origem de Magias`: o texto colado NÃO tinha esses
+  números -- mas o sistema live já tinha esses 4 campos preenchidos
+  pelo próprio usuário com progressões reais (balanceamento de
+  verdade). Mantidos tal como estavam; **erro cometido e corrigido no
+  meio da tarefa**: a primeira versão do seeder esqueceu de incluir
+  esses 4 campos no array passado pro `item()`, e como `data_json` é
+  substituído por inteiro (não faz merge), rodar o seeder contra o
+  sistema live apagou esses valores -- percebido comparando o
+  `data_json` antes/depois via tinker, corrigido re-adicionando os
+  valores exatos e rodando de novo.
+- "Maestrias de Ataques" (tabela de 8 níveis com pontos-para-comprar
+  do texto colado, ex: Nível 1 = +3) **não foi mapeada pra nenhum**
+  **campo `modo=tabela` existente** -- os 4 campos tabela já tinham
+  progressões PRÓPRIAS e diferentes (não relacionadas a essa tabela
+  específica), então forçar essa informação em cima de uma delas
+  destruiria dado real. Guardada como texto solto dentro da
+  `descricao` do item "Caçador" em vez disso.
+- Campos `Perícias`(referencia) e `Atributo`(referencia) de `classes`
+  apontam pra módulos `papel=ficha` (`pericias`/`Atributos`) -- que não
+  têm `ModuloConteudo` pra referenciar (ver discussão "módulo devia ser
+  molde?" logo acima nesse arquivo). Ficam vazios/nulos por limitação
+  estrutural já conhecida, não por esquecimento. A lista de "Perícias
+  treinadas" do texto colado foi parar como texto solto na `descricao`
+  em vez do campo de referência, pelo mesmo motivo.
+- Tipos de habilidade fora do vocabulário do campo `Tipo`
+  (`Passiva`/`Ativa`/`Restrita`) -- "Ativa / Casual", "Ativa
+  (Passiva)", "Refino" -- normalizados pro mais próximo (`Ativa` ou
+  `Passiva`), com a classificação original preservada como nota no
+  início da `descricao` de cada item afetado, pra não perder a
+  informação.
+- "Requisito: X" de algumas habilidades (ex: "Corte do Caçador" exige
+  arma cortante/perfurante) não tem campo próprio -- também vira nota
+  no início da `descricao`.
+
+**`database/seeders/DatabaseSeeder.php`**: `$kriger` (sistema "Kriger")
+trocado por `$krigers` (sistema "Krigers"), populado via
+`(new KrigersSistemaSeeder())->seed($krigers, $criador)` no lugar dos
+4 `$criarModulo($kriger, ...)` antigos; a ficha de teste "HIM" que
+usava `$kriger->id` passa a usar `$krigers->id`.
+
+**Também rodado uma vez, direto por tinker, contra o sistema `Krigers`
+real (id=26) do banco de dev** -- não só o seeder ganhou a estrutura,
+o sistema que o usuário já estava usando no Painel do Criador recebeu
+as 52 habilidades e o item "Caçador" enriquecido imediatamente (sem
+precisar de `migrate:fresh`).
+
+**Verificação:** teste temporário confirmando que o seeder roda sem
+erro, cria os 8 módulos, gera as 52 habilidades e liga todas ao
+"Caçador" (11 assertions), e que rodar 2x não duplica nada
+(`firstOrCreate`/`updateOrCreate`); segundo teste temporário batendo
+as páginas reais do Painel do Criador (`GET` nas rotas de índice/edição
+de conteúdo) como o criador autenticado, confirmando 200 + texto
+esperado na página (nomes de habilidade, "2d4+Vigor"). `php artisan
+test` -- 444 passed (1185 assertions) depois de remover os testes
+temporários (eram só de verificação, não regressão permanente --
+não há comportamento de app novo aqui, só dado semeado).

@@ -50,9 +50,9 @@ class DatabaseSeeder extends Seeder
             'publico'    => true,
         ]);
 
-        $kriger = Sistema::create([
+        $krigers = Sistema::create([
             'criador_id' => $criador->id,
-            'nome'       => 'Kriger',
+            'nome'       => 'Krigers',
             'publico'    => true,
         ]);
 
@@ -158,10 +158,13 @@ class DatabaseSeeder extends Seeder
         $criarModulo($sistemaTormenta, 'condicoes', ['Sangrando', 'Enfeitiçado', 'Confuso']);
         $criarModulo($sistemaTormenta, 'criaturas', ['Kliar', 'Morcego Sanguessuga', 'Soldado Kallyadranoch', 'Larvas do Caos']);
 
-        $criarModulo($kriger, 'classes', ['Vindicador', 'Feiticeiro de Gelo']);
-        $criarModulo($kriger, 'racas', ['Kriger', 'Forasteiro']);
-        $criarModulo($kriger, 'itens', ['Machado Congelante']);
-        $criarModulo($kriger, 'criaturas', ['Urso de Gelo Ancestral']);
+        // "Krigers" é o homebrew de verdade do próprio usuário -- estrutura
+        // completa (módulos/campos replicando o que já foi cadastrado à mão
+        // pelo Painel do Criador, incluindo a classe Caçador com todas as
+        // habilidades) num seeder dedicado, substituindo o antigo
+        // placeholder "Kriger" (só nomes soltos, sem Campo nenhum). Ver
+        // database/seeders/KrigersSistemaSeeder.php e docs/decisoes-estruturais.md.
+        (new KrigersSistemaSeeder())->seed($krigers, $criador);
 
         // ═══════════════════════════════════════════════════════════════════════
         //  PERSONAGENS DO JOGADOR DE TESTE (alimenta o Painel do Jogador)
@@ -246,7 +249,7 @@ class DatabaseSeeder extends Seeder
         );
 
         // 4º personagem (mantido do arquivo original, agora completa o total de 4)
-        Ficha::create(['jogador_id' => $jogador->id, 'nome' => 'HIM', 'sistema_id' => $kriger->id]);
+        Ficha::create(['jogador_id' => $jogador->id, 'nome' => 'HIM', 'sistema_id' => $krigers->id]);
 
         // Jogador de teste entra em 2 campanhas (as mesmas que ele mesmo mestra,
         // só que aqui como participante) -- bate com "Campanhas: 2" do painel
