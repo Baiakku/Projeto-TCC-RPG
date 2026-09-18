@@ -26,8 +26,20 @@
         // (adicionar/editar) monta sua própria lista filtrada a partir
         // deste mapa completo, porque o tipo/multiplo/papel do módulo é
         // diferente em cada um.
+        //
+        // 'livre' muda de RÓTULO conforme o papel do módulo -- o modo em
+        // si ('livre' no banco) e o comportamento são os MESMOS nos dois
+        // casos (ninguém calcula nada, o valor é só digitado uma vez e
+        // fica -- ver ConteudoController::montarDataJson()), só que QUEM
+        // digita muda: num módulo papel=ficha é o JOGADOR, na própria
+        // ficha dele, podendo mudar quando quiser; num módulo papel=
+        // catalogo é o CRIADOR, ao cadastrar o item (ex: o Nível de uma
+        // Magia) -- o jogador nunca tem acesso nenhum pra editar um
+        // ModuloConteudo, então esse valor já fica travado (o "hardcode"
+        // que foi pedido já existe, só o texto "(jogador digita)" estava
+        // enganando, sobrado do caso papel=ficha).
         $modoLabelsTodos = [
-            'livre'     => 'Livre (jogador digita)',
+            'livre'     => $modulo->ehCatalogo() ? 'Fixo (você define ao cadastrar o item)' : 'Livre (jogador digita)',
             'formula'   => 'Fórmula (calculado)',
             'orcamento' => 'Orçamento de pontos',
             'tabela'    => 'Tabela por nível',
@@ -196,8 +208,36 @@
                                 @error('editDadoCombinadoId') <span class="w-full text-[.75rem] text-red-400">{{ $message }}</span> @enderror
                             @endif
 
+                            @php
+                                // Só != null quando o <select> de tipo está com um
+                                // valor DIFERENTE do original E já existe algo
+                                // preenchido (ver CamposManager::
+                                // dadosAfetadosPelaTrocaDeTipo()) -- não bloqueia a
+                                // troca, só avisa da consequência antes de salvar.
+                                // Str::plural() é só inglês (não conhece a troca
+                                // "-m" -> "-ns" do português) -- "item"/2 vira
+                                // "items" (errado) e "personagem"/2 vira
+                                // "personagems" (errado); plural manual aqui.
+                                $mensagemAvisoTipo = null;
+                                if ($qtdAfetadaPelaTrocaDeTipo > 0) {
+                                    $alvo = $modulo->ehCatalogo()
+                                        ? "{$qtdAfetadaPelaTrocaDeTipo} " . ($qtdAfetadaPelaTrocaDeTipo === 1 ? 'item' : 'itens') . ' do catálogo'
+                                        : 'a ficha de ' . $qtdAfetadaPelaTrocaDeTipo . ' ' . ($qtdAfetadaPelaTrocaDeTipo === 1 ? 'personagem' : 'personagens');
+                                    $salvarDeNovo = $modulo->ehCatalogo() ? 'algum desses itens for salvo' : 'a ficha for salva';
+                                    $mensagemAvisoTipo = "Mudar de \"{$tipoLabels[$editTipoOriginal]}\" pra \"{$tipoLabels[$editTipo]}\" vai fazer o valor já preenchido em {$alvo} parar de aparecer certo -- esse valor se perde assim que {$salvarDeNovo} de novo. Quer continuar mesmo assim?";
+                                }
+                            @endphp
+
+                            @if ($mensagemAvisoTipo)
+                                <p class="w-full rounded border border-ember/30 bg-ember/10 px-3 py-2 text-[.78rem] text-ember">
+                                    {{ $mensagemAvisoTipo }}
+                                </p>
+                            @endif
+
                             <div class="ml-auto flex gap-2">
-                                <button wire:click="salvarEdicao"
+                                <button
+                                    @if ($mensagemAvisoTipo) wire:confirm="{{ $mensagemAvisoTipo }}" @endif
+                                    wire:click="salvarEdicao"
                                     class="rounded border border-accent/50 bg-accent/15 px-3 py-1 font-heading text-[.62rem] uppercase tracking-wider text-accent hover:bg-accent/25">
                                     Salvar
                                 </button>

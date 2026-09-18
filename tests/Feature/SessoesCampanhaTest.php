@@ -8,6 +8,7 @@ use App\Models\Campanha;
 use App\Models\CampanhaJogador;
 use App\Models\Campo;
 use App\Models\ChatMensagem;
+use App\Models\Estrutura;
 use App\Models\Ficha;
 use App\Models\FichaCampo;
 use App\Models\MesaDesenho;
@@ -457,6 +458,57 @@ test('trocar o layout reencaixa os tokens que já estão na mesa', function () {
     expect(round((float) $token->pos_y, 6))->toBe(3.175426);
 });
 
+test('salvarLayout grava largura/altura quando informadas', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+    $mesa->set('layoutTipo', 'quadrado')
+        ->set('layoutLargura', 30)
+        ->set('layoutAltura', 20)
+        ->call('salvarLayout');
+
+    $mesaFresca = $sessao->fresh()->mesa;
+    expect($mesaFresca->largura)->toBe(30);
+    expect($mesaFresca->altura)->toBe(20);
+});
+
+test('salvarLayout com largura/altura vazias limpa o limite (grava null)', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1', 'largura' => 30, 'altura' => 20]);
+    $this->actingAs($mestreUser);
+
+    $mesaComponente = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+    $mesaComponente->set('layoutTipo', 'quadrado')
+        ->set('layoutLargura', null)
+        ->set('layoutAltura', 0)
+        ->call('salvarLayout');
+
+    $mesa->refresh();
+    expect($mesa->largura)->toBeNull();
+    expect($mesa->altura)->toBeNull();
+});
+
+test('largura/altura da mesa são só referência visual -- não travam o movimento do token', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1', 'largura' => 5, 'altura' => 5]);
+    $token = $mesa->tokens()->create(['nome' => 'Herói']);
+    $this->actingAs($mestreUser);
+
+    // move MUITO além da largura/altura definidas (5x5) -- continua
+    // funcionando normalmente, sem abort nem clamp nenhum.
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('moverToken', $token->id, 500.2, 500.9)
+        ->assertOk();
+
+    $token->refresh();
+    expect((float) $token->pos_x)->toBe(500.5);
+    expect((float) $token->pos_y)->toBe(500.5);
+});
+
 test('jogador só move o token que ele controla, não os dos outros', function () {
     [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
     $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
@@ -501,6 +553,33 @@ test('jogador move o proprio token com nevoa ativa e revela a area ao redor', fu
     // onde ele está sempre é revelada (distância 0, nenhuma parede).
     expect($mesa->fogCelulas()->count())->toBeGreaterThan(0);
     expect($mesa->fogCelulas()->where('cel_x', 10)->where('cel_y', 10)->exists())->toBeTrue();
+});
+
+test('jogador move o proprio token numa mesa hexagonal e revela a area usando indice hexagonal, nao quadrado', function () {
+    // regressão do bug real corrigido nesta rodada: LinhaDeVisao tratava
+    // toda célula de névoa como quadrado de 1 unidade, mesmo em mesa
+    // hexagonal (onde o índice é col/row "odd-r", com linha ímpar
+    // deslocada e espaçamento vertical sqrt(3)/2) -- gerava um círculo
+    // esticado/torto. Geometria exata já coberta em
+    // tests/Feature/LinhaDeVisaoTest.php; aqui só confirma que
+    // moverToken() liga tudo certo numa mesa hexagonal de verdade.
+    [, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1', 'fog_ativo' => true, 'grid_tipo' => 'hexagonal']);
+
+    $token = $mesa->tokens()->create([
+        'nome' => 'Meu Herói', 'controlado_por_jogador_id' => $jogadorUser->jogador->id,
+    ]);
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('moverToken', $token->id, 10.2, 10.9);
+
+    // (10.2, 10.9) encaixa na célula hexagonal (col=10, row=12) -- ver
+    // App\Models\MesaVirtual::celulaHexagonal(). A célula onde o token
+    // está sempre é revelada.
+    expect($mesa->fogCelulas()->count())->toBeGreaterThan(0);
+    expect($mesa->fogCelulas()->where('cel_x', 10)->where('cel_y', 12)->exists())->toBeTrue();
 });
 
 test('parede entre o token e uma celula proxima impede so aquela celula de ser revelada', function () {
@@ -1501,6 +1580,354 @@ test('jogador não pode criar, remover nem limpar paredes', function () {
         ->call('removerParede', $parede->id)->assertForbidden();
     Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
         ->call('limparParedes')->assertForbidden();
+});
+
+test('mestre cria uma porta em vez de parede comum ao ligar desenhandoComoPorta', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $this->actingAs($mestreUser);
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('desenhandoComoPorta', true)
+        ->call('criarParede', 0, 0, 1, 0);
+
+    $parede = $sessao->fresh()->mesa->paredes()->first();
+    expect($parede->eh_porta)->toBeTrue();
+    expect($parede->aberta)->toBeFalse();
+});
+
+test('mestre abre e fecha uma porta a qualquer momento, mesmo sem token perto', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1']);
+    $porta = $mesa->paredes()->create(['x1' => 0, 'y1' => 0, 'x2' => 1, 'y2' => 0, 'eh_porta' => true]);
+
+    $this->actingAs($mestreUser);
+    $mesaComponente = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+
+    $mesaComponente->call('alternarPorta', $porta->id)->assertOk();
+    expect($porta->fresh()->aberta)->toBeTrue();
+
+    $mesaComponente->call('alternarPorta', $porta->id)->assertOk();
+    expect($porta->fresh()->aberta)->toBeFalse();
+});
+
+test('jogador com token perto da porta consegue abrir', function () {
+    [, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1']);
+    $porta = $mesa->paredes()->create(['x1' => 0, 'y1' => 0, 'x2' => 1, 'y2' => 0, 'eh_porta' => true]);
+
+    $mesa->tokens()->create([
+        'nome' => 'Meu Herói', 'pos_x' => 0.5, 'pos_y' => 1.0, // 1 unidade da porta -- dentro do alcance
+        'controlado_por_jogador_id' => $jogadorUser->jogador->id,
+    ]);
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('alternarPorta', $porta->id)
+        ->assertOk();
+
+    expect($porta->fresh()->aberta)->toBeTrue();
+});
+
+test('jogador abrir a porta já revela na hora o que ficou visível do outro lado, sem precisar mover o token de novo', function () {
+    [, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1', 'fog_ativo' => true]);
+
+    // porta vertical em x=3, token do jogador bem perto dela (x=2.5,
+    // dentro do alcance de 1.5) -- uma célula bem além (x=5) só fica
+    // visível quando a porta abre.
+    $porta = $mesa->paredes()->create(['x1' => 3, 'y1' => -10, 'x2' => 3, 'y2' => 10, 'eh_porta' => true]);
+    $mesa->tokens()->create([
+        'nome' => 'Meu Herói', 'pos_x' => 2.5, 'pos_y' => 0.5,
+        'controlado_por_jogador_id' => $jogadorUser->jogador->id,
+    ]);
+
+    $this->actingAs($jogadorUser);
+    expect($mesa->fogCelulas()->where('cel_x', 5)->where('cel_y', 0)->exists())->toBeFalse();
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('alternarPorta', $porta->id);
+
+    expect($porta->fresh()->aberta)->toBeTrue();
+    // nenhum moverToken() depois de abrir -- a revelação já acontece
+    // dentro do próprio alternarPorta().
+    expect($mesa->fogCelulas()->where('cel_x', 5)->where('cel_y', 0)->exists())->toBeTrue();
+});
+
+test('fechar a porta de novo não esconde o que já foi revelado', function () {
+    [, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1', 'fog_ativo' => true]);
+
+    $porta = $mesa->paredes()->create(['x1' => 3, 'y1' => -10, 'x2' => 3, 'y2' => 10, 'eh_porta' => true]);
+    $mesa->tokens()->create([
+        'nome' => 'Meu Herói', 'pos_x' => 2.5, 'pos_y' => 0.5,
+        'controlado_por_jogador_id' => $jogadorUser->jogador->id,
+    ]);
+
+    $this->actingAs($jogadorUser);
+    $mesaComponente = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador']);
+
+    $mesaComponente->call('alternarPorta', $porta->id); // abre -- revela
+    expect($mesa->fogCelulas()->where('cel_x', 5)->where('cel_y', 0)->exists())->toBeTrue();
+
+    $mesaComponente->call('alternarPorta', $porta->id); // fecha de novo
+    expect($porta->fresh()->aberta)->toBeFalse();
+    expect($mesa->fogCelulas()->where('cel_x', 5)->where('cel_y', 0)->exists())->toBeTrue();
+});
+
+test('mestre abrir a porta não dispara revelarVisaoDoToken (sem token de jogador associado à ação)', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1', 'fog_ativo' => true]);
+
+    $porta = $mesa->paredes()->create(['x1' => 3, 'y1' => -10, 'x2' => 3, 'y2' => 10, 'eh_porta' => true]);
+    $mesa->tokens()->create([
+        'nome' => 'Meu Herói', 'pos_x' => 2.5, 'pos_y' => 0.5,
+        'controlado_por_jogador_id' => $jogadorUser->jogador->id,
+    ]);
+
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('alternarPorta', $porta->id);
+
+    expect($porta->fresh()->aberta)->toBeTrue();
+    // mestre nunca revela automaticamente (mesma regra de moverToken) --
+    // só o próprio jogador abrindo dispara a revelação pelo token dele.
+    expect($mesa->fogCelulas()->where('cel_x', 5)->where('cel_y', 0)->exists())->toBeFalse();
+});
+
+test('jogador com token longe da porta não consegue abrir', function () {
+    [, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1']);
+    $porta = $mesa->paredes()->create(['x1' => 0, 'y1' => 0, 'x2' => 1, 'y2' => 0, 'eh_porta' => true]);
+
+    $mesa->tokens()->create([
+        'nome' => 'Meu Herói', 'pos_x' => 50.0, 'pos_y' => 50.0, // bem longe
+        'controlado_por_jogador_id' => $jogadorUser->jogador->id,
+    ]);
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('alternarPorta', $porta->id);
+
+    expect($porta->fresh()->aberta)->toBeFalse();
+});
+
+test('alternarPorta numa parede comum (não porta) é rejeitado', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1']);
+    $parede = $mesa->paredes()->create(['x1' => 0, 'y1' => 0, 'x2' => 1, 'y2' => 0]);
+
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('alternarPorta', $parede->id)
+        ->assertStatus(422);
+
+    expect($parede->fresh()->aberta)->toBeFalse();
+});
+
+test('porta aberta não bloqueia a revelação automática de visão, fechada continua bloqueando', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1', 'fog_ativo' => true]);
+
+    // porta vertical em x=3, separando o token (que vai ficar em x<3) de
+    // uma célula bem além dela (x=5).
+    $porta = $mesa->paredes()->create(['x1' => 3, 'y1' => -10, 'x2' => 3, 'y2' => 10, 'eh_porta' => true]);
+    $token = $mesa->tokens()->create([
+        'nome' => 'Meu Herói', 'controlado_por_jogador_id' => $jogadorUser->jogador->id,
+    ]);
+
+    $this->actingAs($jogadorUser);
+    $mesaJogador = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador']);
+
+    // porta FECHADA (padrão) -- bloqueia, célula do outro lado não é revelada.
+    $mesaJogador->call('moverToken', $token->id, 0.2, 0.9);
+    expect($mesa->fogCelulas()->where('cel_x', 5)->where('cel_y', 0)->exists())->toBeFalse();
+
+    // mestre abre a porta (sem restrição de distância) -- token do
+    // jogador continua longe dela, então usar o próprio jogador aqui só
+    // testaria de novo o alcance já coberto acima; o foco deste teste é
+    // a integração com a linha de visão.
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('alternarPorta', $porta->id);
+    expect($porta->fresh()->aberta)->toBeTrue();
+
+    $this->actingAs($jogadorUser);
+    $mesaJogador->call('moverToken', $token->id, 0.2, 0.9);
+    expect($mesa->fogCelulas()->where('cel_x', 5)->where('cel_y', 0)->exists())->toBeTrue();
+});
+
+test('selecionarTipoDeParede alterna entre parede/porta/janela sem deixar 2 flags ligados juntos', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $this->actingAs($mestreUser);
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('selecionarTipoDeParede', 'janela')
+        ->assertSet('desenhandoComoJanela', true)
+        ->assertSet('desenhandoComoPorta', false)
+        ->call('selecionarTipoDeParede', 'porta')
+        ->assertSet('desenhandoComoJanela', false)
+        ->assertSet('desenhandoComoPorta', true)
+        ->call('selecionarTipoDeParede', 'normal')
+        ->assertSet('desenhandoComoJanela', false)
+        ->assertSet('desenhandoComoPorta', false);
+});
+
+test('mestre cria uma janela em vez de parede comum ao ligar desenhandoComoJanela', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $this->actingAs($mestreUser);
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('desenhandoComoJanela', true)
+        ->call('criarParede', 0, 0, 1, 0);
+
+    $parede = $sessao->fresh()->mesa->paredes()->first();
+    expect($parede->eh_janela)->toBeTrue();
+    expect($parede->eh_porta)->toBeFalse();
+});
+
+test('janela nunca bloqueia a revelação automática de visão -- não precisa de alternarPorta', function () {
+    [, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1', 'fog_ativo' => true]);
+
+    // janela vertical em x=3, separando o token (que vai ficar em x<3) de
+    // uma célula bem além dela (x=5) -- diferente da porta, não precisa de
+    // nenhuma ação pra "abrir": já nasce transparente pra visão.
+    $mesa->paredes()->create(['x1' => 3, 'y1' => -10, 'x2' => 3, 'y2' => 10, 'eh_janela' => true]);
+    $token = $mesa->tokens()->create([
+        'nome' => 'Meu Herói', 'controlado_por_jogador_id' => $jogadorUser->jogador->id,
+    ]);
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('moverToken', $token->id, 0.2, 0.9);
+
+    expect($mesa->fogCelulas()->where('cel_x', 5)->where('cel_y', 0)->exists())->toBeTrue();
+});
+
+test('alternarPorta numa janela é rejeitado -- janela não tem estado aberta/fechada', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1']);
+    $janela = $mesa->paredes()->create(['x1' => 0, 'y1' => 0, 'x2' => 1, 'y2' => 0, 'eh_janela' => true]);
+
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('alternarPorta', $janela->id)->assertStatus(422);
+});
+
+test('mestre carimba a própria estrutura na mesa, deslocando cada segmento pro ponto clicado', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1']);
+
+    $estrutura = $mestreUser->mestre->estruturas()->create(['nome' => 'Casinha', 'grid_tipo' => 'quadrado']);
+    $estrutura->paredes()->create(['x1' => 0, 'y1' => 0, 'x2' => 2, 'y2' => 0]);
+    $estrutura->paredes()->create(['x1' => 2, 'y1' => 0, 'x2' => 2, 'y2' => 2, 'eh_porta' => true]);
+    $estrutura->paredes()->create(['x1' => 0, 'y1' => 2, 'x2' => 2, 'y2' => 2, 'eh_janela' => true]);
+
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('posicionarEstrutura', $estrutura->id, 10, 20);
+
+    $paredesNaMesa = $mesa->fresh()->paredes()->orderBy('x1')->get();
+    expect($paredesNaMesa)->toHaveCount(3);
+
+    $comum = $paredesNaMesa->firstWhere('x1', 10.0);
+    expect($comum)->not->toBeNull();
+    expect([$comum->y1, $comum->x2, $comum->y2])->toBe([20.0, 12.0, 20.0]);
+    expect($comum->eh_porta)->toBeFalse();
+    expect($comum->eh_janela)->toBeFalse();
+
+    $porta = $paredesNaMesa->firstWhere('eh_porta', true);
+    expect($porta)->not->toBeNull();
+    expect([$porta->x1, $porta->y1, $porta->x2, $porta->y2])->toBe([12.0, 20.0, 12.0, 22.0]);
+    // porta recém-carimbada sempre nasce fechada, mesmo que a
+    // EstruturaParede de origem não tenha esse campo (aberta é estado de
+    // jogo em andamento, não faz parte do molde salvo).
+    expect($porta->aberta)->toBeFalse();
+
+    $janela = $paredesNaMesa->firstWhere('eh_janela', true);
+    expect($janela)->not->toBeNull();
+    expect([$janela->x1, $janela->y1, $janela->x2, $janela->y2])->toBe([10.0, 22.0, 12.0, 22.0]);
+});
+
+test('mestre carimba estrutura pública de outro mestre', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1']);
+
+    $outroMestre = User::factory()->create();
+    $estruturaPublica = $outroMestre->mestre->estruturas()->create(['nome' => 'Pública', 'grid_tipo' => 'quadrado', 'publico' => true]);
+    $estruturaPublica->paredes()->create(['x1' => 0, 'y1' => 0, 'x2' => 1, 'y2' => 0]);
+
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('posicionarEstrutura', $estruturaPublica->id, 5, 5);
+
+    expect($mesa->fresh()->paredes()->count())->toBe(1);
+});
+
+test('mestre não consegue carimbar estrutura privada de outro mestre', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1']);
+
+    $outroMestre = User::factory()->create();
+    $estruturaPrivada = $outroMestre->mestre->estruturas()->create(['nome' => 'Privada', 'grid_tipo' => 'quadrado', 'publico' => false]);
+    $estruturaPrivada->paredes()->create(['x1' => 0, 'y1' => 0, 'x2' => 1, 'y2' => 0]);
+
+    $this->actingAs($mestreUser);
+    $mesaComponente = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+
+    expect(fn () => $mesaComponente->call('posicionarEstrutura', $estruturaPrivada->id, 5, 5))
+        ->toThrow(\Illuminate\Database\Eloquent\ModelNotFoundException::class);
+
+    expect($mesa->fresh()->paredes()->count())->toBe(0);
+});
+
+test('jogador não pode carimbar estrutura na mesa', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1']);
+
+    $estrutura = $mestreUser->mestre->estruturas()->create(['nome' => 'Casinha', 'grid_tipo' => 'quadrado']);
+    $estrutura->paredes()->create(['x1' => 0, 'y1' => 0, 'x2' => 1, 'y2' => 0]);
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('posicionarEstrutura', $estrutura->id, 5, 5)->assertForbidden();
+
+    expect($mesa->fresh()->paredes()->count())->toBe(0);
+});
+
+test('carimbar a mesma estrutura duas vezes ADICIONA, não substitui as paredes já existentes', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1']);
+    $mesa->paredes()->create(['x1' => 100, 'y1' => 100, 'x2' => 101, 'y2' => 100]);
+
+    $estrutura = $mestreUser->mestre->estruturas()->create(['nome' => 'Casinha', 'grid_tipo' => 'quadrado']);
+    $estrutura->paredes()->create(['x1' => 0, 'y1' => 0, 'x2' => 1, 'y2' => 0]);
+
+    $this->actingAs($mestreUser);
+    $mesaComponente = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+    $mesaComponente->call('posicionarEstrutura', $estrutura->id, 0, 0);
+    $mesaComponente->call('posicionarEstrutura', $estrutura->id, 10, 10);
+
+    // a parede original (100,100) + 2 carimbos da mesma estrutura = 3.
+    expect($mesa->fresh()->paredes()->count())->toBe(3);
 });
 
 test('mestre cria uma régua (linha) e ela aparece na mesa', function () {

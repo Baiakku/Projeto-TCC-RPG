@@ -31,6 +31,11 @@ class Mestre extends Model
         return $this->hasMany(MesaLayout::class, 'mestre_id');
     }
 
+    public function estruturas()
+    {
+        return $this->hasMany(Estrutura::class, 'mestre_id');
+    }
+
     // Sessão mais recente que ainda não encerrou, de QUALQUER campanha desse
     // mestre (inclui "preparando", que é o modo privado antes de abrir pra
     // jogadores) -- usada pra montar um atalho "Sessão Ativa" no menu

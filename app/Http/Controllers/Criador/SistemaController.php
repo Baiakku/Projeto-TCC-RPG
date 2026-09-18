@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Criador;
 use App\Http\Controllers\Controller;
 use App\Models\Criador;
 use App\Models\Sistema;
+use App\Support\ClonadorDeSistema;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -55,9 +56,28 @@ class SistemaController extends Controller
             'publico'         => $request->boolean('publico'),
         ]);
 
+        $mensagem = "Sistema \"{$sistema->nome}\" criado com sucesso!";
+
+        // "Baseado em" -- clona a ESTRUTURA (Módulo + Campo) do sistema
+        // escolhido pro novo, recém-criado (sempre vazio, então não tem
+        // risco de duplicar/misturar com nada que já exista). Só a
+        // estrutura, nenhum item de catálogo -- ver ClonadorDeSistema.
+        // sistema_base_id já foi validado como um sistema PÚBLICO de
+        // verdade acima (`exists:sistemas,id` + só aparece no <select> se
+        // vier de sistemasBaseDisponiveis(), que já filtra publico=true),
+        // então dá pra ler a estrutura dele sem checagem de dono nenhuma.
+        if (! empty($validated['sistema_base_id'])) {
+            $base = Sistema::findOrFail($validated['sistema_base_id']);
+            $resultado = ClonadorDeSistema::clonarEstrutura($base, $sistema);
+
+            $mensagem = $resultado['modulos'] > 0
+                ? "Sistema \"{$sistema->nome}\" criado com sucesso! {$resultado['modulos']} módulo(s) e {$resultado['campos']} campo(s) copiados de \"{$base->nome}\"."
+                : $mensagem;
+        }
+
         return redirect()
             ->route('criador.sistemas.edit', $sistema)
-            ->with('success', "Sistema \"{$sistema->nome}\" criado com sucesso!");
+            ->with('success', $mensagem);
     }
 
     public function edit(Sistema $sistema)

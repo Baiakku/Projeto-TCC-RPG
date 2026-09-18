@@ -5,6 +5,7 @@ namespace App\Livewire\Criador;
 use App\Models\Campo;
 use App\Models\FichaCampo;
 use App\Models\Modulo;
+use App\Models\ModuloConteudo;
 use App\Support\FormulaCampo;
 use Livewire\Component;
 
@@ -32,6 +33,11 @@ class CamposManager extends Component
     public ?int $editandoId = null;
     public string $editNome = '';
     public string $editTipo = 'texto';
+    // snapshot do tipo ORIGINAL (antes de qualquer troca no <select>) --
+    // comparado com editTipo pra saber se o criador está de fato TROCANDO
+    // o tipo (não só reabrindo a edição) e decidir se mostra o aviso de
+    // consequência (ver dadosAfetadosPelaTrocaDeTipo() e editar() abaixo).
+    public string $editTipoOriginal = '';
     public bool $editNecessario = false;
     public string $editOpcoes = '';
     public ?int $editReferenciaModuloId = null;
@@ -44,6 +50,58 @@ class CamposManager extends Component
     public bool $editRastreiaAtual = false;
     public bool $editQuantificavel = false;
     public ?int $editDadoCombinadoId = null;
+
+    /**
+     * Livewire chama automaticamente sempre que novoTipo muda (é
+     * wire:model.live) -- reseta os campos "extras" que só faziam
+     * sentido pro tipo ANTERIOR, senão sobrevivem à troca com um valor
+     * órfão que quebra a validação de adicionar() com um erro que nem
+     * aparece na tela (o <select>/checkbox daquele campo já não é mais
+     * renderizado pro tipo novo -- ex: escolher modo=Fórmula com
+     * tipo=Número, depois mudar de ideia pra tipo=Texto sem tocar no
+     * modo: novoModo continua 'formula', e validarModoFormula() rejeita
+     * com "só é válido pra Número", só que o <select> de modo já sumiu
+     * da tela, então o erro nunca aparece pra ninguém ver -- BUG REAL
+     * relatado pelo usuário, mesma causa em editar() abaixo). Mesmo
+     * raciocínio de por que um campo recém-adicionado sempre nasce com
+     * modo=livre: cada tipo começa limpo, nunca herda config de outro.
+     */
+    public function updatedNovoTipo(): void
+    {
+        $this->novoOpcoes = '';
+        $this->novoReferenciaModuloId = null;
+        $this->novoMultiplo = false;
+        $this->novoModo = 'livre';
+        $this->novoFormula = '';
+        $this->novoFormulaTravada = true;
+        $this->novoOrcamentoMaximo = '';
+        $this->novoOrcamentoCampoCustoId = null;
+        $this->novoRastreiaAtual = false;
+        $this->novoQuantificavel = false;
+        $this->novoDadoCombinadoId = null;
+    }
+
+    /**
+     * Mesma correção de updatedNovoTipo(), pro formulário de edição
+     * inline -- ver dadosAfetadosPelaTrocaDeTipo() pro aviso de
+     * consequência (ortogonal a isto: aquele avisa sobre o VALOR já
+     * salvo no campo; isto evita o próprio salvamento falhar calado por
+     * causa de config extra órfã de outro modo/tipo).
+     */
+    public function updatedEditTipo(): void
+    {
+        $this->editOpcoes = '';
+        $this->editReferenciaModuloId = null;
+        $this->editMultiplo = false;
+        $this->editModo = 'livre';
+        $this->editFormula = '';
+        $this->editFormulaTravada = true;
+        $this->editOrcamentoMaximo = '';
+        $this->editOrcamentoCampoCustoId = null;
+        $this->editRastreiaAtual = false;
+        $this->editQuantificavel = false;
+        $this->editDadoCombinadoId = null;
+    }
 
     protected function camposQuery()
     {
@@ -418,6 +476,7 @@ class CamposManager extends Component
         $this->editandoId     = $campo->id;
         $this->editNome       = $campo->nome;
         $this->editTipo       = $campo->tipo;
+        $this->editTipoOriginal = $campo->tipo;
         $this->editNecessario = $campo->necessario;
         $this->editOpcoes     = $campo->opcoes_json ? implode(', ', $campo->opcoes_json) : '';
         $this->editReferenciaModuloId = $campo->referencia_modulo_id;
@@ -435,6 +494,37 @@ class CamposManager extends Component
     public function cancelarEdicao(): void
     {
         $this->editandoId = null;
+    }
+
+    /**
+     * Quantos itens de catálogo (ou fichas, se módulo=ficha) já têm valor
+     * preenchido no campo sendo editado -- 0 sempre que o tipo escolhido
+     * no <select> ainda é o mesmo original (trocar nome/obrigatório/etc.
+     * não afeta valor nenhum já salvo -- ConteudoController::
+     * montarDataJson() sempre chaveia pelo ID do campo, nunca pelo nome).
+     *
+     * Usado só pra AVISAR da consequência antes de salvar (ver
+     * salvarEdicao() e o wire:confirm condicional no blade) -- nunca
+     * BLOQUEIA a troca de tipo, só informa. O valor em si não é apagado
+     * na hora: ele fica órfão (guardado com o formato do tipo ANTIGO,
+     * ex. um float onde agora se espera uma string de lista) até alguém
+     * abrir e salvar aquele item/ficha de novo -- aí que o formulário,
+     * não conseguindo reconhecer o valor antigo no tipo novo, manda um
+     * valor vazio no lugar dele, sobrescrevendo o que existia.
+     */
+    public function dadosAfetadosPelaTrocaDeTipo(): int
+    {
+        if ($this->editandoId === null || $this->editTipo === $this->editTipoOriginal) {
+            return 0;
+        }
+
+        if ($this->modulo->ehCatalogo()) {
+            return ModuloConteudo::where('modulo_id', $this->modulo->id)
+                ->whereNotNull("data_json->{$this->editandoId}")
+                ->count();
+        }
+
+        return FichaCampo::where('campo_id', $this->editandoId)->whereNotNull('valor')->count();
     }
 
     public function salvarEdicao(): void
@@ -566,6 +656,10 @@ class CamposManager extends Component
             // campo sendo editado (não pode se combinar com ele mesmo).
             'camposDadoNovo' => $this->camposDadoCandidatos(null),
             'camposDadoEdit' => $this->camposDadoCandidatos($this->editandoId),
+            // 0 sempre que não há troca de tipo em andamento -- ver
+            // dadosAfetadosPelaTrocaDeTipo() (aviso de consequência antes
+            // de salvar, nunca bloqueia a edição).
+            'qtdAfetadaPelaTrocaDeTipo' => $this->dadosAfetadosPelaTrocaDeTipo(),
         ]);
     }
 

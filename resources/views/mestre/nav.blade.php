@@ -60,3 +60,15 @@
     </x-slot:icon>
     Explorar Layouts
 </x-nav-item>
+<x-nav-item route="mestre.estruturas.index" route-pattern="mestre.estruturas.index,mestre.estruturas.create,mestre.estruturas.edit">
+    <x-slot:icon>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="6" width="5" height="8" rx=".5"/><rect x="9" y="2" width="5" height="12" rx=".5"/></svg>
+    </x-slot:icon>
+    Minhas Estruturas
+</x-nav-item>
+<x-nav-item route="mestre.estruturas.explorar">
+    <x-slot:icon>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="5"/><path d="M10.8 10.8L14 14"/></svg>
+    </x-slot:icon>
+    Explorar Estruturas
+</x-nav-item>

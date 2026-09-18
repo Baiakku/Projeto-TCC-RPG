@@ -2576,6 +2576,1117 @@ visão.
 
 ---
 
+## 2026-09-17 -- Mostrar quantas casas o token andou durante o arraste
+
+Usuário pediu um indicador de distância enquanto arrasta um token --
+mesma necessidade prática de "quantos quadrados eu andei" que jogadores
+de mesa costumam contar na mão.
+
+**Reaproveitado 100% o `formatarTamanho()` que a régua já tinha** (ver
+entrada "Cone menos largo..." acima) -- mesma formatação "N quadrados"/
+"N hexágonos"/"N m" conforme `grid_tipo` da mesa, sem duplicar lógica
+nenhuma. A única peça nova é saber de ONDE o token partiu: `iniciarArraste()`
+ganhou 2 parâmetros (`worldX`, `worldY` -- posição de mundo salva do
+token, injetada pelo Blade igual `{{ $token->pos_x }}`/`{{ $token->pos_y }}`
+já eram passados pra `estiloToken()`), guardados em
+`arrasteInicioMundo`. Um novo método `distanciaArrasteAtual()` mede a
+distância euclidiana em unidades de mundo entre essa posição inicial e
+a posição ATUAL do arraste (`posicoesLocais[arrastando]`, já existente)
+-- e um `<template x-if>` novo (não `x-show`, aprendendo do bug já
+documentado de `x-show`+`:style` no mesmo elemento) mostra essa
+distância formatada, ancorado embaixo do token, só enquanto
+`arrastando !== null` e o arraste já andou de verdade (não um clique
+parado).
+
+**Decisão de design:** distância em linha reta (mesmo critério que a
+régua já usa pra círculo/linha/cone), não "número de passos de grade"
+com alguma regra de diagonal específica de sistema -- generalizaria mal
+entre sistemas d20 diferentes (5e conta diagonal como 1 passo, outras
+edições/sistemas contam diferente); reta é a mesma aproximação já
+aceita e testada na régua.
+
+**Verificação:** `php artisan test` -- 395 passed (1040 assertions),
+sem teste novo (mudança pura de JS/Alpine no cliente, nenhum método
+Livewire tocado). Testado com Playwright: arrastar um token 3 casas
+mostra "3 quadrados" ao vivo; um arraste diagonal de 3+4 mostra "5
+quadrados" (triângulo 3-4-5, confirma a distância euclidiana calculada
+certa); rótulo some assim que solta o token.
+
+---
+
+## 2026-09-17 -- Linha de rastro do arraste + confirmação da rotulagem hexagonal
+
+Usuário pediu, em cima do indicador de distância acima: (1) uma linha
+ligando de onde o token estava pra onde ele está indo durante o
+arraste, pra dar noção visual de onde começou a andar; (2) confirmar
+que o rótulo escreve "hexágonos" (não "quadrados") numa mesa hexagonal
+-- essa parte já tinha sido implementada junto do indicador de
+distância (mesmo `formatarTamanho()` compartilhado com a régua), mas
+nunca tinha sido verificada visualmente numa mesa hexagonal de
+verdade, só numa quadrada.
+
+**Linha de rastro:** reaproveita `estiloParede()` (mesma barrinha fina
+rotacionada que já desenha parede e a régua tipo "linha") ligando
+`arrasteInicioMundo` (posição salva de onde o token partiu, guardada na
+entrada anterior) até `posicoesLocais[arrastando]` (posição ao vivo do
+arraste). `<template x-if>` com a MESMA condição do rótulo de
+distância (`distanciaArrasteAtual() !== null`) -- aparece e some
+exatamente junto, sem estado novo nenhum. Cor `bg-accent/50`,
+translúcida, z-[9] (acima da névoa/régua, abaixo do próprio token) pra
+não competir visualmente com nada mais na mesa.
+
+**Rotulagem hexagonal confirmada, não um bug novo:** testado de
+verdade com Playwright numa mesa `grid_tipo=hexagonal` -- arraste
+diagonal de mesma distância (3+4, raiz de 4.5) mostrou corretamente
+"4.5 hexágonos", igual ao "4.5 quadrados" já visto na mesa quadrada.
+Não precisou de nenhuma mudança de código -- só a verificação visual
+que faltava.
+
+**Verificação:** `php artisan test` -- 395 passed (1040 assertions),
+sem teste novo (mudança pura de JS/Alpine). Testado com Playwright em
+mesa quadrada E hexagonal: linha de rastro aparece ligando origem até
+o token durante o arraste, some ao soltar junto com o rótulo de
+distância; rótulo confirmado dizendo "hexágonos" na mesa hexagonal.
+
+---
+
+## 2026-09-17 -- Névoa hexagonal fundida em faixas (performance) + limite visual de tamanho da mesa
+
+Usuário reportou que dar zoom out numa mesa hexagonal pra ver mais do
+mapa travava a tela, e pediu de volta a opção de limitar a mesa a uma
+largura/altura (existia antes de a mesa virar um plano infinito,
+removida na migration `2026_09_10_130000_mesa_virtual_infinita.php`).
+Confirmado com o usuário antes de implementar (pergunta feita): o
+limite é só uma referência VISUAL -- um contorno marcando onde o mapa
+deveria acabar, sem travar token nem câmera, que continuam podendo
+passar dele (mantém a mesa genuinamente infinita por baixo).
+
+**Causa raiz da trava confirmada:** já era uma limitação DOCUMENTADA e
+aceita (comentário em `celulasFogOcultas()`) -- a grade QUADRADA já
+fundia cada sequência horizontal contígua de células ocultas numa
+`<div>` só ("faixa"), mas a HEXAGONAL nunca ganhou essa otimização,
+desenhando 1 `<div>` por célula oculta sempre. Com zoom bem aberto isso
+vira a mesma explosão de milhares de elementos que motivou a fusão da
+grade quadrada originalmente -- o "aceitável" documentado não se
+sustentou na prática.
+
+**Corrigido -- mesmo algoritmo de fusão da grade quadrada, adaptado pra
+hexágono:** `celulasFogOcultas()` (ramo hexagonal) agora detecta
+sequências contíguas de colunas ocultas em cada linha (mesmo loop
+"abre/fecha faixa quando `oculta` muda de valor" que a grade quadrada
+já usava, só copiado pro contexto de linha hexagonal). Nova função
+`estiloFaixaHexFundida(colInicio, largura, row)` desenha o contorno de
+N hexágonos "pointy-top" grudados na mesma linha como UM polígono só:
+zigue-zague no topo/base (cada hexágono contribui seu vértice de topo +
+superior-direito, que já É o mesmo ponto que o superior-esquerdo do
+próximo -- hexágonos grudados na mesma linha compartilham vértice exato
+onde se tocam) e ponta reta nas duas extremidades. Generaliza a fórmula
+de 6 vértices de 1 hexágono só (`estiloCelulaHexPos`) -- degenera
+exatamente pros mesmos 6 pontos, na mesma ordem, quando a faixa tem
+largura 1 (conferido à mão antes de implementar).
+
+**Limite visual de largura/altura:** nova migration
+`add_largura_altura_a_mesas_virtuais.php` -- `largura`/`altura`
+NULÁVEIS em `mesas_virtuais` (em CÉLULAS, unidade de mundo de sempre --
+diferente do sistema antigo removido, que era percentual 0-100%).
+Painel "Layout" ganhou 2 campos opcionais; `salvarLayout()` grava
+`null` quando vazios/zero (sem limite, comportamento padrão preservado
+pra toda mesa existente). Nova função `estiloLimiteMapa(largura,
+altura)` desenha um retângulo tracejado de `(0,0)` até `(largura,
+altura)` -- mesmo padrão de `estiloParede()`/`pontoTelaParede()` (canto
+absoluto, sem `-translate`, já que é um retângulo alinhado aos eixos).
+Renderizado só quando ambos definidos, `z-[2]` (abaixo de paredes/
+névoa), funciona em qualquer `grid_tipo` inclusive `sem_grid`.
+
+**Verificação:** `php artisan test` -- 398 passed (1047 assertions), 3
+testes novos (`salvarLayout` grava largura/altura; limpa quando vazias;
+mover token muito além do limite continua funcionando normalmente --
+regressão explícita da decisão "só visual", guarda contra alguém
+"consertar" isso sem querer no futuro). Fusão hexagonal é geometria
+pura de cliente, sem teste Pest possível -- verificado com Playwright:
+numa mesa hexagonal com névoa ativa e só 1 célula revelada, zoom no
+mínimo (20%) cobrindo a tela inteira gerou exatamente **68 `<div>`**
+(faixas fundidas, uma delas fundindo 58 hexágonos) em vez de uma
+célula-a-célula que teria sido milhares nesse mesmo viewport -- e o
+resultado visual ficou perfeito em 2 níveis de zoom (100% e 20%), sem
+nenhum buraco nem sobreposição entre faixas vizinhas, com a célula
+revelada aparecendo corretamente em meio às faixas ocultas. Contorno de
+limite (largura=25, altura=15) confirmado visível nos dois zooms, e
+token/câmera continuaram livres de qualquer trava.
+
+---
+
+## 2026-09-17 -- Revelação automática de visão numa mesa hexagonal formava um círculo torto, não regular
+
+Usuário reportou que a revelação automática de névoa (jogador move o
+próprio token, ver entrada "Revelação automática de névoa..." acima)
+não formava um círculo regular numa mesa hexagonal.
+
+**Causa raiz:** `App\Support\LinhaDeVisao::celulasVisiveis()` sempre
+tratava o índice `(x, y)` de uma célula de névoa candidata como um
+quadrado de 1 unidade de mundo (`centro = (x+0.5, y+0.5)`) -- correto
+pra `grid_tipo=quadrado`, mas ERRADO pra `grid_tipo=hexagonal`, onde
+`(x, y)` é o ÍNDICE hexagonal "odd-r" (linha ímpar deslocada meia
+célula, espaçamento vertical `sqrt(3)/2`, não `1.0` -- mesmo esquema de
+`hexIndiceParaMundo()` no Alpine e `MesaVirtual::celulaHexagonal()` no
+PHP). Calcular a distância até o centro ERRADO da célula faz o "círculo"
+de alcance ficar sistematicamente esticado/torto -- pior quanto mais
+longe da origem, porque o erro de altura de linha (quadrado assume 1.0,
+hexágono é ~0.866) acumula célula a célula. O docblock da própria
+classe, escrito na rodada anterior, já estava errado ("mesa_fog_celulas
+trabalha em quadrados... independente do grid_tipo") -- nunca foi
+testado contra uma mesa hexagonal de verdade na rodada em que foi
+criada (só testado com `grid_tipo` padrão, que é `quadrado`).
+
+**Corrigido:** `celulasVisiveis()` ganhou um parâmetro `$gridTipo`
+obrigatório e virou um dispatcher pra 2 métodos protegidos --
+`celulasVisiveisQuadrado()` (lógica antiga, inalterada) e
+`celulasVisiveisHexagonal()` (novo): mesmo range de linhas via
+`ESPACAMENTO_LINHA_HEX`, mesmo deslocamento de coluna por linha ímpar,
+mesmo cálculo de centro que `MesaVirtual::celulaHexagonal()`/
+`hexIndiceParaMundo()` já usam -- agora as 3 implementações (Alpine,
+PHP de posicionamento de token, PHP de linha de visão) concordam entre
+si. `MesaVirtualBoard::revelarVisaoDoToken()` passa `$mesa->grid_tipo`
+adiante.
+
+**Verificação:** `php artisan test` -- 403 passed (1054 assertions), 5
+testes novos: 4 em `LinhaDeVisaoTest.php` testando o ramo hexagonal
+isoladamente (destaque: um teste que só passa calculando o centro
+hexagonal de verdade -- com raio 2.8, uma célula a distância real
+`sqrt(7)≈2.6458` fica DENTRO, mas a mesma célula tratada como quadrado
+teria distância `2.9226`, FORA -- prova direta de que o bug antigo
+teria falhado nesse teste) e 1 em `SessoesCampanhaTest.php` confirmando
+que `moverToken()` liga tudo certo numa mesa hexagonal de verdade.
+Verificado também medindo direto no banco: mesa hexagonal, jogador move
+o token, todas as 241 células reveladas ficam entre distância 0 e
+EXATAMENTE 8.0 (o raio configurado) quando medidas com a posição
+hexagonal real -- nenhuma além do raio, confirmando círculo perfeito.
+Print conferido (visão do mestre, com contraste melhor) mostrando um
+círculo/octógono hexagonal genuinamente regular e simétrico ao redor do
+token, sem esticamento nem serrilhado.
+
+---
+
+## 2026-09-17 -- Botão direito do mouse move a câmera mesmo com uma ferramenta selecionada
+
+Usuário pediu: com uma ferramenta ativa (Régua, Desenhar, Paredes,
+Névoa), o botão ESQUERDO do mouse fica ocupado desenhando -- pediu uma
+forma de mover a câmera sem precisar desmarcar a ferramenta toda vez.
+
+**Corrigido:** o dispatcher de `@mousedown` do viewport ganhou uma
+checagem `$event.button === 2` (botão direito) NA FRENTE de toda a
+cadeia de ferramentas -- se for o botão direito, chama
+`iniciarPanCamera($event)` direto, ignorando `editandoParedes`/
+`editandoFog`/`desenhoFerramenta` por completo (a ferramenta continua
+selecionada depois, só não é acionada por esse clique).
+`iniciarPanCamera()` já tinha a única guarda que importa aqui (`if
+(this.arrastando !== null) return` -- não interrompe um token sendo
+arrastado), então não precisou de nenhuma mudança nela. Também
+adicionado `@contextmenu.prevent` no viewport -- sem isso, o menu
+nativo do navegador (Voltar/Recarregar/Inspecionar) apareceria por cima
+da mesa toda vez que o botão direito fosse solto.
+
+**Decisão de design:** botão direito move a câmera SEMPRE, não só
+quando uma ferramenta está ativa -- mais simples de explicar ("botão
+direito sempre move a câmera") do que uma regra condicional, e não
+conflita com nada (botão esquerdo continua fazendo exatamente o que já
+fazia em todos os modos).
+
+**Verificação:** `php artisan test` -- 403 passed (1054 assertions),
+sem teste novo (mudança pura de Alpine/JS, nenhum estado ou método
+Livewire novo). Testado com Playwright: ferramenta "Círculo" da régua
+selecionada, arraste com o botão DIREITO -- câmera se move
+(`camX`/`camY` mudaram), `desenhoFerramenta` continua `'circulo'`
+depois (não foi desmarcada), e ZERO desenhos foram criados no banco
+(confirmando que o botão direito não acionou a ferramenta por engano).
+Print conferido sem menu de contexto nenhum aparecendo.
+
+---
+
+## 2026-09-17 -- Parede tipo "porta" -- jogador abre se estiver perto, mestre a qualquer momento
+
+Usuário pediu um tipo especial de parede que funciona como porta:
+bloqueia visão igual parede comum enquanto fechada, mas pode ser
+aberta -- pelo mestre a qualquer momento, ou pelo jogador só se o
+token dele estiver perto.
+
+**Banco:** nova migration `add_porta_a_mesa_paredes.php` -- `eh_porta`/
+`aberta` (boolean, default false) em `mesa_paredes`. `aberta` só
+importa quando `eh_porta=true`; parede comum sempre fica com os dois
+em false. Aproveitado pra corrigir o docblock de `MesaParede`, que
+desde a rodada da revelação automática de visão dizia (errado) "não
+bloqueia line-of-sight" -- toda parede JÁ bloqueia desde aquela
+feature; porta é a exceção que pode desligar.
+
+**Criar uma porta:** painel "Paredes" ganhou um toggle "Parede"/"Porta"
+(mesmo padrão visual dos pincéis da Névoa), controlando uma nova prop
+`desenhandoComoPorta`; `criarParede()` grava `eh_porta` conforme esse
+toggle. A prévia do arraste muda de cor (dourado vs. ember) igual a
+prévia do retângulo de névoa já muda com `$wire.fogPincel`.
+
+**Abrir/fechar:** novo método `alternarPorta()` -- mestre sempre pode;
+jogador só se algum token que ele controla estiver a até
+`ALCANCE_PORTA_JOGADOR` (1.5 unidades -- cobre adjacência reta/
+diagonal num grid quadrado e célula vizinha num hexagonal) do
+segmento da porta, verificado com uma nova função pública
+`LinhaDeVisao::distanciaPontoSegmento()` (mesma fórmula clássica que já
+existia em JS pra régua tipo "linha", portada pra PHP e exposta como
+método reutilizável). `revelarVisaoDoToken()` passou a excluir portas
+abertas da lista de bloqueios antes de chamar `LinhaDeVisao::
+celulasVisiveis()`.
+
+**Renderização:** `$paredesJson` virou array ASSOCIATIVO (era
+posicional `[$id,$x1,...]`) -- mais claro agora que ganhou `ehPorta`/
+`aberta`; as 2 únicas `x-for` que liam posicionalmente foram
+atualizadas. Parede comum continua dourada; porta fechada fica ember
+sólida, aberta vira contorno tracejado (mesmo `<div>`, só troca de
+classe Tailwind conforme o estado -- nenhuma mudança na geometria de
+`estiloParede()`). Novo botão "Abrir"/"Fechar" no meio do segmento,
+SEMPRE visível quando é porta (diferente do marcador de excluir, que só
+aparece com o painel Paredes aberto -- jogador nunca tem esse painel),
+`z-[4]` (abaixo da névoa, some pra jogador em célula não revelada,
+igual a parede em si). Sem checagem de distância no cliente pro
+jogador -- clique sempre manda pro servidor, que rejeita se não fizer
+sentido; mesma tolerância já aceita em `moverToken()`.
+
+**Achado durante a verificação (bug real, corrigido antes de
+terminar):** o botão de abrir/fechar e o marcador de excluir parede
+(mestre, painel aberto) ficavam exatamente sobrepostos -- os dois
+ancoram no mesmo ponto médio do segmento (`estiloPontoParede()`).
+Corrigido com um `translate-y-3` extra só no botão de porta, deslocando
+ele pra baixo do marcador circular de excluir.
+
+**Verificação:** `php artisan test` -- 412 passed (1071 assertions), 6
+testes novos em `SessoesCampanhaTest.php` (mestre cria porta via
+`desenhandoComoPorta`; mestre abre/fecha a qualquer momento; jogador
+perto abre; jogador longe não consegue -- estado não muda; alternar
+parede comum é rejeitado 422; porta aberta não bloqueia visão automática,
+fechada continua bloqueando) e 3 em `LinhaDeVisaoTest.php` pra
+`distanciaPontoSegmento()` (sobre o segmento = 0, ao lado = distância
+perpendicular, além de uma ponta = distância até a ponta, não reta
+infinita). Testado com Playwright: porta desenhada com cor distinta de
+parede comum quando fechada; mestre abre de qualquer distância --
+confirmado no banco e, após um reload, visualmente com contorno
+tracejado e botão trocando pra "Fechar" (mesmo atraso de renderização
+já documentado em rodadas anteriores -- o clique em si funciona
+imediatamente no servidor, só a atualização visual às vezes espera o
+próximo evento reativo ou um reload); jogador com token perto abre a
+porta com sucesso (confirmado no banco); jogador longe tentando abrir
+resulta no mesmo comportamento padrão do Livewire pra uma ação barrada
+(403) que `moverToken()` já tinha -- não foi criado tratamento novo
+pra isso, mesma tolerância já aceita.
+
+---
+
+## 2026-09-17 -- Ferramenta "Borracha" no Desenhar + rastro/rótulo do arraste escondidos atrás de token grande
+
+Duas queixas do usuário sobre features desta mesma rodada:
+
+1. No traço livre ("Desenhar"), o rótulo com nome de quem desenhou + um
+   "×" pra apagar ficava incômodo boiando em cima do próprio traço.
+   Usuário pediu uma ferramenta de borracha no lugar.
+2. Numa mesa hexagonal, arrastando um token grande (ex: tamanho 4), a
+   linha de rastro do arraste (adicionada numa rodada anterior, ver
+   "Linha de rastro do arraste..." acima) parecia começar na BORDA do
+   token em vez do centro, e o rótulo "N casas" ficava escondido.
+
+**Causa raiz do item 2 (não era um bug de posição, era de z-index):**
+o rastro (`z-[9]`) e o rótulo (`z-[11]` mas só com um offset FIXO de
+`translate-y-6`) foram desenhados numa rodada em que só se testou com
+tokens pequenos (tamanho 1). O ponto de ancoragem (`arrasteInicioMundo`
+= `pos_x`/`pos_y` do token, igual ao centro usado por `estiloToken()`)
+sempre esteve certo -- o problema é que um token grande (`multiplicador`
+2/3/4 em `estiloToken()`) desenha um círculo BEM maior, que:
+- fica ACIMA do rastro no z-index (token é `z-10`, chegando a `z-20`
+  no hover -- que acontece o tempo todo durante o arraste, já que o
+  cursor segue o próprio token), escondendo o trecho inicial da linha
+  atrás do próprio disco do token;
+- não deixa espaço suficiente pro deslocamento fixo de 24px do rótulo,
+  que sobra colado/atrás do próprio círculo.
+
+**Correção:** nova função `raioTokenPx(tamanho)` no x-data (mesma conta
+de `base`/`tamanho` que `estiloToken()` já usa) calcula o raio em
+pixels do token na escala atual. O rastro e o rótulo agora usam
+`z-[25]` (acima de qualquer z-index que o token alcança) e o rótulo
+troca o `translate-y-6` fixo por um `margin-top` calculado
+(`raioTokenPx(arrastandoTamanho) + 8px`), então a distância sempre
+limpa a borda do token, seja ele tamanho 1 ou 4. Ver
+[mesa-virtual-board.blade.php](../resources/views/livewire/mesa-virtual-board.blade.php).
+
+**Ferramenta Borracha (item 1):** o painel "Desenhar" ganhou 2
+sub-ferramentas -- "Pincel" (o antigo comportamento, `desenhoFerramenta
+= 'livre'`) e "Borracha" (`desenhoFerramenta = 'borracha'`), no mesmo
+padrão visual da Régua. O rótulo (nome do autor + "×") foi REMOVIDO só
+para traços `tipo=livre` -- as formas de régua (linha/cone/círculo)
+mantiveram o rótulo normal, porque ali ele também mostra a contagem de
+"atingidos", informação que não faz sentido tirar.
+
+A borracha reaproveita todo o pipeline existente
+(`iniciarDesenhoForma`/`atualizarDesenhoForma`/`finalizarDesenhoForma`)
+em vez de criar um caminho novo: com `ferramenta==='borracha'`, cada
+mousedown/mousemove chama uma nova função `tentarApagarEm(x, y)`, que
+apaga o traço `livre` INTEIRO que o cursor tocar (não recorta um
+pedaço do traço -- exigiria editar o array de pontos salvo, bem mais
+complexo pra um ganho que o usuário não pediu). `finalizarDesenhoForma`
+não precisou de nenhum branch novo: como `'borracha'` não bate em
+nenhum `else if` existente, `dados` continua `null` e a função só
+limpa o estado, sem criar nada.
+
+`tentarApagarEm` só tenta apagar (chama `$wire.call('removerDesenho',
+...)`) um traço que o usuário TEM permissão de apagar -- reaproveita a
+mesma regra do servidor (`autor_user_id === Auth::id() || papel ===
+'mestre'`, já coberta por testes em `removerDesenho()`), verificada no
+cliente com 2 constantes novas no x-data (`meuUserId`, `souMestre`,
+ambas fixas por sessão, preenchidas uma vez a partir de Blade). Sem
+essa checagem, arrastar a borracha por cima do traço de outra pessoa
+dispararia uma rejeição 403 a cada evento de mousemove -- pior que o
+"clique isolado barrado" já tolerado em outras features, porque aqui
+seriam VÁRIAS rejeições por segundo durante o arraste.
+
+**Verificação:** `php artisan test` -- 412 passed (1071 assertions,
+sem teste novo em PHP -- mudança inteira ficou no Blade/Alpine, a
+autorização de `removerDesenho()` já estava coberta). Playwright: token
+tamanho 4 arrastado numa mesa hexagonal -- rastro cruza visivelmente
+por cima do disco do token (antes ficava escondido) e o rótulo
+"N hexágonos" aparece limpo, abaixo da borda do token; traço livre
+desenhado sem nenhum "×"/nome flutuando; ferramenta Borracha arrastada
+sobre o traço remove ele (confirmado ausente no DOM E na tabela
+`mesa_desenhos` depois, repetido 3x pra garantir que não era
+coincidência). Detalhe encontrado SÓ no script de teste, não no app:
+trocar de "Pincel" pra "Borracha" muda a altura do painel (esconde o
+toggle "Some sozinho"/"Manter marcado", que não faz sentido pra
+borracha), deslocando a mesa ~40px na tela -- o script inicial reusava
+coordenadas de página antigas e por isso errava o alvo; corrigido
+recalculando a posição a cada troca de ferramenta. Não é um bug do
+app, só do script de verificação.
+
+---
+
+## 2026-09-17 -- Parede tipo "janela" -- nunca bloqueia visão
+
+Usuário perguntou se seria viável um tipo de parede "janela", como
+extensão natural da porta (rodada anterior, ver "Parede tipo
+'porta'..." acima). Diferente da porta, janela não tem estado
+aberta/fechada -- nasce e fica pra sempre transparente pra linha de
+visão, só visualmente distinta de uma parede comum no mapa (nenhuma
+parede bloqueia MOVIMENTO neste projeto, só visão -- então "janela"
+aqui é só "nunca bloqueia visão", não precisa de nenhuma lógica de
+colisão que não existia antes).
+
+**Banco:** nova migration `add_janela_a_mesa_paredes.php` -- `eh_janela`
+(boolean, default false) em `mesa_paredes`, mutuamente exclusiva com
+`eh_porta` (garantido pela UI que cria o segmento, não por constraint
+de banco). `MesaParede::$fillable`/`casts()` e o docblock atualizados.
+
+**Criar uma janela:** painel "Paredes" ganhou um 3º botão (Parede/
+Porta/Janela). `revelarVisaoDoToken()` passou a excluir TANTO porta
+aberta QUANTO qualquer janela da lista de bloqueios antes de chamar
+`LinhaDeVisao::celulasVisiveis()`. `alternarPorta()` numa janela
+continua rejeitando com 422 (mesma checagem `abort_unless($parede->
+eh_porta, ...)` de antes -- não precisou de nenhuma mudança, já que
+janela nunca tem `eh_porta=true`).
+
+**Renderização:** `$paredesJson` ganhou `ehJanela`; parede comum
+continua dourada, porta como já era, janela vira um traço azulado
+(cor `lore` do tema) tracejado -- sempre no mesmo estilo, sem variação
+de estado (diferente da porta, que muda de cor conforme aberta/
+fechada). Sem botão de interação nenhum (diferente do botão Abrir/
+Fechar da porta): não há nada pra clicar numa janela, ela só existe.
+
+**Bug real encontrado testando esta feature (corrigido antes de
+terminar):** os 3 botões do painel (Parede/Porta/Janela) inicialmente
+mudavam de tipo com `wire:click="$set('desenhandoComoPorta', x);
+$set('desenhandoComoJanela', y)"` -- 2 chamadas de `$set()` encadeadas
+com `;` no mesmo `wire:click`. Na prática, a SEGUNDA chamada da cadeia
+nem sempre tinha efeito: voltar de "Janela" pra "Parede" deixava
+`desenhandoComoJanela` "grudado" em `true`, e a próxima parede
+desenhada saía como janela por engano, mesmo com o botão "Parede"
+selecionado. Corrigido trocando os 3 botões por um método único,
+`selecionarTipoDeParede(string $tipo)`, que sempre liga exatamente 1
+dos 2 flags e desliga o outro -- mais robusto que confiar em múltiplas
+chamadas encadeadas de `$set()` num só `wire:click`.
+
+**Verificação:** `php artisan test` -- 416 passed (1081 assertions), 4
+testes novos em `SessoesCampanhaTest.php` (mestre cria janela via
+`desenhandoComoJanela`; janela nunca bloqueia a revelação automática de
+visão, sem precisar de `alternarPorta`; `alternarPorta` numa janela é
+rejeitado com 422; `selecionarTipoDeParede` alterna entre os 3 tipos
+sem deixar 2 flags ligados juntos -- teste que teria pego o bug do
+`$set()` encadeado se já existisse antes). Playwright: as 3 paredes
+(comum/porta/janela) desenhadas lado a lado mostram cores/estilos
+distintos na mesma tela -- achado e confirmado o bug do `$set()`
+encadeado justamente aqui (a 2ª parede desenhada, que devia ser comum,
+saía com `eh_janela=1` no banco), e confirmado corrigido depois
+(3 paredes com os 3 tipos corretos no banco).
+
+---
+
+## 2026-09-17 -- Estruturas -- pedaços de mapa reutilizáveis, carimbados num ponto da mesa
+
+Usuário pediu uma "aba de estruturas": paredes/portas prontas, feitas
+uma vez, pra puxar/carimbar em qualquer mesa depois -- diferente de
+`MesaLayout` ("Carregar Mapa"), que troca o mapa INTEIRO (fundo, grade,
+TODAS as paredes, salas de névoa) de uma vez, uma Estrutura é só um
+punhadinho de segmentos ADICIONADO num ponto escolhido, sem apagar nada
+do que já existe, e pode ser usada várias vezes (inclusive na mesma
+mesa). Perguntado ao usuário como preferia criar uma estrutura nova
+(editor em branco dedicado vs. selecionar/laçar paredes já desenhadas
+numa mesa em sessão) e se deveria ser compartilhável desde já -- optou
+por editor em branco dedicado + compartilhável desde o início (mesmo
+padrão de "Explorar Layouts" que `MesaLayout` já tinha).
+
+**Por que um sistema PARALELO a `MesaLayout`, não uma extensão dele:**
+`MesaLayout`/`LayoutEditor` já são exatamente o "editor em branco
+dedicado" que o usuário pediu -- mas carregam fundo de imagem e salas
+de névoa, que não fazem sentido pra um pedacinho de mapa solto, e a
+única operação que `MesaLayout` sabe fazer numa mesa de sessão é
+SUBSTITUIR tudo (`carregarLayoutSalvo()`). Misturar os dois conceitos
+(mapa completo vs. fragmento aditivo) no mesmo modelo/UI confundiria
+"Explorar Layouts" com "Explorar Estruturas" mostrando coisas com
+propósitos bem diferentes juntas. Optado por duplicar o ESQUELETO
+(Controller/Editor/rotas/views, o `LayoutController`/`LayoutEditor` já
+eram um blueprint pronto) com um modelo de dados novo e mais simples.
+
+**Banco:** 2 tabelas novas, mesmo padrão de `mesa_layouts`/
+`mesa_layout_paredes`: `estruturas` (mestre_id, nome, descricao,
+grid_tipo, publico) e `estrutura_paredes` (estrutura_id, x1..y2,
+eh_porta, eh_janela -- coordenadas RELATIVAS a uma origem (0,0); sem
+`aberta`, que é estado de jogo em andamento, não faz parte do molde
+salvo -- uma porta carimbada sempre nasce fechada). `App\Models\
+Estrutura`/`EstruturaParede` espelham `MesaLayout`/`MesaLayoutParede`;
+`Mestre::estruturas()` novo, ao lado de `mesaLayouts()`.
+
+**CRUD solto (fora de sessão):** `Mestre\EstruturaController` (index/
+explorar/create/store/edit/destroy) + rotas `mestre.estruturas.*` +
+views `mestre/estruturas/*.blade.php` -- cópia quase 1:1 de
+`LayoutController`/`mestre/layouts/*.blade.php`, trocando "layout" por
+"estrutura" e removendo tudo relacionado a imagem de fundo. Nav ganhou
+"Minhas Estruturas"/"Explorar Estruturas" ao lado de "Meus Layouts"/
+"Explorar Layouts".
+
+**`EstruturaEditor`** (`app/Livewire/Mestre/EstruturaEditor.php` +
+`livewire/mestre/estrutura-editor.blade.php`) -- versão AINDA mais
+simples que `LayoutEditor`: sem upload de fundo, sem ferramenta "sala"
+(`celulasSelecionadas`/grupos). A parte de desenhar parede foi PORTADA
+de `mesa-virtual-board.blade.php` (não do `LayoutEditor`, que usa só
+`Math.round()` cru pras pontas) -- incluindo `verticeHexMaisProximo()`/
+`pontoParedeGenerico()`, pra uma estrutura desenhada com grade
+hexagonal encaixar direito nos vértices do hexágono, não no canto de um
+quadrado inexistente. Ganhou o mesmo toggle Parede/Porta/Janela de 3
+botões que `MesaVirtualBoard` tem, com `selecionarTipoDeParede()`
+idêntico (ver função abaixo).
+
+**Carimbar numa mesa de sessão** -- `MesaVirtualBoard::
+posicionarEstrutura(estruturaId, px, py)`: carrega a Estrutura (própria
+OU pública de outro mestre, mesma checagem `where(mestre_id=X OR
+publico=true)->findOrFail()` que `carregarLayoutSalvo()` já usa) e
+cria 1 `MesaParede` NOVO por segmento dela, cada um deslocado por
+`(px, py)` -- x1+px, y1+py, x2+px, y2+py -- preservando eh_porta/
+eh_janela (sempre com `aberta=false` de fábrica). NUNCA apaga nada;
+pode ser chamado várias vezes (inclusive com a mesma estrutura), cada
+carimbo é 100% aditivo.
+
+**UI de carimbar:** novo botão "Estruturas" (ao lado de "Carregar
+Mapa") abre um painel listando "Minhas estruturas"/"Comunidade" (mesmo
+formato do painel "Carregar Mapa"); clicar "Selecionar" numa delas
+ARMA a estrutura -- um novo estado 100% client-side no Alpine
+(`estruturaArmada = { id, nome, paredes: [...] }`, o array de segmentos
+relativos já vem embutido no botão via `json_encode`, sem round-trip
+nenhum) -- e fecha o painel de navegação, trocando por uma barra
+"Clique na mesa pra carimbar '{nome}' -- Cancelar". Enquanto armada, o
+mousedown/touchstart do tabuleiro ganhou a prioridade MAIS ALTA (antes
+até de parede/névoa/régua): um único clique (não precisa arrastar)
+calcula o ponto de mundo, encaixa no `pontoParedeGenerico()` (mesmo
+encaixe de uma ponta de parede normal) e chama `$wire.posicionarEstrutura()`.
+
+**Prévia fantasma:** `mover()` (o handler de `@mousemove.window`, que já
+roda em toda a página) passou a atualizar `estruturaHoverMundo` sempre
+que há uma estrutura armada, MESMO sem nenhum botão do mouse
+pressionado (só rastreando o cursor) -- um novo `<template x-for>`
+desenha cada segmento relativo da estrutura armada deslocado por esse
+ponto, com opacidade reduzida, dando a mesma sensação de "objeto
+fantasma seguindo o cursor" de jogos de construção, antes de confirmar
+o clique.
+
+**Bug real encontrado testando esta feature (corrigido antes de
+terminar):** o botão "Selecionar" injetava o nome da estrutura no
+`@click` do Alpine com `{!! json_encode(...) !!}` (RAW, sem escapar) em
+vez de `{{ json_encode(...) }}` -- diferente de `paredesJson`/
+`tokensPosJson`/etc., que sempre usam a forma escapada. `json_encode()`
+gera aspas duplas literais na string; sem o escape do Blade
+(`htmlspecialchars` vira `&quot;`), essas aspas fecham o atributo
+`@click="..."` no meio (mesmo tipo de acidente já documentado várias
+vezes nesta rodada pra comentários dentro de `x-data`, só que aqui foi
+num atributo comum, fora do x-data) -- o resto da expressão JS
+(`, paredes: [...] }; $wire.set(...)`) vazava como HTML solto no botão,
+e o Alpine falhava com "Unexpected token '}'" ao tentar avaliar o
+`@click` truncado. Corrigido trocando pra `{{ }}` nos dois lugares
+(painel "Minhas estruturas" e "Comunidade").
+
+**Verificação:** `php artisan test` -- 430 passed (1130 assertions),
+14 testes novos (`EstruturaTest.php`: CRUD completo, autorização,
+editor desenha os 3 tipos de segmento, `explorar` respeita público/
+privado; `SessoesCampanhaTest.php`: `posicionarEstrutura` desloca cada
+segmento corretamente e preserva porta/janela, funciona com estrutura
+pública de outro mestre, rejeita (`ModelNotFoundException`) estrutura
+privada de outro mestre, jogador não pode carimbar, carimbar a mesma
+estrutura 2x soma em vez de substituir). Playwright: criada uma
+estrutura com os 3 tipos de segmento (parede/porta/janela) num editor
+em branco quadriculado; painel "Estruturas" na mesa de uma sessão lista
+a estrutura com a contagem certa de segmentos; prévia fantasma
+acompanha o cursor corretamente; clique confirma o carimbo -- os 3
+segmentos aparecem no banco com as coordenadas certas (deslocadas pelo
+ponto clicado) e os tipos preservados; a exibição na tela sofreu o
+mesmo atraso de renderização já documentado várias vezes nesta rodada
+pra listas recém-atualizadas (dado sempre correto no banco desde o
+primeiro instante, tela às vezes só atualiza no próximo evento reativo
+ou reload -- confirmado com um reload da página, mostrando os 3
+segmentos com as cores/estilos certos, incluindo o botão "Abrir" da
+porta).
+
+**Fora de escopo desta rodada:** editar uma estrutura JÁ carimbada
+(virou parede normal da mesa, sem vínculo nenhum de volta pra
+Estrutura de origem -- editar/mover depois é feito segmento por
+segmento, igual qualquer outra parede); rotação/espelhamento ao
+carimbar (sempre na orientação original); apagar uma estrutura não
+afeta cópias já carimbadas em mesas (sem referência entre elas depois
+do carimbo).
+
+---
+
+## 2026-09-17 -- Abrir porta como jogador não atualizava a revelação de visão na hora
+
+Usuário reportou: jogador abre uma porta perto do token dele, mas o que
+fica visível do outro lado só aparecia depois de mover o token de novo.
+Causa: `revelarVisaoDoToken()` (rodada anterior, ver "Revelação
+automática de névoa..." acima) só era chamada dentro de `moverToken()`
+-- `alternarPorta()` só atualizava o campo `aberta` da parede e avisava
+o cliente pra redesenhar a parede, sem recalcular NADA de névoa. Abrir
+a porta remove um bloqueio de visão exatamente como se o jogador tivesse
+"andado" até enxergar mais longe, então devia disparar a mesma
+revelação.
+
+**Correção:** `alternarPorta()` agora, quando é o PRÓPRIO jogador quem
+abre a porta (não o mestre -- ver abaixo por quê) e a mesa tem
+`fog_ativo` com grid (mesmo guard que `moverToken()` já usa), chama
+`revelarVisaoDoToken()` pra cada token que esse jogador controla, a
+partir da posição ATUAL dele -- sem precisar mover nada. Reaproveita o
+método inteiro sem nenhuma mudança nele: como o campo `aberta` já foi
+salvo ANTES dessa chamada, `LinhaDeVisao::celulasVisiveis()` já calcula
+sem considerar essa porta como bloqueio, exatamente como esperado.
+
+**Por que só quando o JOGADOR abre (não o mestre):** o pedido foi
+específico ("quando o JOGADOR abre uma porta") e é o único caso em que
+dá pra saber com certeza qual token estava perto o bastante da porta
+pra ter disparado a ação (`jogadorPertoDaPorta()` já tinha achado esse
+token pra autorizar a abertura). O mestre pode abrir de QUALQUER lugar
+do mapa, sem token nenhum necessariamente perto -- não faria sentido
+"revelar" a partir de uma posição arbitrária. Mesma linha de
+`moverToken()`, que também só revela quando quem move é jogador.
+
+**Fechar de novo não esconde nada:** `revelarVisaoDoToken()` só
+ADICIONA célula em `mesa_fog_celulas` (nunca remove) -- fechar a porta
+depois de abrir não desfaz a revelação, mesmo comportamento de sempre
+(uma vez visto, o jogador "lembra" do lugar até o mestre ocultar de
+novo manualmente pelo pincel "Ocultar").
+
+**Verificação:** `php artisan test` -- 433 passed (1138 assertions), 3
+testes novos em `SessoesCampanhaTest.php` (abrir a porta já revela a
+célula do outro lado SEM chamar `moverToken` depois; fechar de novo não
+esconde o que já foi revelado; mestre abrindo a mesma porta NÃO
+dispara revelação nenhuma, já que não há um token de jogador
+necessariamente envolvido). Playwright: mesa com névoa ativa, jogador
+com token a 0.5 unidade de uma porta fechada, área além dela (bem fora
+do alcance revelado) -- antes de abrir, tudo preto além do próprio
+token; clique em "Abrir" confirmado no banco (porta `aberta=true` +
+~200 células novas em `mesa_fog_celulas`, incluindo bem além da porta);
+a tela em si sofreu o mesmo atraso de renderização já documentado
+várias vezes nesta rodada pra atualizações reativas (dado sempre
+correto no banco desde o primeiro instante -- confirmado com um reload
+da página, mostrando a névoa já recuada e o botão da porta trocado pra
+"Fechar").
+
+---
+
+## 2026-09-17 -- Visão vazava pela QUINA de uma parede/porta fechada (raio diagonal)
+
+Usuário reportou, testando a feature de porta: fechou a porta, pediu
+pro mestre ocultar de novo a área do outro lado, e mesmo assim o
+jogador conseguia revelar aquela área de novo -- com o token do lado
+de CÁ da porta (fechada), não do lado de lá. Pra investigar sem
+adivinhar, testei `LinhaDeVisao::celulasVisiveis()` isolada com uma
+sala fechada nos 4 lados (só a porta como abertura) e confirmei o
+vazamento -- perguntei ao usuário se a sala dele estava mesmo fechada
+nos 4 lados (não só a porta solta, sem parede nenhuma ao redor) antes
+de seguir, pra não caçar bug de código onde na verdade seria só uma
+sala mal desenhada; confirmou que sim, sala fechada de verdade.
+
+**Causa raiz:** `segmentosSeCruzam()` usa o teste clássico de
+cruzamento de segmentos por orientação de 3 pontos, que considera
+cruzamento só o caso PRÓPRIO -- um ponto tocando exatamente EM CIMA do
+outro segmento (incluindo bem na ponta dele) contava como "não
+bloqueado" (documentado no código como simplificação aceita, igual
+outras simplificações já existentes no projeto). Só que isso importa
+de verdade aqui, ao contrário de um cruzamento genérico qualquer: toda
+parede/porta encaixa num canto de coordenada INTEIRA da grade (ver
+`pontoParedeGenerico()` no Alpine), e a origem (token) quase sempre
+fica no CENTRO de uma célula, coordenada MEIO-INTEIRA (ex: 3.5, 1.5).
+Um raio DIAGONAL (deslocamento igual em x e y) entre dois pontos
+meio-inteiros cruza uma linha de grade inteira EXATAMENTE na quina --
+ou seja, na ponta de uma parede, não no meio dela. Reproduzido isolado
+com uma sala 4x4 fechada + porta de 1 célula: 13 células do lado de
+fora apareciam como visíveis com a porta fechada, todas alcançáveis só
+por um raio que roçava exatamente a quina da porta ou de uma parede
+vizinha.
+
+**Correção:** `segmentosSeCruzam()` ganhou os 4 casos degenerados que
+faltavam -- quando um dos 4 pontos tem orientação exatamente zero
+(colinear com o outro segmento), agora checa se esse ponto cai DENTRO
+da caixa delimitadora do segmento (`noSegmento()`, novo método) e, se
+sim, conta como bloqueio também. Pra visão de tabuleiro isso é o
+comportamento certo: uma quina sólida bloqueia, não deixa passar um
+fiozinho de visão por ela. Comparação usa tolerância `1e-9` (não
+igualdade exata de float) por segurança, já que a mesma função também
+é usada pelo cálculo hexagonal (espaçamento `sqrt(3)/2`, irracional).
+
+**Verificação:** `php artisan test` -- 436 passed (1141 assertions), 3
+testes novos em `LinhaDeVisaoTest.php` (sala fechada 4x4 com porta
+fechada não vaza nenhuma célula, nem por raio diagonal na quina -- a
+mesma reprodução isolada do bug; a mesma sala com a porta aberta volta
+a revelar o outro lado, confirmando que a correção não quebrou o caso
+normal; uma parede solta cuja ponta fica exatamente no caminho diagonal
+também bloqueia, versão mínima do bug sem a sala em volta). Suite
+inteira revalidada sem nenhuma regressão -- a mudança só ENDURECE o
+teste de cruzamento (mais casos contam como bloqueio), nunca afrouxa,
+então nenhum teste que dependia de "não bloquear" poderia quebrar por
+engano.
+
+---
+
+## 2026-09-17 -- Auditoria: criação de Sistema e criação de Personagem pelo jogador
+
+Usuário pediu pra revisar (1) se dá pra melhorar o jeito de criar um
+Sistema e (2) se criar personagem na tela do jogador está funcionando
+certo. Investigação encontrou 1 inconsistência de UX (não corrigida,
+precisa de decisão) e 2 bugs reais (corrigidos).
+
+### (1) ~~"Baseado em" na criação de Sistema não faz o que promete~~ Resolvido em 2026-09-18 (ver entrada abaixo)
+
+`criador/sistemas/create.blade.php` mostra, ao escolher um sistema no
+campo "Baseado em": *"Seu sistema vai herdar a estrutura de X como
+ponto de partida"*. Isso é falso -- `SistemaController::store()` só
+grava `sistema_base_id` como uma referência/rótulo (pra mostrar
+"Baseado em: X" depois, ver `explorar-sistemas.blade.php`); NENHUM
+Módulo/Campo é copiado. Confirmado lendo `Sistema::modulos()` (só
+`hasMany` direto, sem merge com o do sistema base) e buscando
+`sistema_base_id` em todo o projeto -- só aparece no Model e no
+Controller, nunca em nenhuma lógica de cópia.
+
+Piora a confusão: existe uma feature DIFERENTE que faz cópia de
+verdade -- `Livewire\Criador\ImportarConteudoModelo` (embutida em
+`criador/sistemas/edit.blade.php`, só aparece quando o sistema ainda
+tem 0 módulos), que importa Módulo+Campo de `App\Support\
+ModelosDeConteudo` (templates ESTÁTICOS embutidos no próprio app, não
+o conteúdo de nenhum sistema de outro criador). Ou seja, hoje existem
+2 caminhos de "começar com uma base", sem relação um com o outro, e um
+deles (o dropdown "Baseado em") promete algo que não entrega.
+
+Apresentado ao usuário como decisão em aberto -- (a) só corrigir o
+texto, ou (b) implementar a cópia de verdade. Usuário escolheu (b) --
+ver entrada "Clonagem de estrutura ao criar Sistema 'Baseado em'"
+abaixo, mesmo dia.
+
+### (2) Criar personagem via campanha com sistema PRIVADO dava 404
+
+`Jogador\FichaController::store()` sempre validava o sistema escolhido
+com `Sistema::publicos()->findOrFail(...)` -- mas um mestre pode
+perfeitamente criar uma campanha usando um sistema PRÓPRIO privado
+(`Mestre\CampanhaController::create()` já permite: público OU sistema
+do próprio criador). A tela "Criar Personagem" (`?campanha_id=X`)
+trava corretamente o `<select>` no sistema da campanha (mesmo privado),
+mas ao enviar o formulário, `store()` rejeitava esse sistema com 404,
+porque não era público -- todo jogador de uma campanha homebrew privada
+ficava incapaz de criar personagem pelo fluxo normal.
+
+**Correção:** `store()` agora resolve a campanha (reconfirmando que o
+jogador participa dela, mesma checagem de antes) ANTES de validar o
+sistema; se o sistema enviado bate exatamente com o da campanha, usa
+ele direto (sem checar `publico`) -- fora desse caso (sem campanha, ou
+sistema que não bate), continua exigindo `Sistema::publicos()` como
+antes. Nenhuma brecha nova: um jogador só ganha acesso ao sistema da
+PRÓPRIA campanha (`$jogador->campanhas()->where('campanhas.id', ...)`
+já garante isso), nunca a um sistema privado arbitrário de outra
+campanha que ele não participa.
+
+**Bug relacionado, mesma tela:** `jogador/personagens/create.blade.php`
+escondia o formulário INTEIRO atrás de "Nenhum sistema público
+disponível ainda" sempre que `$sistemas` (lista de sistemas públicos,
+usada só na escolha LIVRE) vinha vazia -- mesmo vindo de uma campanha
+com sistema já determinado (`$campanha` setado), onde `$sistemas` nem
+importa. Corrigido: a condição de "esconder tudo" agora também exige
+`! $campanha`.
+
+**Verificação:** `php artisan test` -- 438 passed (1150 assertions), 2
+testes novos em `ModuloReferenciaEFichaTest.php` (criar personagem via
+campanha com sistema privado funciona de ponta a ponta -- GET mostra o
+formulário, POST cria a ficha e vincula na campanha; a mesma tela GET
+renderiza o formulário mesmo com ZERO sistemas públicos no banco
+inteiro, contanto que venha de uma campanha).
+
+---
+
+## 2026-09-18 -- Clonagem de estrutura ao criar Sistema "Baseado em"
+
+Usuário pediu explicitamente a opção (b) da auditoria acima: fazer o
+dropdown "Baseado em" cumprir a promessa da tela ("sua estrutura vai
+herdar a estrutura de X") de verdade, copiando Módulo+Campo do sistema
+escolhido pro novo.
+
+**Nova classe `App\Support\ClonadorDeSistema::clonarEstrutura(Sistema
+$base, Sistema $novo)`** -- mesmo espírito de `ModelosDeConteudo::
+importar()` (só ESTRUTURA, nenhum `ModuloConteudo` -- catálogo de
+verdade, tipo uma criatura ou magia específica, é conteúdo autoral de
+cada sistema, não faz sentido herdar só por ter escolhido a mesma
+base), só que lendo de um Sistema de VERDADE em vez de um template
+estático embutido no app.
+
+**Duas passadas, por causa de 3 referências cruzadas em `Campo`**
+(`referencia_modulo_id`, `orcamento_campo_custo_id`,
+`dado_combinado_id` -- todas apontam pra OUTRO Modulo/Campo, possíveis
+só depois que TUDO já foi clonado):
+1. Clona todo Modulo do sistema base, guardando o mapa id-antigo →
+   id-novo.
+2. Clona todo Campo de cada Modulo, com as 3 colunas de referência
+   cruzada zeradas por enquanto (apontariam pra IDs do sistema base,
+   que não existem no novo) -- guarda o mapa id-antigo → id-novo
+   também.
+3. Segunda passada: para cada Campo recém-clonado cujo ORIGINAL tinha
+   alguma dessas 3 referências preenchida, faz um `UPDATE` traduzindo
+   pelo mapa certo (`referencia_modulo_id` pelo mapa de módulos, as
+   outras duas pelo mapa de campos) -- assim um campo tipo "Magias
+   Iniciais" (referência) no sistema clonado aponta pro módulo "magias"
+   CLONADO, não pro original.
+
+**`SistemaController::store()`** chama `clonarEstrutura()` logo após
+criar o Sistema, só quando `sistema_base_id` veio preenchido -- seguro
+porque o Sistema novo está SEMPRE vazio nesse momento (acabou de ser
+criado), sem risco de duplicar ou misturar com nada. Mensagem de
+sucesso passou a informar quantos módulos/campos foram copiados (ex:
+`"...criado com sucesso! 2 módulo(s) e 3 campo(s) copiados de
+"X"."`), ou a mensagem simples de sempre quando o sistema base não
+tinha nenhum módulo. Texto da tela de criação (`"Seu sistema vai
+herdar a estrutura de X..."`) não precisou mudar -- agora é verdade.
+
+**Verificação:** `php artisan test` -- 446 passed (1189 assertions), 8
+testes novos em `ClonadorDeSistemaTest.php` (clona módulo/campo simples
+preservando valores, sem alterar o sistema base; `referencia_modulo_id`
+aponta pro módulo clonado, não pro original; `orcamento_campo_custo_id`
+e `dado_combinado_id` apontam pro campo clonado; nenhum ModuloConteudo
+é copiado, mesmo o sistema base tendo itens de catálogo; clonar de um
+sistema sem nenhum módulo não quebra; e 3 testes de ponta a ponta via
+`POST criador.sistemas.store` -- clona de verdade com "Baseado em"
+preenchido, não clona nada sem ele, mensagem sem contagem quando a base
+está vazia). Playwright: criado um sistema público com 2 módulos
+(`magias`, `classes` com `papel_catalogo=classe`) incluindo um campo
+`tipo=referencia` apontando de "classes" pra "magias"; criado um
+segundo sistema "Baseado em" o primeiro -- mensagem de sucesso mostrou
+"2 módulo(s) e 3 campo(s) copiados"; tela de editar o módulo "classes"
+clonado mostra "Magias Iniciais -- Referência a outro módulo → magias
+(múltiplo)", confirmando que a referência foi traduzida pro módulo
+CLONADO; "Catálogo de Conteúdo" mostrou "0 items cadastrados",
+confirmando que nenhum item foi copiado, só a estrutura.
+
+---
+
+## 2026-09-18 -- Removida a picker "Comece com um Modelo Pronto" (redundante após clonar "Baseado em")
+
+Com `ClonadorDeSistema` (entrada acima) fazendo "Baseado em" clonar
+Módulo+Campo de um Sistema de VERDADE, a picker de templates
+ESTÁTICOS embutidos no app (`Livewire\Criador\ImportarConteudoModelo`,
+só aparecia em `sistemas/edit.blade.php` quando o sistema ainda tinha 0
+módulos) virou uma segunda forma de fazer a mesma coisa -- "começar com
+uma estrutura pronta" -- só que mais limitada (9 categorias fixas
+embutidas no código, sem poder escolher de um sistema publicado por
+outro criador). Usuário pediu pra remover.
+
+**Removido:**
+- Embed `<livewire:criador.importar-conteudo-modelo>` de
+  `sistemas/edit.blade.php`.
+- `App\Livewire\Criador\ImportarConteudoModelo` + sua view
+  (`livewire/criador/importar-conteudo-modelo.blade.php`).
+- `App\Support\ModelosDeConteudo` (as 9 categorias de template
+  estático -- raças, magias, classes, antecedentes, itens, condições,
+  criaturas, perícias, habilidades).
+- `tests/Feature/ImportarConteudoModeloTest.php` e `tests/Feature/
+  ModelosDeConteudoTest.php`.
+
+**Não afetado (verificado antes de remover):**
+`database/seeders/DndSistemaSeeder.php` -- apesar do conteúdo ser
+DELIBERADAMENTE parecido (mesmas 7 categorias), é uma fixture de dev
+independente, sem nenhuma referência a `ModelosDeConteudo` no código;
+continua funcionando normalmente.
+
+**Verificação:** `php artisan test` -- 432 passed (1149 assertions,
+-14 em relação à rodada anterior, exatamente os testes dos 2 arquivos
+removidos -- nenhuma outra regressão). Playwright: tela de editar um
+sistema recém-criado sem nenhum módulo não mostra mais "Comece com um
+Modelo Pronto", layout sem buraco nem espaço sobrando onde a picker
+ficava.
+
+---
+
+## 2026-09-18 -- Aviso de consequência ao trocar o TIPO de um campo já usado
+
+Usuário perguntou se hoje dava pra alterar o cadastro de um módulo
+depois de já ter criado item de catálogo pra ele, e se não desse, se
+dava pra permitir com um aviso da consequência (ex: valor de um campo
+número vira texto e o dado se perde).
+
+**Confirmado investigando (a resposta era diferente do que o usuário
+supunha):** editar JÁ era permitido -- `CamposManager::salvarEdicao()`
+nunca bloqueou trocar `tipo` de um Campo, mesmo com `ModuloConteudo`
+ou `FichaCampo` já usando ele (só existia 1 trava, bem mais estreita,
+em `validarQuantificavel()`: não deixa alternar o flag `quantificavel`
+se já existe `FichaCampo` pro campo). Ou seja, o problema não era
+"não dá pra editar", e sim "dá pra editar sem NENHUM aviso da
+consequência".
+
+**Consequência de verdade, confirmada lendo `ConteudoController::
+montarDataJson()`:** `data_json`/`FichaCampo.valor` são chaveados pelo
+ID do Campo (nunca o nome -- renomear já era seguro). Só que o valor
+gravado tem o FORMATO do tipo de quando foi salvo (float pra número,
+string pra texto, id/lista de ids pra referência...). Mudar o `tipo`
+depois NÃO apaga esse valor na hora -- ele fica órfão, com o formato
+do tipo ANTIGO. O estrago acontece na PRÓXIMA vez que alguém abre e
+salva aquele item/ficha: o formulário, não reconhecendo mais o valor
+antigo no widget do tipo NOVO (ex: um float não aparece selecionado
+num `<select>` de Lista), manda um valor vazio no lugar dele, apagando
+o que existia de vez.
+
+**Implementado -- avisa, nunca bloqueia:** `CamposManager::
+dadosAfetadosPelaTrocaDeTipo()` conta quantos registros seriam
+afetados, só quando o `<select>` de tipo no formulário de edição está
+DIFERENTE do tipo original (`editTipoOriginal`, novo snapshot guardado
+em `editar()`): em módulo catálogo, `ModuloConteudo::whereNotNull(
+"data_json->{$campoId}")->count()` (testado que a query JSON funciona
+certo no SQLite -- ver verificação abaixo); em módulo ficha,
+`FichaCampo::where('campo_id', ...)->whereNotNull('valor')->count()`.
+0 sempre que a troca não muda o `tipo` (editar nome/obrigatório/etc.
+nunca mostra aviso nenhum, mesmo com dado existente).
+
+**UI:** `campos-manager.blade.php` mostra uma faixa de aviso (cor
+ember) explicando a consequência em texto claro assim que o `<select>`
+de tipo muda pra um valor diferente do original E existe dado
+afetado; o botão "Salvar" ganha um `wire:confirm` (mesmo popup nativo
+já usado noutras ações destrutivas do app) com a MESMA mensagem,
+condicionalmente incluído só quando há risco -- sem risco nenhum, o
+botão continua sem confirmação nenhuma, edição normal.
+
+**Bug real encontrado escrevendo a mensagem (corrigido antes de
+terminar):** usei `Str::plural('item', $qtd)`/`Str::plural(
+'personagem', $qtd)` pra montar o texto -- `Str::plural()` só conhece
+regras de inglês, e "item"/"personagem" (terminados em "m") pluralizam
+diferente em português ("-ns", não "-ms"): virou "2 items"/"3
+personagems" em vez de "2 itens"/"3 personagens". Confirmado com
+`Str::plural('item', 2)` retornando literalmente `"items"` num teste
+isolado. Corrigido trocando pro plural manual (`$qtd === 1 ? 'item' :
+'itens'`), já que não vale a pena configurar um inflector de português
+só por causa de 2 palavras neste projeto.
+
+**Verificação:** `php artisan test` -- 437 passed (1160 assertions), 5
+testes novos em `ModuloReferenciaEFichaTest.php` (troca de tipo com
+item de catálogo preenchido conta certo, ignorando item cujo campo
+está vazio; MESMO campo em módulo ficha conta `FichaCampo` de
+personagens diferentes; editar só nome/obrigatório sem trocar tipo não
+mostra aviso mesmo com dado existente; campo sem NENHUM dado
+preenchido em nenhum item não mostra aviso; tela mostra o texto do
+aviso reativamente ao trocar o `<select>`; e confirmado que a edição
+em si NUNCA é bloqueada -- `assertHasNoErrors()` mesmo com aviso
+ativo). Playwright: campo "Peso" (número) com 2 itens de catálogo já
+preenchidos -- trocar pra "Texto" mostra a faixa de aviso na hora,
+certo ("2 itens do catálogo", plural corrigido); clicar "Salvar"
+dispara o `confirm()` nativo do navegador com a mesma mensagem;
+aceitando, o tipo é salvo normalmente (`Campo.tipo` vira `texto` no
+banco) -- a troca nunca foi bloqueada, só avisada.
+
+---
+
+## 2026-09-18 -- Trocar o tipo de um campo às vezes não salvava (erro invisível, config órfã de outro modo)
+
+Usuário reportou, testando o aviso da entrada acima: a mensagem de
+confirmação aparecia, mas depois de confirmar o campo não era salvo.
+
+**Causa raiz -- bug PRÉ-EXISTENTE, não introduzido pelo aviso (só
+ficou mais fácil de notar testando a feature nova):** `CamposManager`
+guarda várias propriedades "extras" que só fazem sentido pro tipo/modo
+ATUAL de um campo (`editModo`, `editFormula`, `editRastreiaAtual`,
+`editDadoCombinadoId`, `editOrcamentoMaximo`, etc.). Trocar `editTipo`
+no `<select>` NUNCA resetava essas propriedades -- elas continuavam
+com o valor de ANTES da troca. Se o campo original era, por exemplo,
+`tipo=número, modo=fórmula`, e o usuário trocava só o tipo pra
+"Texto" sem tocar em mais nada, `editModo` continuava `'formula'`
+mesmo o `<select>` de Modo já não aparecendo mais na tela pra esse
+tipo (só existe pra tipo=número). `salvarEdicao()` chama
+`validarModoFormula()` incondicionalmente, que rejeita com "Modo
+Fórmula só é válido para campos do tipo Número" -- um erro de
+validação real, só que preso num campo (`editModo`) cujo `<select>`
+já não existe mais na tela pra esse tipo, então NINGUÉM via a
+mensagem de erro em lugar nenhum. Mesmo problema, causas equivalentes,
+confirmado também em `validarRastreiaAtual()` (campo "Rastreia valor
+atual") e `validarDadoCombinado()` (campo "Combinar com outro dado") --
+qualquer um desses 3 guards podia disparar silenciosamente dependendo
+de qual config extra o campo tinha ANTES da troca de tipo. **E existia
+igualzinho no formulário de ADICIONAR campo novo** (`novoTipo`/
+`novoModo`/etc.), não só na edição -- confirmado escrevendo um teste
+isolado antes de mexer em qualquer código.
+
+**Correção:** dois novos métodos de ciclo de vida do Livewire,
+`updatedNovoTipo()` e `updatedEditTipo()` -- chamados AUTOMATICAMENTE
+toda vez que `novoTipo`/`editTipo` muda (são `wire:model.live`).
+Resetam TODAS as propriedades específicas de tipo/modo pro valor
+neutro/padrão (`modo` volta pra `'livre'`, fórmula/orçamento/
+referência/rastreia/dado-combinado voltam todos pro estado vazio) --
+mesmo espírito de por que um campo RECÉM-criado sempre nasce com
+`modo=livre`: cada tipo começa limpo, nunca herda configuração de
+outro tipo/modo incompatível. Ortogonal ao aviso de consequência da
+entrada anterior (`dadosAfetadosPelaTrocaDeTipo()`) -- aquele avisa
+sobre o VALOR já salvo nos itens/fichas; isto evita o PRÓPRIO
+salvamento falhar calado por causa de config extra órfã.
+
+**Verificação:** reproduzido ANTES de corrigir com um teste isolado
+(`Livewire::test(...)->set('editTipo', 'texto')->call('salvarEdicao')`
+num campo `modo=formula`) -- confirmado o erro exato
+(`editModo => "Modo Fórmula só é válido..."`) e que o campo
+continuava com o tipo antigo no banco. Depois da correção: `php
+artisan test` -- 441 passed (1173 assertions), 4 testes novos e
+permanentes em `ModuloReferenciaEFichaTest.php` (editar campo
+modo=fórmula trocando tipo salva sem erro e reseta modo pra livre;
+ADICIONAR campo repetindo a mesma sequência também salva sem erro;
+trocar tipo com `rastreia_atual` ligado reseta o flag; trocar tipo com
+`dado_combinado_id` preenchido reseta e salva). Playwright: reproduzido
+o cenário exato do usuário via chamadas diretas no componente Livewire
+do navegador (`window.Livewire.find(...).set('editTipo', 'texto')` +
+`.call('salvarEdicao')`) -- confirmado `editModo`/`editFormula`
+resetando na hora que o tipo muda, e o campo salvando de verdade no
+banco (`tipo=texto, modo=livre, formula=null`) sem nenhum erro.
+
+---
+
+## 2026-09-18 -- Dono de um sistema privado não conseguia criar personagem de teste pra ele
+
+Usuário perguntou por que não conseguia criar personagem no sistema
+"Krigers". Investigando: é um sistema PRIVADO (`publico=false`) do
+próprio usuário (ele é o `criador_id` dono), sem nenhuma campanha
+usando ele ainda.
+
+**Causa:** `Jogador\FichaController::create()`/`store()` só ofereciam
+`Sistema::publicos()` na escolha livre de sistema (sem `campanha_id`)
+-- mesma regra de "Explorar Layouts" (conteúdo de outro criador só
+aparece se ele marcou público), correta pra sistema de OUTRA pessoa,
+mas sem exceção nenhuma pro próprio dono. Resultado: o criador de um
+sistema homebrew não tinha como criar um personagem de teste pra ele
+mesmo sem publicá-lo antes da hora (expondo pra todo mundo) ou criar
+uma campanha só pra isso -- mesma classe de bug já corrigida numa
+rodada anterior pro caso "personagem via campanha com sistema
+privado", só que essa era a mesma limitação no fluxo de criação LIVRE
+(sem campanha nenhuma envolvida).
+
+**Correção:** novo método privado `FichaController::
+sistemasAcessiveisQuery()` -- sistemas públicos OU sistemas que o
+usuário atual pode editar como criador (dono OU colaborador, via
+`Criador::sistemaIdsEditaveis()`, já existente). Mesmo raciocínio já
+usado em `Mestre\CampanhaController::create()` (mestre cria campanha
+com sistema público OU próprio) -- agora replicado pro fluxo de
+personagem. `create()` usa pra listar o `<select>`; `store()` usa pra
+validar o `sistema_id` enviado (substituindo o `Sistema::publicos()`
+antigo, exceto no caminho já existente de campanha com sistema
+privado, que continua intacto).
+
+**Cuidado de precedência SQL documentado no código:** a condição
+"público OU editável" precisou ficar dentro de 1 `where(fn...)` só --
+um `Sistema::where('publico', true)->orWhereIn('id', $ids)` SOLTO,
+sem essa closure, quebraria ao combinar com o `->where('id', X)` que
+`findOrFail()` adiciona depois em `store()`: "OR" tem precedência
+menor que "AND" em SQL, então viraria `publico=1 OR (id IN (...) AND
+id=X)` -- aceitando QUALQUER sistema público, ignorando completamente
+o id pedido. A closure força o agrupamento certo: `(publico=1 OR id
+IN (...)) AND id=X`.
+
+**Verificação:** `php artisan test` -- 444 passed (1185 assertions), 3
+testes novos em `ModuloReferenciaEFichaTest.php` (dono de um sistema
+privado cria personagem pra ele mesmo, como jogador; colaborador de um
+sistema privado também consegue; um criador SEM relação nenhuma com o
+sistema continua bloqueado, tanto na listagem quanto tentando enviar o
+id direto -- privacidade de sistema alheio preservada). Confirmado
+direto no banco de dev: o sistema real "Krigers" (privado, id=26,
+dono=usuário que reportou) agora aparece na query de sistemas
+acessíveis dele, ao lado dos públicos.
+
+---
+
+## 2026-09-18 -- Discussão: módulo devia ser "molde" pro item? + rótulo "Livre (jogador digita)" enganava em módulo catálogo
+
+Duas conversas em sequência sobre como um Módulo vira Campo/item.
+
+**(1) Usuário perguntou se não seria melhor um módulo (ex: "Classe")
+servir só de MOLDE, e o conteúdo de verdade (ex: uma classe
+específica) virar item que referencia esse molde, permitindo
+"referenciar um atributo em si" (ex: uma Perícia apontar pra qual
+Atributo é o dela).** Discutido, não implementado -- usuário pediu pra
+não mexer por enquanto. Resumo da resposta: a observação é válida --
+confirmado no `DndSistemaSeeder` que uma Perícia como "Furtividade"
+hoje referencia seu atributo-chave só via TEXTO SOLTO dentro da
+fórmula (`modificador_de_destreza`), não uma referência estruturada;
+renomear um Atributo pela UI não atualiza nada automaticamente. Mas a
+proposta de reestruturar (Atributo virar módulo-catálogo com item
+"parte da ficha automaticamente") exigiria inventar um conceito novo
+(item de catálogo incluído sem escolha do jogador) e reescrever
+`ResolvedorFormulaCampos` (hoje resolve por NOME PLANO entre todo
+Campo `papel=ficha` do sistema, não por instância). Alternativa bem
+menor sugerida, não implementada: deixar `Campo::TIPO_REFERENCIA`
+apontar também pro próprio Campo de um módulo `papel=ficha` (não só
+pra item de módulo `papel=catalogo`), resolvendo a mesma dor de
+sincronização sem tocar no motor de fórmula.
+
+**(2) Usuário achou que faltava uma forma de "hardcode" um valor
+numérico (ex: Nível de uma Magia = 3, fixo, sem o jogador poder
+mudar), já que as opções de modo pareciam ser só Livre/Fórmula/
+Tabela.** Investigado: ISSO JÁ EXISTE E JÁ FUNCIONA -- confirmado que
+`ConteudoController` (criar/editar item de catálogo) é ação exclusiva
+do CRIADOR (`Sistema::podeEditarConteudo()`), e `Jogador\FichaEditor`
+só LÊ `ModuloConteudo.data_json` (pra exibir/calcular custo), nunca
+escreve nele -- não existe NENHUM caminho de código onde um jogador
+edita o valor de um campo de item de catálogo. Ou seja, `modo=livre`
+num módulo `papel=catalogo` (ex: "Nível" de uma Magia) já é
+exatamente esse "hardcode": o criador digita uma vez ao cadastrar o
+item, e fica travado pra sempre do ponto de vista do jogador. O único
+problema real era o RÓTULO -- `$modoLabelsTodos['livre']` sempre
+mostrava "Livre (jogador digita)", texto escrito pensando em módulo
+`papel=ficha` (onde quem digita É o jogador, na própria ficha, podendo
+mudar quando quiser) e reaproveitado sem ajuste nenhum pro caso
+`papel=catalogo`, onde quem digita é outra pessoa (o criador) e o
+resultado é permanente.
+
+**Correção (só o rótulo, nenhum dado/comportamento mudou):**
+`campos-manager.blade.php` -- `$modoLabelsTodos['livre']` agora é
+condicional a `$modulo->ehCatalogo()`: continua "Livre (jogador
+digita)" em módulo ficha, vira "Fixo (você define ao cadastrar o
+item)" em módulo catálogo. `modo` no banco continua literalmente
+`'livre'` nos dois casos (só o texto exibido no `<select>` muda) --
+zero migração, zero mudança de comportamento, só honestidade na
+interface sobre quem realmente preenche o valor e se ele pode mudar
+depois.
+
+**Verificação:** `php artisan test` -- 444 passed (1185 assertions),
+sem nenhuma mudança de contagem (é troca de texto estático, não afeta
+lógica nenhuma testável). Playwright: módulo `papel=ficha` continua
+mostrando "Livre (jogador digita)"/"Fórmula (calculado)"; módulo
+`papel=catalogo` (magias) agora mostra "Fixo (você define ao
+cadastrar o item)"/"Fórmula (calculado)"/"Tabela por nível" pro mesmo
+campo tipo Número.
+
+---
+
 ## Gaps conhecidos (não resolvidos nesta rodada)
 
 Registrado aqui pra não se perder -- são lacunas reais que impedem a

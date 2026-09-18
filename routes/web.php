@@ -7,6 +7,7 @@ use App\Http\Controllers\Mestre\CampanhaController;
 use App\Http\Controllers\Mestre\NotaController;
 use App\Http\Controllers\Mestre\MesaController as MestreMesaController;
 use App\Http\Controllers\Mestre\LayoutController;
+use App\Http\Controllers\Mestre\EstruturaController;
 use App\Http\Controllers\Jogador\JogadorPainelController;
 use App\Http\Controllers\Jogador\NotaController as JogadorNotaController;
 use App\Http\Controllers\Jogador\CampanhaController as JogadorCampanhaController;
@@ -54,6 +55,17 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::post('layouts', [LayoutController::class, 'store'])->name('layouts.store');
         Route::get('layouts/{layout}/editar', [LayoutController::class, 'edit'])->name('layouts.edit');
         Route::delete('layouts/{layout}', [LayoutController::class, 'destroy'])->name('layouts.destroy');
+
+        // Estruturas -- pedaços de mapa reutilizáveis (paredes/portas/
+        // janelas relativas), pra carimbar num ponto da mesa de uma
+        // sessão, ADICIONANDO ao que já existe (diferente de Layout, que
+        // substitui o mapa inteiro).
+        Route::get('estruturas', [EstruturaController::class, 'index'])->name('estruturas.index');
+        Route::get('estruturas-explorar', [EstruturaController::class, 'explorar'])->name('estruturas.explorar');
+        Route::get('estruturas/nova', [EstruturaController::class, 'create'])->name('estruturas.create');
+        Route::post('estruturas', [EstruturaController::class, 'store'])->name('estruturas.store');
+        Route::get('estruturas/{estrutura}/editar', [EstruturaController::class, 'edit'])->name('estruturas.edit');
+        Route::delete('estruturas/{estrutura}', [EstruturaController::class, 'destroy'])->name('estruturas.destroy');
         // Adicione aqui quando criar o controller:
         // Route::get('bestiario', [BestiarioController::class, 'index'])->name('bestiario');
     });

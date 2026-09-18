@@ -230,6 +230,56 @@ test('jogador so consegue criar personagem pra sistema publico', function () {
     expect(Ficha::where('nome', 'Herói')->first()?->sistema_id)->toBe($sistemaPublico->id);
 });
 
+test('dono de um sistema privado consegue criar personagem de teste pra ele mesmo, como jogador', function () {
+    // Mesma conta pode ser Criador E Jogador ao mesmo tempo (papéis
+    // diferentes, ver VisaoController) -- o dono de um sistema homebrew
+    // ainda não publicado precisa poder testar criando um personagem
+    // pra ele, sem publicar antes da hora nem precisar de uma campanha
+    // só pra isso.
+    [$donoUser, $sistemaPrivado] = criarSistemaComCriador(publico: false, nome: 'Sistema Homebrew Privado');
+    $this->actingAs($donoUser);
+
+    $this->get(route('jogador.personagens.create'))
+        ->assertOk()
+        ->assertSee('Sistema Homebrew Privado');
+
+    $this->post(route('jogador.personagens.store'), ['nome' => 'Herói de Teste', 'sistema_id' => $sistemaPrivado->id])
+        ->assertRedirect();
+
+    expect(Ficha::where('nome', 'Herói de Teste')->first()?->sistema_id)->toBe($sistemaPrivado->id);
+});
+
+test('colaborador de um sistema privado tambem consegue criar personagem pra ele', function () {
+    [$donoUser, $sistemaPrivado] = criarSistemaComCriador(publico: false, nome: 'Sistema Colaborativo');
+    $colaboradorUser = User::factory()->create();
+    $sistemaPrivado->colaboradores()->attach($colaboradorUser->criador->id);
+    $this->actingAs($colaboradorUser);
+
+    $this->get(route('jogador.personagens.create'))
+        ->assertOk()
+        ->assertSee('Sistema Colaborativo');
+
+    $this->post(route('jogador.personagens.store'), ['nome' => 'Herói Colaborador', 'sistema_id' => $sistemaPrivado->id])
+        ->assertRedirect();
+
+    expect(Ficha::where('nome', 'Herói Colaborador')->first()?->sistema_id)->toBe($sistemaPrivado->id);
+});
+
+test('outro criador (sem relacao nenhuma) continua sem conseguir usar sistema privado alheio', function () {
+    [, $sistemaPrivado] = criarSistemaComCriador(publico: false, nome: 'Sistema Privado de Outro');
+    [$outroCriadorUser] = criarSistemaComCriador(publico: true, nome: 'Sistema do Outro Criador');
+    $this->actingAs($outroCriadorUser);
+
+    $this->get(route('jogador.personagens.create'))
+        ->assertOk()
+        ->assertDontSee('Sistema Privado de Outro');
+
+    $this->post(route('jogador.personagens.store'), ['nome' => 'Intruso', 'sistema_id' => $sistemaPrivado->id])
+        ->assertNotFound();
+
+    expect(Ficha::where('nome', 'Intruso')->count())->toBe(0);
+});
+
 test('jogador nao acessa nem exclui ficha de outro jogador', function () {
     [, $sistema] = criarSistemaComCriador();
     $dono = User::factory()->create();
@@ -278,6 +328,26 @@ test('tela de criar personagem via campanha_id trava o sistema no da campanha', 
         ->assertSee($campanha->nome)
         ->assertSee('Sistema da Campanha')
         ->assertDontSee('Outro Sistema');
+});
+
+test('tela de criar personagem via campanha_id renderiza o formulario mesmo sem NENHUM sistema publico', function () {
+    // Bug real: a tela usava "$sistemas (lista pública) vazia" como
+    // condição pra mostrar "nenhum sistema disponível" -- só que vindo de
+    // uma campanha, o sistema já está determinado por ela (pode ser
+    // privado), então a lista pública ficar vazia é irrelevante nesse
+    // fluxo. Sem essa correção, um jogador de uma campanha com sistema
+    // homebrew privado via o formulário inteiro escondido atrás de uma
+    // mensagem de erro sem sentido, mesmo o sistema certo já estando
+    // determinado.
+    [, $sistemaPrivado] = criarSistemaComCriador(publico: false, nome: 'Sistema Homebrew Privado');
+    $jogadorUser = User::factory()->create();
+    $campanha = criarCampanhaParaFicha($sistemaPrivado, $jogadorUser);
+    $this->actingAs($jogadorUser);
+
+    $this->get(route('jogador.personagens.create', ['campanha_id' => $campanha->id]))
+        ->assertOk()
+        ->assertSee('Sistema Homebrew Privado')
+        ->assertDontSee('Nenhum sistema público disponível');
 });
 
 test('criar personagem com campanha_id vincula automaticamente como o personagem do jogador nessa campanha', function () {
@@ -333,6 +403,40 @@ test('criar personagem com campanha_id nunca sobrescreve um vinculo que ja exist
 
     $vinculo = CampanhaJogador::where('campanha_id', $campanha->id)->where('jogador_id', $jogadorUser->jogador->id)->first();
     expect($vinculo->ficha_id)->toBe($fichaAntiga->id);
+});
+
+test('jogador consegue criar personagem via campanha_id mesmo quando o sistema da campanha e PRIVADO', function () {
+    // Bug real: a tela "Criar Personagem" (?campanha_id=X) trava o
+    // <select> no sistema da campanha mesmo que ele seja privado (o
+    // jogador já participa da campanha, então já devia poder ver/usar
+    // esse sistema) -- mas o store() só aceitava `Sistema::publicos()`,
+    // ignorando esse caso. Um mestre pode perfeitamente criar uma
+    // campanha com um sistema homebrew PRIVADO (CampanhaController::
+    // create() já permite: público OU sistema do próprio mestre) -- todo
+    // jogador dessa campanha ficava incapaz de criar personagem pelo
+    // fluxo normal, caindo num 404 sem explicação nenhuma.
+    [, $sistemaPrivado] = criarSistemaComCriador(publico: false, nome: 'Sistema Homebrew Privado');
+    criarSistemaComCriador(publico: true, nome: 'Outro Sistema Público Qualquer'); // garante que $sistemas (lista pública) não fica vazia
+    $jogadorUser = User::factory()->create();
+    $campanha = criarCampanhaParaFicha($sistemaPrivado, $jogadorUser);
+    $this->actingAs($jogadorUser);
+
+    $this->get(route('jogador.personagens.create', ['campanha_id' => $campanha->id]))
+        ->assertOk()
+        ->assertSee('Sistema Homebrew Privado');
+
+    $this->post(route('jogador.personagens.store'), [
+        'nome' => 'Herói Homebrew',
+        'sistema_id' => $sistemaPrivado->id,
+        'campanha_id' => $campanha->id,
+    ])->assertRedirect();
+
+    $ficha = Ficha::where('nome', 'Herói Homebrew')->first();
+    expect($ficha)->not->toBeNull();
+    expect($ficha->sistema_id)->toBe($sistemaPrivado->id);
+
+    $vinculo = CampanhaJogador::where('campanha_id', $campanha->id)->where('jogador_id', $jogadorUser->jogador->id)->first();
+    expect($vinculo->ficha_id)->toBe($ficha->id);
 });
 
 test('tela "minha campanha" mostra botao criar personagem so quando o jogador ainda nao tem um nesta campanha', function () {
@@ -1374,6 +1478,180 @@ test('nao deixa alternar quantificavel depois que a ficha ja tem dado salvo no c
         ->assertHasErrors('editQuantificavel');
 
     expect($campo->fresh()->quantificavel)->toBeTrue();
+});
+
+// ── Trocar de tipo não pode deixar config órfã de outro modo/tipo ───────────
+// (bug real reportado pelo usuário: o aviso de consequência aparecia, o
+// confirm() era aceito, mas salvarEdicao()/adicionar() falhava calado --
+// a mensagem de erro apontava pra um campo (editModo, editRastreiaAtual,
+// editDadoCombinadoId...) cujo <select>/checkbox já não estava mais na
+// tela pro tipo novo, então ninguém via o erro nenhum. Corrigido com
+// updatedEditTipo()/updatedNovoTipo() resetando tudo que é específico de
+// outro tipo/modo assim que o <select> de tipo muda.)
+
+test('trocar tipo de campo modo=formula pra texto agora salva sem erro (bug real corrigido)', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $campo = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Modificador', 'tipo' => 'numero',
+        'modo' => 'formula', 'formula' => 'piso((forca - 10) / 2)', 'ordem' => 1,
+    ]);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->call('editar', $campo->id)
+        ->set('editTipo', 'texto')
+        ->call('salvarEdicao')
+        ->assertHasNoErrors();
+
+    expect($campo->fresh()->tipo)->toBe('texto');
+    expect($campo->fresh()->modo)->toBe('livre');
+});
+
+test('adicionar campo trocando de tipo=numero+modo=formula pra texto sem tocar no modo salva sem erro', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->set('novoNome', 'Teste')
+        ->set('novoTipo', 'numero')
+        ->set('novoModo', 'formula')
+        ->set('novoFormula', '1 + 1')
+        ->set('novoTipo', 'texto')
+        ->call('adicionar')
+        ->assertHasNoErrors();
+
+    $campo = Campo::where('modulo_id', $atributos->id)->first();
+    expect($campo)->not->toBeNull();
+    expect($campo->tipo)->toBe('texto');
+    expect($campo->modo)->toBe('livre');
+});
+
+test('trocar tipo de campo com rastreia_atual ligado reseta o flag e salva sem erro', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $campo = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Vida', 'tipo' => 'numero', 'rastreia_atual' => true, 'ordem' => 1]);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->call('editar', $campo->id)
+        ->set('editTipo', 'texto')
+        ->call('salvarEdicao')
+        ->assertHasNoErrors();
+
+    expect($campo->fresh()->tipo)->toBe('texto');
+    expect($campo->fresh()->rastreia_atual)->toBeFalse();
+});
+
+test('trocar tipo de campo com dado_combinado_id preenchido reseta e salva sem erro', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $forca = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Bônus de Força', 'tipo' => 'dado', 'ordem' => 1]);
+    $campo = Campo::create([
+        'modulo_id' => $atributos->id, 'nome' => 'Ataque', 'tipo' => 'dado',
+        'dado_combinado_id' => $forca->id, 'ordem' => 2,
+    ]);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->call('editar', $campo->id)
+        ->set('editTipo', 'texto')
+        ->call('salvarEdicao')
+        ->assertHasNoErrors();
+
+    expect($campo->fresh()->tipo)->toBe('texto');
+    expect($campo->fresh()->dado_combinado_id)->toBeNull();
+});
+
+// ── Aviso de perda de dado ao trocar o TIPO de um campo já usado ────────────
+
+test('trocar tipo de campo com item de catalogo ja preenchido avisa quantos itens seriam afetados', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $itens = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'itens']);
+    $campo = Campo::create(['modulo_id' => $itens->id, 'nome' => 'Peso', 'tipo' => 'numero', 'ordem' => 1]);
+    ModuloConteudo::create(['modulo_id' => $itens->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Espada', 'data_json' => [$campo->id => 3.5]]);
+    ModuloConteudo::create(['modulo_id' => $itens->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Escudo', 'data_json' => [$campo->id => 6.0]]);
+    // item sem esse campo preenchido -- não deve contar.
+    ModuloConteudo::create(['modulo_id' => $itens->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Sem peso', 'data_json' => [$campo->id => null]]);
+
+    $this->actingAs($criadorUser);
+    $componente = Livewire::test(CamposManager::class, ['modulo' => $itens])
+        ->call('editar', $campo->id);
+
+    // ainda sem trocar o tipo -- nenhum aviso.
+    expect($componente->get('editTipo'))->toBe('numero');
+    expect($componente->instance()->dadosAfetadosPelaTrocaDeTipo())->toBe(0);
+
+    $componente->set('editTipo', 'texto');
+    expect($componente->instance()->dadosAfetadosPelaTrocaDeTipo())->toBe(2);
+
+    // e a EDIÇÃO EM SI não é bloqueada -- só avisada.
+    $componente->call('salvarEdicao')->assertHasNoErrors();
+    expect($campo->fresh()->tipo)->toBe('texto');
+});
+
+test('trocar tipo de campo de ficha ja preenchido avisa quantos personagens seriam afetados', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $atributos = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $campo = Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Força', 'tipo' => 'numero', 'ordem' => 1]);
+
+    $jogador1 = User::factory()->create()->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói 1']);
+    $jogador2 = User::factory()->create()->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói 2']);
+    FichaCampo::create(['ficha_id' => $jogador1->id, 'campo_id' => $campo->id, 'valor' => '15']);
+    FichaCampo::create(['ficha_id' => $jogador2->id, 'campo_id' => $campo->id, 'valor' => '12']);
+
+    $this->actingAs($criadorUser);
+    $componente = Livewire::test(CamposManager::class, ['modulo' => $atributos])
+        ->call('editar', $campo->id)
+        ->set('editTipo', 'texto');
+
+    expect($componente->instance()->dadosAfetadosPelaTrocaDeTipo())->toBe(2);
+});
+
+test('trocar so o nome ou obrigatorio, sem mudar o tipo, nao mostra aviso mesmo com dado existente', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $itens = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'itens']);
+    $campo = Campo::create(['modulo_id' => $itens->id, 'nome' => 'Peso', 'tipo' => 'numero', 'ordem' => 1]);
+    ModuloConteudo::create(['modulo_id' => $itens->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Espada', 'data_json' => [$campo->id => 3.5]]);
+
+    $this->actingAs($criadorUser);
+    $componente = Livewire::test(CamposManager::class, ['modulo' => $itens])
+        ->call('editar', $campo->id)
+        ->set('editNome', 'Peso (kg)')
+        ->set('editNecessario', true);
+
+    expect($componente->instance()->dadosAfetadosPelaTrocaDeTipo())->toBe(0);
+});
+
+test('campo sem nenhum dado preenchido nao mostra aviso ao trocar de tipo', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $itens = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'itens']);
+    $campo = Campo::create(['modulo_id' => $itens->id, 'nome' => 'Peso', 'tipo' => 'numero', 'ordem' => 1]);
+    ModuloConteudo::create(['modulo_id' => $itens->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Item Genérico']); // data_json vazio
+
+    $this->actingAs($criadorUser);
+    $componente = Livewire::test(CamposManager::class, ['modulo' => $itens])
+        ->call('editar', $campo->id)
+        ->set('editTipo', 'texto');
+
+    expect($componente->instance()->dadosAfetadosPelaTrocaDeTipo())->toBe(0);
+});
+
+test('tela mostra o texto de aviso quando a troca de tipo afeta dado existente', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $itens = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'itens']);
+    $campo = Campo::create(['modulo_id' => $itens->id, 'nome' => 'Peso', 'tipo' => 'numero', 'ordem' => 1]);
+    ModuloConteudo::create(['modulo_id' => $itens->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Espada', 'data_json' => [$campo->id => 3.5]]);
+
+    $this->actingAs($criadorUser);
+
+    Livewire::test(CamposManager::class, ['modulo' => $itens])
+        ->call('editar', $campo->id)
+        ->assertDontSee('vai fazer o valor já preenchido')
+        ->set('editTipo', 'texto')
+        ->assertSee('vai fazer o valor já preenchido')
+        ->assertSee('1 item do catálogo');
 });
 
 test('campo referencia multiplo comum sem quantificavel continua salvando lista simples de ids', function () {

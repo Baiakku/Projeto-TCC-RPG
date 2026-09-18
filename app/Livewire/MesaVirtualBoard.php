@@ -12,6 +12,7 @@ use App\Events\TokenMovido;
 use App\Models\Campo;
 use App\Models\ChatMensagem;
 use App\Models\CampanhaJogador;
+use App\Models\Estrutura;
 use App\Models\Ficha;
 use App\Models\MesaDesenho;
 use App\Models\MesaFogCelula;
@@ -41,6 +42,12 @@ class MesaVirtualBoard extends Component
     // quando um jogador move o próprio token -- ver revelarVisaoDoToken().
     protected const RAIO_VISAO_JOGADOR = 8.0;
 
+    // distância máxima (unidades de mundo) pro jogador abrir/fechar uma
+    // porta -- cobre adjacência reta e diagonal num grid quadrado
+    // (diagonal = sqrt(2)≈1.414) e célula vizinha num hexagonal. Mestre
+    // não tem esse limite, ver alternarPorta().
+    protected const ALCANCE_PORTA_JOGADOR = 1.5;
+
     public Sessao $sessao;
     public string $papel; // 'mestre' | 'jogador'
 
@@ -60,6 +67,11 @@ class MesaVirtualBoard extends Component
 
     public bool $editandoLayout = false;
     public string $layoutTipo = MesaVirtual::GRID_SEM_GRID;
+    // referência visual opcional de tamanho do mapa (em células) -- null
+    // = sem limite (padrão), não trava token nem câmera, ver
+    // docs/decisoes-estruturais.md.
+    public ?int $layoutLargura = null;
+    public ?int $layoutAltura = null;
 
     public bool $editandoIniciativa = false;
 
@@ -67,11 +79,23 @@ class MesaVirtualBoard extends Component
     public string $fogPincel = 'revelar'; // 'revelar' | 'ocultar' | 'selecionar'
 
     public bool $editandoParedes = false;
+    // decidem o que o próximo arraste no painel Paredes cria -- parede
+    // comum (as duas false, padrão), porta ou janela (ver criarParede()).
+    // Mutuamente exclusivas -- a UI (3 botões Parede/Porta/Janela) sempre
+    // liga uma e desliga a outra, nunca as duas juntas.
+    public bool $desenhandoComoPorta = false;
+    public bool $desenhandoComoJanela = false;
 
     // "Layout" (acima) já significa a config de grid/fundo desta mesa;
     // "layout salvo" é um App\Models\MesaLayout -- um mapa pronto guardado
     // fora de qualquer sessão que pode ser carregado aqui.
     public bool $carregandoLayoutSalvo = false;
+
+    // Painel "Estruturas" -- diferente de "layout salvo" acima (que
+    // SUBSTITUI o mapa inteiro), uma Estrutura é um pedacinho (paredes/
+    // portas/janelas relativas) que é ADICIONADO à mesa num ponto
+    // escolhido (ver posicionarEstrutura()); pode ser usado várias vezes.
+    public bool $posicionandoEstruturas = false;
 
     public $novaImagemFundo = null;
 
@@ -100,7 +124,10 @@ class MesaVirtualBoard extends Component
         $this->sessao = $sessao;
         $this->papel = $papel;
 
-        $this->layoutTipo = $this->mesa()->grid_tipo;
+        $mesaAtual = $this->mesa();
+        $this->layoutTipo = $mesaAtual->grid_tipo;
+        $this->layoutLargura = $mesaAtual->largura;
+        $this->layoutAltura = $mesaAtual->altura;
 
         if ($papel === 'jogador') {
             $this->confirmarPresenca();
@@ -234,6 +261,7 @@ class MesaVirtualBoard extends Component
         $this->editandoFog = false;
         $this->editandoParedes = false;
         $this->carregandoLayoutSalvo = false;
+        $this->posicionandoEstruturas = false;
     }
 
     // ── layout da mesa (grade quadrada, hexagonal ou livre) ─────────────────
@@ -255,7 +283,14 @@ class MesaVirtualBoard extends Component
 
         $mesa = $this->mesa();
 
-        $mesa->update(['grid_tipo' => $this->layoutTipo]);
+        // largura/altura são só uma referência VISUAL (contorno marcando
+        // onde o mapa "deveria" acabar) -- nunca trava token nem câmera,
+        // que continuam podendo ir além; vazio/0 = sem limite (null).
+        $mesa->update([
+            'grid_tipo' => $this->layoutTipo,
+            'largura' => $this->layoutLargura && $this->layoutLargura > 0 ? $this->layoutLargura : null,
+            'altura' => $this->layoutAltura && $this->layoutAltura > 0 ? $this->layoutAltura : null,
+        ]);
 
         // reencaixa os tokens que já existem na grade nova, senão eles
         // ficam soltos numa posição que não corresponde a nenhuma célula.
@@ -1087,6 +1122,23 @@ class MesaVirtualBoard extends Component
     }
 
     /**
+     * Troca o que o próximo arraste no painel Paredes vai criar -- 1 método
+     * só em vez dos 3 botões mexerem direto em 2 props com `$set()`
+     * encadeado: um `wire:click="$set(a, x); $set(b, y)"` com 2 chamadas
+     * não garante as DUAS de fato rodando (achado testando esta feature --
+     * o segundo `$set()` da cadeia às vezes não tinha efeito, deixando
+     * `desenhandoComoJanela` "grudado" em true depois de voltar pra
+     * "Parede"). Um método único sempre deixa exatamente 1 dos 2 flags
+     * ligado, nunca os dois.
+     */
+    public function selecionarTipoDeParede(string $tipo): void
+    {
+        $this->autorizarMestre();
+        $this->desenhandoComoPorta = $tipo === 'porta';
+        $this->desenhandoComoJanela = $tipo === 'janela';
+    }
+
+    /**
      * Cria 1 segmento de parede (x1,y1)-(x2,y2), em unidades de mundo -- o
      * blade já encaixa as duas pontas no canto da grade mais próximo antes
      * de mandar pra cá (ver iniciarDesenhoParede()/finalizarDesenhoParede()
@@ -1101,7 +1153,11 @@ class MesaVirtualBoard extends Component
             return;
         }
 
-        $this->mesa()->paredes()->create(compact('x1', 'y1', 'x2', 'y2'));
+        $this->mesa()->paredes()->create([
+            ...compact('x1', 'y1', 'x2', 'y2'),
+            'eh_porta' => $this->desenhandoComoPorta,
+            'eh_janela' => $this->desenhandoComoJanela,
+        ]);
 
         $this->avisarParedeAtualizada();
     }
@@ -1122,6 +1178,64 @@ class MesaVirtualBoard extends Component
         $this->mesa()->paredes()->delete();
 
         $this->avisarParedeAtualizada();
+    }
+
+    /**
+     * Abre/fecha uma porta -- mestre pode a qualquer momento; jogador só
+     * se algum token que ele controla estiver perto o bastante (ver
+     * jogadorPertoDaPorta()). Portas fechadas bloqueiam linha de visão
+     * igual parede comum; abertas, param de bloquear (ver
+     * revelarVisaoDoToken()).
+     */
+    public function alternarPorta(int $paredeId): void
+    {
+        $mesa = $this->mesa();
+        $parede = $mesa->paredes()->findOrFail($paredeId);
+
+        abort_unless($parede->eh_porta, 422);
+
+        if ($this->papel !== 'mestre') {
+            abort_unless($this->jogadorPertoDaPorta($mesa, $parede), 403);
+        }
+
+        $abrindo = ! $parede->aberta;
+        $parede->update(['aberta' => $abrindo]);
+
+        // Abrir a porta remove um bloqueio de visão -- sem isso, o
+        // jogador só via o que ficou visível do outro lado depois de
+        // mover o token de novo (revelarVisaoDoToken() só rodava em
+        // moverToken()). Recalcula a partir da posição ATUAL de cada
+        // token que ele controla, igual já acontece ao mover -- mesmo
+        // guard de fog_ativo/grid_tipo, e mesmo método (só ADICIONA
+        // célula revelada, nunca esconde: fechar a porta de novo não tira
+        // nada que já foi visto).
+        if ($abrindo && $this->papel !== 'mestre' && $mesa->fog_ativo && $mesa->grid_tipo !== 'sem_grid') {
+            $jogador = Auth::user()->jogador;
+
+            if ($jogador) {
+                foreach ($mesa->tokens()->where('controlado_por_jogador_id', $jogador->id)->get() as $token) {
+                    $this->revelarVisaoDoToken($mesa, (float) $token->pos_x, (float) $token->pos_y);
+                }
+            }
+        }
+
+        $this->avisarParedeAtualizada();
+    }
+
+    protected function jogadorPertoDaPorta(MesaVirtual $mesa, MesaParede $parede): bool
+    {
+        $jogador = Auth::user()->jogador;
+
+        if (! $jogador) {
+            return false;
+        }
+
+        return $mesa->tokens()
+            ->where('controlado_por_jogador_id', $jogador->id)
+            ->get()
+            ->contains(fn (MesaToken $t) => LinhaDeVisao::distanciaPontoSegmento(
+                (float) $t->pos_x, (float) $t->pos_y, $parede->x1, $parede->y1, $parede->x2, $parede->y2
+            ) <= self::ALCANCE_PORTA_JOGADOR);
     }
 
     protected function avisarParedeAtualizada(): void
@@ -1458,11 +1572,15 @@ class MesaVirtualBoard extends Component
      */
     protected function revelarVisaoDoToken(MesaVirtual $mesa, float $origemX, float $origemY): void
     {
-        $paredes = $mesa->paredes->map(fn (MesaParede $p) => [
-            'x1' => $p->x1, 'y1' => $p->y1, 'x2' => $p->x2, 'y2' => $p->y2,
-        ])->all();
+        // porta ABERTA e janela NUNCA bloqueiam visão -- só parede comum e
+        // porta FECHADA entram na lista de bloqueios (ver alternarPorta()).
+        $paredes = $mesa->paredes
+            ->reject(fn (MesaParede $p) => ($p->eh_porta && $p->aberta) || $p->eh_janela)
+            ->map(fn (MesaParede $p) => [
+                'x1' => $p->x1, 'y1' => $p->y1, 'x2' => $p->x2, 'y2' => $p->y2,
+            ])->all();
 
-        $celulas = LinhaDeVisao::celulasVisiveis($origemX, $origemY, self::RAIO_VISAO_JOGADOR, $paredes);
+        $celulas = LinhaDeVisao::celulasVisiveis($origemX, $origemY, self::RAIO_VISAO_JOGADOR, $paredes, $mesa->grid_tipo);
 
         if ($celulas === []) {
             return;
@@ -1674,6 +1792,50 @@ class MesaVirtualBoard extends Component
         $this->avisarParedeAtualizada();
     }
 
+    // ── estruturas (pedaços de mapa reutilizáveis, carimbados num ponto) ────────
+
+    public function iniciarPosicionarEstruturas(): void
+    {
+        $this->autorizarMestre();
+        $this->fecharPaineisLaterais();
+        $this->posicionandoEstruturas = true;
+    }
+
+    /**
+     * Carimba uma Estrutura (própria ou pública de outro mestre) na mesa
+     * desta sessão, ADICIONANDO um novo App\Models\MesaParede por
+     * segmento dela, cada um deslocado por (px, py) -- o ponto onde o
+     * mestre clicou (ver o Alpine "estruturaArmada" no blade). Diferente
+     * de carregarLayoutSalvo(), nunca apaga nada que já existe na mesa; só
+     * soma. Uma porta da estrutura sempre nasce FECHADA aqui (aberta é
+     * estado de jogo em andamento, não faz parte do molde salvo).
+     */
+    public function posicionarEstrutura(int $estruturaId, float $px, float $py): void
+    {
+        $this->autorizarMestre();
+
+        $mestreId = Auth::user()->mestre->id;
+
+        $estrutura = Estrutura::where(function ($query) use ($mestreId) {
+            $query->where('mestre_id', $mestreId)->orWhere('publico', true);
+        })->findOrFail($estruturaId);
+
+        $mesa = $this->mesa();
+
+        foreach ($estrutura->paredes as $paredeOrigem) {
+            $mesa->paredes()->create([
+                'x1' => $paredeOrigem->x1 + $px, 'y1' => $paredeOrigem->y1 + $py,
+                'x2' => $paredeOrigem->x2 + $px, 'y2' => $paredeOrigem->y2 + $py,
+                'eh_porta' => $paredeOrigem->eh_porta,
+                'eh_janela' => $paredeOrigem->eh_janela,
+            ]);
+        }
+
+        $this->posicionandoEstruturas = false;
+
+        $this->avisarParedeAtualizada();
+    }
+
     public function render()
     {
         $mesa = $this->mesa();
@@ -1705,8 +1867,16 @@ class MesaVirtualBoard extends Component
         // paredes sempre trafegam pros dois papéis -- quem esconde uma
         // parede de jogador da célula ainda não revelada é a ordem das
         // camadas no blade (parede fica debaixo da névoa), não um filtro
-        // aqui; ver App\Models\MesaParede.
-        $paredesJson = $mesa->paredes->map(fn (MesaParede $p) => [$p->id, $p->x1, $p->y1, $p->x2, $p->y2])->values()->all();
+        // aqui; ver App\Models\MesaParede. Array associativo (não mais
+        // posicional) desde que ganhou eh_porta/aberta -- mais claro com
+        // mais campos.
+        $paredesJson = $mesa->paredes->map(fn (MesaParede $p) => [
+            'id' => $p->id,
+            'x1' => $p->x1, 'y1' => $p->y1, 'x2' => $p->x2, 'y2' => $p->y2,
+            'ehPorta' => $p->eh_porta,
+            'aberta' => $p->aberta,
+            'ehJanela' => $p->eh_janela,
+        ])->values()->all();
 
         // réguas/desenhos livres também trafegam pros dois papéis -- cada
         // um só decide se apaga o PRÓPRIO ou (se for mestre) qualquer um,
@@ -1774,6 +1944,32 @@ class MesaVirtualBoard extends Component
                 ->get();
         }
 
+        // mesma ideia, só que pro painel "Estruturas" -- eager-load da
+        // relação paredes() INTEIRA (não só a contagem): o blade injeta a
+        // lista completa de segmentos no botão "Selecionar" de cada uma,
+        // pra já ter tudo em mãos no cliente (Alpine) na hora de desenhar
+        // a prévia e de carimbar, sem precisar de round-trip nenhum antes
+        // do clique final na mesa.
+        $minhasEstruturas = collect();
+        $estruturasComunidade = collect();
+
+        if ($this->papel === 'mestre' && $this->posicionandoEstruturas) {
+            $mestreId = Auth::user()->mestre->id;
+
+            $minhasEstruturas = Estrutura::where('mestre_id', $mestreId)
+                ->with('paredes')
+                ->withCount('paredes')
+                ->orderByDesc('updated_at')
+                ->get();
+
+            $estruturasComunidade = Estrutura::publicos()
+                ->where('mestre_id', '!=', $mestreId)
+                ->with(['mestre.user:id,name', 'paredes'])
+                ->withCount('paredes')
+                ->orderByDesc('created_at')
+                ->get();
+        }
+
         // Só interessa pro jogador decidir se mostra o botão "Adicionar meu
         // token" (ver adicionarMeuToken()) -- calculado em cima de $tokens
         // já carregado acima (sem query nova) + 1 query barata pra saber se
@@ -1834,6 +2030,8 @@ class MesaVirtualBoard extends Component
             'tokensPosJson' => $tokensPosJson,
             'meusLayouts' => $meusLayouts,
             'layoutsComunidade' => $layoutsComunidade,
+            'minhasEstruturas' => $minhasEstruturas,
+            'estruturasComunidade' => $estruturasComunidade,
             'meuTokenExiste' => $meuTokenExiste,
             'minhaFichaVinculada' => $minhaFichaVinculada,
         ]);

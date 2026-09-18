@@ -45,12 +45,45 @@ class FichaController extends Controller
         }
 
         return view('jogador.personagens.create', [
-            // só sistemas públicos -- mesma regra usada pra "Explorar Layouts":
-            // conteúdo de um criador só fica visível pra todo mundo se ele
-            // marcou como público.
-            'sistemas' => Sistema::publicos()->orderBy('nome')->get(['id', 'nome', 'descricao']),
+            'sistemas' => $this->sistemasAcessiveisQuery()->orderBy('nome')->get(['id', 'nome', 'descricao']),
             'campanha' => $campanha,
         ]);
+    }
+
+    /**
+     * Sistemas públicos + os que o usuário atual pode editar como criador
+     * (dono OU colaborador -- ver Criador::sistemaIdsEditaveis()), mesmo
+     * sem ter marcado público ainda. Sem isso, o próprio criador de um
+     * sistema homebrew não tinha como criar um personagem de teste pra
+     * ele sem antes publicá-lo (expondo pra todo mundo antes da hora) ou
+     * criar uma campanha só pra isso -- mesmo raciocínio de
+     * Mestre\CampanhaController::create() já permitir "público OU
+     * sistema do próprio criador" ao criar uma campanha. Usuário pode
+     * perfeitamente ser criador E jogador ao mesmo tempo (papéis
+     * diferentes da MESMA conta, ver VisaoController), daí checar
+     * Auth::user()->criador aqui mesmo estando no painel do jogador.
+     *
+     * A condição fica dentro de 1 único where(fn...) de propósito --
+     * Sistema::where('publico', true)->orWhereIn(...) SOLTO, sem essa
+     * closure, quebraria feio combinado com o ->where('id', X) que
+     * findOrFail() adiciona depois em store(): "OR" tem precedência menor
+     * que "AND" em SQL, então viraria "publico=1 OR (id_editavel IN (...)
+     * AND id=X)" -- aceitando QUALQUER sistema público, ignorando o id
+     * pedido. A closure força o agrupamento certo: "(publico=1 OR
+     * id IN (...)) AND id=X".
+     */
+    private function sistemasAcessiveisQuery()
+    {
+        $criador = Auth::user()->criador;
+        $idsEditaveis = $criador ? $criador->sistemaIdsEditaveis() : collect();
+
+        return Sistema::where(function ($query) use ($idsEditaveis) {
+            $query->where('publico', true);
+
+            if ($idsEditaveis->isNotEmpty()) {
+                $query->orWhereIn('id', $idsEditaveis);
+            }
+        });
     }
 
     public function store(Request $request)
@@ -64,30 +97,39 @@ class FichaController extends Controller
             'nome.min'      => 'O nome deve ter pelo menos 2 caracteres.',
         ]);
 
-        $sistema = Sistema::publicos()->findOrFail($validated['sistema_id']);
         $jogador = Auth::user()->jogador;
+
+        // Confirma a campanha ANTES de validar o sistema (nunca confia só
+        // no campo oculto do formulário: reconfirma que ele participa
+        // dela) -- se ela existe e o sistema enviado é exatamente o dela,
+        // esse sistema é válido mesmo sendo PRIVADO: o jogador já tem
+        // acesso de sobra por já participar da campanha que o usa. Fora
+        // desse caso, cai em sistemasAcessiveisQuery() -- público OU
+        // sistema que o próprio usuário edita como criador (ver docblock
+        // dela pra mais detalhe).
+        $campanha = null;
+        if (! empty($validated['campanha_id'])) {
+            $campanha = $jogador->campanhas()->where('campanhas.id', $validated['campanha_id'])->first();
+        }
+
+        $sistema = ($campanha && $campanha->sistema_id === (int) $validated['sistema_id'])
+            ? $campanha->sistema
+            : $this->sistemasAcessiveisQuery()->findOrFail($validated['sistema_id']);
 
         $ficha = $jogador->fichas()->create([
             'sistema_id' => $sistema->id,
             'nome'       => $validated['nome'],
         ]);
 
-        // Veio do fluxo "Criar Personagem" de uma campanha específica --
-        // vincula automaticamente como o personagem do jogador NESSA
+        // Vincula automaticamente como o personagem do jogador NESSA
         // campanha (CampanhaJogador.ficha_id), pra ele já poder colocar o
-        // token dele na mesa virtual sem precisar de outro passo manual.
-        // Nunca confia só no campo oculto do formulário: reconfirma que ele
-        // participa da campanha e que o sistema bate com o dela, e nunca
-        // sobrescreve um vínculo que já existisse (whereNull).
-        if (! empty($validated['campanha_id'])) {
-            $campanha = $jogador->campanhas()->where('campanhas.id', $validated['campanha_id'])->first();
-
-            if ($campanha && $campanha->sistema_id === $sistema->id) {
-                CampanhaJogador::where('campanha_id', $campanha->id)
-                    ->where('jogador_id', $jogador->id)
-                    ->whereNull('ficha_id')
-                    ->update(['ficha_id' => $ficha->id]);
-            }
+        // token dele na mesa virtual sem precisar de outro passo manual --
+        // nunca sobrescreve um vínculo que já existisse (whereNull).
+        if ($campanha && $campanha->sistema_id === $sistema->id) {
+            CampanhaJogador::where('campanha_id', $campanha->id)
+                ->where('jogador_id', $jogador->id)
+                ->whereNull('ficha_id')
+                ->update(['ficha_id' => $ficha->id]);
         }
 
         return redirect()

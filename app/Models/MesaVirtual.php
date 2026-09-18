@@ -27,6 +27,8 @@ class MesaVirtual extends Model
         'sessao_id',
         'nome',
         'grid_tipo',
+        'largura',
+        'altura',
         'imagem_fundo',
         'config_json',
         'combate_ativo',

@@ -27,11 +27,31 @@
         camY: 0,
         CELULA_PX: 64,
 
+        // constantes fixas por sessão (não mudam durante o uso da página)
+        // -- usadas pela ferramenta Borracha pra saber se ela PODE apagar
+        // um traço de outra pessoa sem precisar ir no servidor perguntar a
+        // cada arrastão de mouse (ver tentarApagarEm()).
+        meuUserId: {{ (int) Auth::id() }},
+        souMestre: {{ $papel === 'mestre' ? 'true' : 'false' }},
+
         arrastando: null,
         posicoesLocais: {},
 
         arrastandoCamera: false,
         panInicio: { x: 0, y: 0, camX: 0, camY: 0 },
+
+        // Estrutura 'armada' (selecionada no painel Estruturas, esperando
+        // o clique na mesa pra carimbar) -- { id, nome, paredes: [...] },
+        // puramente client-side (Alpine), nunca vira estado do Livewire:
+        // só existe enquanto o mestre está decidindo ONDE clicar; o
+        // servidor só entra em cena no clique final (ver
+        // posicionarEstruturaArmada() e MesaVirtualBoard::
+        // posicionarEstrutura()). estruturaHoverMundo acompanha o mouse
+        // (sem precisar de nenhum botão pressionado) só pra desenhar a
+        // prévia fantasma dos segmentos na posição onde cairiam se
+        // clicasse agora.
+        estruturaArmada: null,
+        estruturaHoverMundo: null,
 
         viewportW: 600,
         viewportH: 600,
@@ -57,6 +77,11 @@
 
         arrasteInicio: null,
         arrasteMoveu: false,
+        // posição de MUNDO do token no instante em que o arraste começou
+        // (ver iniciarArraste()) -- usado só pra mostrar quantas casas
+        // ele já andou, comparando contra a posição atual (posicoesLocais)
+        // enquanto ainda está arrastando.
+        arrasteInicioMundo: null,
 
         arrastandoTamanho: 1,
 
@@ -92,7 +117,7 @@
         // não sabe nem precisa saber qual botão foi clicado.
         desenhoPainelAberto: false,
         desenharPainelAberto: false,
-        desenhoFerramenta: null, // null | 'linha' | 'cone' | 'circulo' | 'livre'
+        desenhoFerramenta: null, // null | 'linha' | 'cone' | 'circulo' | 'livre' | 'borracha'
         desenhoPersistente: false,
         desenhandoForma: false,
         desenhoInicio: null,
@@ -104,16 +129,48 @@
         // servidor; os desenhos já SALVOS usam sempre o desenhosJson mais
         // recente vindo do render(), não este snapshot.
         desenhoTokensSnapshot: [],
+        // mesma ideia, mas com a lista de desenhos 'livre' já salvos --
+        // usado só pela ferramenta Borracha (tentarApagarEm()) pra saber
+        // que traços existem e apagar cada um no máximo uma vez por
+        // arrastão, mesmo que o cursor passe por cima dele várias vezes
+        // antes do servidor confirmar a remoção.
+        desenhoDesenhosSnapshot: [],
 
-        iniciarArraste(id, event, tamanho) {
+        iniciarArraste(id, event, tamanho, worldX, worldY) {
             event.preventDefault();
             this.arrastando = id;
             this.arrastandoTamanho = tamanho;
             this.arrasteMoveu = false;
+            this.arrasteInicioMundo = { x: worldX, y: worldY };
 
             const clientX = event.touches ? event.touches[0].clientX : event.clientX;
             const clientY = event.touches ? event.touches[0].clientY : event.clientY;
             this.arrasteInicio = { x: clientX, y: clientY };
+        },
+
+        // Distância (em unidades de mundo) já percorrida no arraste atual --
+        // null se não tiver arrastando de verdade (só um clique, sem mover)
+        // ainda. Reaproveita formatarTamanho() (mesma função da régua) pra
+        // formatar como quadrados/hexágonos/metros conforme o grid.
+        distanciaArrasteAtual() {
+            if (this.arrastando === null || !this.arrasteMoveu || !this.arrasteInicioMundo) return null;
+
+            const atual = this.posicoesLocais[this.arrastando];
+            if (!atual) return null;
+
+            return Math.hypot(atual.x - this.arrasteInicioMundo.x, atual.y - this.arrasteInicioMundo.y);
+        },
+
+        // Raio (em pixels de tela) do círculo/imagem do token, na escala
+        // atual -- mesma conta de estiloToken(). Usado pra afastar o rastro
+        // e o rótulo de distância da borda de baixo do token: um token
+        // grande (3=enorme, 4=descomunal) tem um raio bem maior que o
+        // deslocamento fixo que o rótulo usava antes, e acabava cobrindo o
+        // próprio texto 'N casas' -- ver docs/decisoes-estruturais.md.
+        raioTokenPx(tamanho) {
+            const escala = this.escalaAtual();
+            const base = Math.max(14, Math.min(80, escala * 0.7));
+            return (base * (tamanho || 1)) / 2;
         },
 
         iniciarPanCamera(event) {
@@ -211,6 +268,24 @@
             if (gridTipo === 'hexagonal') return this.verticeHexMaisProximo(x, y);
 
             return { x: Math.round(x), y: Math.round(y) };
+        },
+
+        // Clique (não arraste -- um único mousedown já basta) que confirma
+        // ONDE carimbar a estrutura armada -- reaproveita pontoParedeGenerico()
+        // pra encaixar a origem no mesmo tipo de ponto que uma ponta de
+        // parede usaria, mantendo os segmentos carimbados alinhados à
+        // grade da mesa.
+        posicionarEstruturaArmada(event, gridTipo) {
+            event.preventDefault();
+
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+            const mundo = this.telaParaMundo(clientX, clientY);
+            const ponto = this.pontoParedeGenerico(mundo.x, mundo.y, gridTipo);
+
+            $wire.call('posicionarEstrutura', this.estruturaArmada.id, ponto.x, ponto.y);
+            this.estruturaArmada = null;
+            this.estruturaHoverMundo = null;
         },
 
         // névoa de guerra: os três pincéis usam este arraste-retângulo (ver
@@ -400,6 +475,20 @@
             const angulo = Math.atan2(dy, dx) * (180 / Math.PI);
 
             return `left: ${p1.x}px; top: ${p1.y - ESPESSURA / 2}px; width: ${comprimento}px; height: ${ESPESSURA}px; transform: rotate(${angulo}deg);`;
+        },
+
+        // Contorno de referência VISUAL do tamanho do mapa (largura/
+        // altura da mesa, em células, definidas no painel Layout) -- de
+        // (0,0) até (largura, altura) em unidades de mundo. Não trava
+        // token nem câmera, que continuam podendo ir além -- é só uma
+        // marcação, mesmo espírito de pontoTelaParede()/estiloParede()
+        // (canto absoluto, sem -translate, já que é um retângulo
+        // alinhado aos eixos, não precisa de clip-path).
+        estiloLimiteMapa(largura, altura) {
+            const p1 = this.pontoTelaParede(0, 0);
+            const p2 = this.pontoTelaParede(largura, altura);
+
+            return `left: ${p1.x}px; top: ${p1.y}px; width: ${p2.x - p1.x}px; height: ${p2.y - p1.y}px;`;
         },
 
         estiloPontoParede(x1, y1, x2, y2) {
@@ -650,11 +739,12 @@
             }).join(' ');
         },
 
-        iniciarDesenhoForma(event, ferramenta, tokensSnapshot) {
+        iniciarDesenhoForma(event, ferramenta, tokensSnapshot, desenhosSnapshot) {
             event.preventDefault();
             this.desenhandoForma = true;
             this.desenhoFerramenta = ferramenta;
             this.desenhoTokensSnapshot = tokensSnapshot || [];
+            this.desenhoDesenhosSnapshot = desenhosSnapshot || [];
 
             const clientX = event.touches ? event.touches[0].clientX : event.clientX;
             const clientY = event.touches ? event.touches[0].clientY : event.clientY;
@@ -663,6 +753,10 @@
             this.desenhoInicio = { x: mundo.x, y: mundo.y };
             this.desenhoAtual = this.desenhoInicio;
             this.desenhoPontosLivres = [this.desenhoInicio];
+
+            if (ferramenta === 'borracha') {
+                this.tentarApagarEm(mundo.x, mundo.y);
+            }
         },
 
         atualizarDesenhoForma(event) {
@@ -679,7 +773,50 @@
                 if (!ultimo || Math.hypot(mundo.x - ultimo.x, mundo.y - ultimo.y) > 0.15) {
                     this.desenhoPontosLivres.push(this.desenhoAtual);
                 }
+            } else if (this.desenhoFerramenta === 'borracha') {
+                this.tentarApagarEm(mundo.x, mundo.y);
             }
+        },
+
+        // Ferramenta Borracha -- em vez de apagar ponto a ponto dentro de
+        // um traço (exigiria recortar/dividir o array de pontos salvo em
+        // 'dados', bem mais complexo), apaga o traço 'livre' INTEIRO que o
+        // cursor tocar, igual um clique automático no botão de remover, só que
+        // arrastando por cima em vez de precisar acertar um botão pequeno.
+        // Só tenta apagar o que o usuário TEM PERMISSÃO de apagar (dono do
+        // traço ou mestre) -- checar isso aqui evita disparar um monte de
+        // removerDesenho() fadados a serem rejeitados (403) só porque o
+        // cursor passou por cima do traço de outra pessoa durante o
+        // arrastão.
+        tentarApagarEm(x, y) {
+            const RAIO_BORRACHA = 0.35; // unidades de mundo
+            const restantes = [];
+
+            for (const d of this.desenhoDesenhosSnapshot) {
+                const podeApagar = this.souMestre || d.autorUserId === this.meuUserId;
+                const pontos = (d.dados && d.dados.pontos) || [];
+                let tocou = false;
+
+                if (podeApagar) {
+                    for (let i = 0; i < pontos.length - 1; i++) {
+                        if (this.distanciaPontoSegmento(x, y, pontos[i].x, pontos[i].y, pontos[i + 1].x, pontos[i + 1].y) <= RAIO_BORRACHA) {
+                            tocou = true;
+                            break;
+                        }
+                    }
+                    if (!tocou && pontos.length === 1 && Math.hypot(pontos[0].x - x, pontos[0].y - y) <= RAIO_BORRACHA) {
+                        tocou = true;
+                    }
+                }
+
+                if (tocou) {
+                    $wire.call('removerDesenho', d.id);
+                } else {
+                    restantes.push(d);
+                }
+            }
+
+            this.desenhoDesenhosSnapshot = restantes;
         },
 
         finalizarDesenhoForma() {
@@ -745,6 +882,16 @@
         },
 
         mover(event) {
+            // rastreia o mouse mesmo sem nenhum botão pressionado, só pra
+            // desenhar a prévia fantasma da estrutura armada seguindo o
+            // cursor -- não retorna cedo, então o resto da função continua
+            // funcionando normalmente se outra coisa também estiver ativa.
+            if (this.estruturaArmada !== null) {
+                const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+                const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+                this.estruturaHoverMundo = this.telaParaMundo(clientX, clientY);
+            }
+
             if (this.desenhandoParede) {
                 this.atualizarDesenhoParede(event);
                 return;
@@ -915,32 +1062,44 @@
             const minY = Math.floor(this.camY - (this.viewportH / 2) / escala) - 1;
             const maxY = Math.ceil(this.camY + (this.viewportH / 2) / escala) + 1;
 
-            // Grade hexagonal não empilha em faixa reta (linhas ímpares
-            // deslocadas meia célula) -- 1 <div> por célula oculta, sempre
-            // largura 1; estiloFaixaFog() detecta esse caso e desenha um
-            // hexágono em vez de uma faixa retangular. Mapas de mesa
-            // costumam ser bem menores que o pior caso de 6400 células que
-            // motivou a fusão em faixa pra grade quadrada (comentário
-            // abaixo), então o custo de 1 <div> por célula aqui é aceitável.
+            // Grade hexagonal: mesma ideia de fusão da grade quadrada
+            // (comentário abaixo) -- cada sequência CONTÍGUA de colunas
+            // ocultas na mesma linha vira 1 faixa só, desenhada por
+            // estiloFaixaHexFundida() como um contorno zigue-zague de N
+            // hexágonos grudados, em vez de 1 <div> por célula. Isso
+            // usava 1 <div> por célula até esta correção -- aceitável só
+            // em mapas pequenos, mas travava de verdade com zoom bem
+            // aberto (usuário reportou), a mesma explosão de milhares de
+            // elementos que motivou a fusão da grade quadrada.
             if (gridTipo === 'hexagonal') {
                 const ESPACAMENTO = 0.8660254037844386;
                 const linhaMin = Math.floor(minY / ESPACAMENTO) - 1;
                 const linhaMax = Math.ceil(maxY / ESPACAMENTO) + 1;
-                const celulas = [];
+                const faixas = [];
 
                 for (let row = linhaMin; row <= linhaMax; row++) {
                     const offset = (row % 2 !== 0) ? 0.5 : 0;
                     const colMin = Math.floor(minX - offset) - 1;
                     const colMax = Math.ceil(maxX - offset) + 1;
+                    let inicioCol = null;
 
-                    for (let col = colMin; col <= colMax; col++) {
-                        if (!jaReveladas.has(col + '_' + row)) {
-                            celulas.push({ x: col, y: row, largura: 1 });
+                    // colMax + 1 de propósito -- uma volta extra além do
+                    // fim pra fechar uma faixa que estivesse aberta bem
+                    // na última coluna da linha (mesmo truque do ramo
+                    // quadrado logo abaixo).
+                    for (let col = colMin; col <= colMax + 1; col++) {
+                        const oculta = col <= colMax && !jaReveladas.has(col + '_' + row);
+
+                        if (oculta && inicioCol === null) {
+                            inicioCol = col;
+                        } else if (!oculta && inicioCol !== null) {
+                            faixas.push({ x: inicioCol, y: row, largura: col - inicioCol });
+                            inicioCol = null;
                         }
                     }
                 }
 
-                return celulas;
+                return faixas;
             }
 
             // Lista FAIXAS horizontais (1 célula de altura, várias de
@@ -1021,16 +1180,81 @@
             return `left: calc(50% + ${screenX}px); top: calc(50% + ${screenY}px); width: ${escala + 1}px; height: ${escala + 1}px;`;
         },
 
+        // Contorno de N hexágonos pointy-top grudados na MESMA linha
+        // (ver celulasFogOcultas(), ramo hexagonal) fundidos num polígono
+        // só -- zigue-zague no topo e na base (cada hexágono contribui seu
+        // vértice de topo + superior-direito, que é o MESMO ponto que o
+        // superior-esquerdo do próximo -- hexágonos grudados na mesma
+        // linha compartilham vértice exato onde se tocam) e ponta reta
+        // vertical nas duas extremidades. Generaliza a fórmula de 6
+        // vértices de 1 hexágono só (estiloCelulaHexPos) -- com largura=1
+        // degenera exatamente nos mesmos 6 pontos, na mesma ordem.
+        estiloFaixaHexFundida(colInicio, largura, row) {
+            const ESPACAMENTO = 0.8660254037844386;
+            const ALTURA = 1.1547005383792517;
+            const offset = (row % 2 !== 0) ? 0.5 : 0;
+            const cy = row * ESPACAMENTO + (ALTURA / 2);
+            const centroX = (col) => col + 0.5 + offset;
+
+            const pontosMundo = [];
+
+            // topo, da esquerda pra direita: vértice de topo + superior-
+            // direito de cada hexágono (o superior-direito de um já é o
+            // superior-esquerdo do próximo, não precisa repetir).
+            for (let i = 0; i < largura; i++) {
+                const cx = centroX(colInicio + i);
+                pontosMundo.push([cx, cy - ALTURA / 2]);
+                pontosMundo.push([cx + 0.5, cy - ALTURA / 4]);
+            }
+
+            // ponta direita: desce até o vértice inferior-direito e o de
+            // baixo do último hexágono da faixa.
+            const cxUltimo = centroX(colInicio + largura - 1);
+            pontosMundo.push([cxUltimo + 0.5, cy + ALTURA / 4]);
+            pontosMundo.push([cxUltimo, cy + ALTURA / 2]);
+
+            // base, da direita pra esquerda (mesmo raciocínio do topo,
+            // espelhado): vértice inferior-esquerdo de cada hexágono
+            // (que já é o inferior-direito do anterior) + vértice de
+            // baixo do anterior.
+            for (let i = largura - 1; i >= 0; i--) {
+                const cx = centroX(colInicio + i);
+                pontosMundo.push([cx - 0.5, cy + ALTURA / 4]);
+                if (i > 0) {
+                    pontosMundo.push([centroX(colInicio + i - 1), cy + ALTURA / 2]);
+                }
+            }
+
+            // ponta esquerda: fecha com o vértice superior-esquerdo do
+            // primeiro hexágono, voltando pro vértice de topo inicial.
+            pontosMundo.push([centroX(colInicio) - 0.5, cy - ALTURA / 4]);
+
+            const escala = this.escalaAtual();
+            const pontosTela = pontosMundo.map(([x, y]) => ({
+                x: (x - this.camX) * escala,
+                y: (y - this.camY) * escala,
+            }));
+
+            const minX = Math.min(...pontosTela.map((p) => p.x));
+            const maxX = Math.max(...pontosTela.map((p) => p.x));
+            const minY = Math.min(...pontosTela.map((p) => p.y));
+            const maxY = Math.max(...pontosTela.map((p) => p.y));
+            const centroTelaX = (minX + maxX) / 2;
+            const centroTelaY = (minY + maxY) / 2;
+
+            const clipPath = pontosTela.map((p) => `${p.x - minX}px ${p.y - minY}px`).join(', ');
+
+            return `left: calc(50% + ${centroTelaX}px); top: calc(50% + ${centroTelaY}px); width: ${maxX - minX}px; height: ${maxY - minY}px; clip-path: polygon(${clipPath});`;
+        },
+
         // mesma ideia de estiloCelulaFog(), só que pra uma FAIXA de 'largura'
         // células de largura por 1 de altura (ver celulasFogOcultas()) --
         // usado só pra névoa oculta, nunca pro destaque de seleção (que
         // continua célula a célula, um retângulo por vez, ver
-        // estiloCelulaFog() acima). Em grade hexagonal, 'largura' é sempre 1
-        // (célula-a-célula, sem fusão em faixa -- ver celulasFogOcultas()),
-        // então delega direto pra estiloCelulaFog().
+        // estiloCelulaFog() acima).
         estiloFaixaFog(faixa, gridTipo) {
             if (gridTipo === 'hexagonal') {
-                return this.estiloCelulaFog(faixa.x, faixa.y, gridTipo);
+                return this.estiloFaixaHexFundida(faixa.x, faixa.largura, faixa.y);
             }
 
             const escala = this.escalaAtual();
@@ -1196,12 +1420,12 @@
 
             {{-- Desenhar (livre, tipo "Paint") -- separado da Régua a
                  pedido do usuário, era confuso ter o traço livre junto
-                 das formas de medição (linha/cone/círculo). Só existe
-                 UMA "ferramenta" possível aqui, então o próprio botão já
-                 ativa desenhoFerramenta='livre' ao abrir, sem precisar de
-                 um sub-botão dentro do painel como a Régua tem. --}}
+                 das formas de medição (linha/cone/círculo). Agora tem 2
+                 sub-ferramentas (Pincel/Borracha, ver painel abaixo), mas
+                 o botão principal continua abrindo direto no Pincel, como
+                 antes. --}}
             <button type="button" @click="desenharPainelAberto = !desenharPainelAberto; desenhoPainelAberto = false; desenhoFerramenta = desenharPainelAberto ? 'livre' : null"
-                :class="desenhoFerramenta === 'livre' ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50'"
+                :class="desenhoFerramenta === 'livre' || desenhoFerramenta === 'borracha' ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50'"
                 class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors hover:border-white/20 hover:text-parchment/80">
                 Desenhar
             </button>
@@ -1230,6 +1454,11 @@
                 <button type="button" wire:click="iniciarCarregarLayoutSalvo"
                     class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors hover:border-white/20 hover:text-parchment/80 {{ $carregandoLayoutSalvo ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50' }}">
                     Carregar Mapa
+                </button>
+
+                <button type="button" wire:click="iniciarPosicionarEstruturas"
+                    class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors hover:border-white/20 hover:text-parchment/80 {{ $posicionandoEstruturas ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50' }}">
+                    Estruturas
                 </button>
 
                 @if ($sessao->status === 'preparando')
@@ -1316,19 +1545,46 @@
         <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Desenhar</span>
 
         <div class="flex items-center gap-1.5">
-            <button type="button" @click="desenhoPersistente = false"
-                :class="!desenhoPersistente ? 'border-emerald-400/50 bg-emerald-400/15 text-emerald-400' : 'border-white/10 text-parchment/50 hover:border-white/20'"
+            <button type="button" @click="desenhoFerramenta = 'livre'"
+                :class="desenhoFerramenta === 'livre' ? 'border-accent/50 bg-accent/15 text-accent' : 'border-white/10 text-parchment/50 hover:border-white/20'"
                 class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors">
-                Some sozinho
+                Pincel
             </button>
-            <button type="button" @click="desenhoPersistente = true"
-                :class="desenhoPersistente ? 'border-lore/50 bg-lore/15 text-lore' : 'border-white/10 text-parchment/50 hover:border-white/20'"
+            {{--
+                Borracha -- apaga o traço 'livre' INTEIRO que o cursor
+                tocar ao arrastar (não recorta um pedaço do traço, ver
+                tentarApagarEm() no x-data). Substitui o antigo "x pra
+                clicar + nome de quem escreveu" que ficava boiando em cima
+                de cada traço, a pedido do usuário.
+            --}}
+            <button type="button" @click="desenhoFerramenta = 'borracha'"
+                :class="desenhoFerramenta === 'borracha' ? 'border-ember/50 bg-ember/15 text-ember' : 'border-white/10 text-parchment/50 hover:border-white/20'"
                 class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors">
-                Manter marcado
+                Borracha
             </button>
         </div>
 
-        <p class="text-[.72rem] italic text-parchment/30">Arraste na mesa pra desenhar livremente, como um pincel -- não conta acerto de token, só marca/aponta algo. "Some sozinho" some ~5s depois de soltar; "Manter marcado" fica até alguém apagar.</p>
+        <template x-if="desenhoFerramenta !== 'borracha'">
+            <div class="flex items-center gap-1.5">
+                <button type="button" @click="desenhoPersistente = false"
+                    :class="!desenhoPersistente ? 'border-emerald-400/50 bg-emerald-400/15 text-emerald-400' : 'border-white/10 text-parchment/50 hover:border-white/20'"
+                    class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors">
+                    Some sozinho
+                </button>
+                <button type="button" @click="desenhoPersistente = true"
+                    :class="desenhoPersistente ? 'border-lore/50 bg-lore/15 text-lore' : 'border-white/10 text-parchment/50 hover:border-white/20'"
+                    class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors">
+                    Manter marcado
+                </button>
+            </div>
+        </template>
+
+        <template x-if="desenhoFerramenta !== 'borracha'">
+            <p class="text-[.72rem] italic text-parchment/30">Arraste na mesa pra desenhar livremente, como um pincel -- não conta acerto de token, só marca/aponta algo. "Some sozinho" some ~5s depois de soltar; "Manter marcado" fica até alguém apagar.</p>
+        </template>
+        <template x-if="desenhoFerramenta === 'borracha'">
+            <p class="text-[.72rem] italic text-parchment/30">Arraste por cima de um traço pra apagar -- só apaga traço seu (o mestre apaga qualquer um).</p>
+        </template>
 
         <button type="button" @click="desenhoFerramenta = null; desenharPainelAberto = false"
             class="ml-auto rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
@@ -1348,6 +1604,17 @@
                 </select>
             </div>
 
+            <div>
+                <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Largura (opcional)</label>
+                <input type="number" wire:model="layoutLargura" min="1" placeholder="sem limite"
+                    class="w-32 rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+            </div>
+            <div>
+                <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Altura (opcional)</label>
+                <input type="number" wire:model="layoutAltura" min="1" placeholder="sem limite"
+                    class="w-32 rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+            </div>
+
             <button type="button" wire:click="salvarLayout"
                 class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
                 Salvar
@@ -1358,7 +1625,7 @@
             </button>
 
             <p class="w-full text-[.78rem] italic text-parchment/30">
-                A mesa não tem limite de tamanho -- use a roda do mouse (ou os botões de zoom) e arraste o fundo pra navegar em qualquer direção.
+                A mesa não tem limite de tamanho de verdade -- use a roda do mouse (ou os botões de zoom) e arraste o fundo pra navegar em qualquer direção, mesmo além da largura/altura definidas. Largura/altura (em células) são só uma referência visual -- desenham um contorno tracejado marcando onde o mapa deveria acabar, sem travar token nem câmera. Deixe em branco pra não mostrar contorno nenhum.
                 @if ($mesa->tokens->isNotEmpty())
                     Trocar o layout reencaixa os tokens que já estão na mesa pra célula mais próxima.
                 @endif
@@ -1621,6 +1888,21 @@
         <div class="mb-4 flex flex-wrap items-center gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
             <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Paredes</span>
 
+            <div class="flex items-center gap-1.5">
+                <button type="button" wire:click="selecionarTipoDeParede('normal')"
+                    class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors {{ ! $desenhandoComoPorta && ! $desenhandoComoJanela ? 'border-accent/50 bg-accent/15 text-accent' : 'border-white/10 text-parchment/50 hover:border-white/20' }}">
+                    Parede
+                </button>
+                <button type="button" wire:click="selecionarTipoDeParede('porta')"
+                    class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors {{ $desenhandoComoPorta ? 'border-ember/50 bg-ember/15 text-ember' : 'border-white/10 text-parchment/50 hover:border-white/20' }}">
+                    Porta
+                </button>
+                <button type="button" wire:click="selecionarTipoDeParede('janela')"
+                    class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors {{ $desenhandoComoJanela ? 'border-lore/50 bg-lore/15 text-lore' : 'border-white/10 text-parchment/50 hover:border-white/20' }}">
+                    Janela
+                </button>
+            </div>
+
             <button type="button" wire:click="limparParedes"
                 wire:confirm="Remover todas as paredes da mesa?"
                 class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
@@ -1628,7 +1910,7 @@
             </button>
 
             <p class="w-full text-[.75rem] italic text-parchment/30">
-                Clique e arraste no tabuleiro pra desenhar uma parede -- as pontas encaixam no canto da grade mais próximo. Passe o mouse sobre uma parede existente e clique no × vermelho pra remover.
+                Clique e arraste no tabuleiro pra desenhar uma parede, porta ou janela -- as pontas encaixam no canto da grade mais próximo. Porta bloqueia visão igual parede enquanto fechada, mas qualquer um pode abrir/fechar clicando nela (jogador só se o token dele estiver perto). Janela nunca bloqueia visão. Passe o mouse sobre uma parede existente e clique no × vermelho pra remover.
             </p>
 
             <button type="button" wire:click="$set('editandoParedes', false)"
@@ -1699,6 +1981,82 @@
         </div>
     @endif
 
+    @if ($posicionandoEstruturas && $papel === 'mestre')
+        <div class="mb-4 flex flex-col gap-4 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+            <div class="flex items-center justify-between gap-3">
+                <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Estruturas</span>
+                <button type="button" wire:click="$set('posicionandoEstruturas', false)"
+                    class="text-parchment/40 hover:text-parchment">
+                    <svg class="h-4 w-4" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+                </button>
+            </div>
+
+            <p class="text-[.75rem] italic text-parchment/30">
+                Escolha uma estrutura e depois clique num ponto da mesa pra carimbar ela ali -- ADICIONA as paredes/portas/janelas dela ao que já existe, sem tirar nada. Pode repetir quantas vezes quiser, em pontos diferentes.
+            </p>
+
+            <div>
+                <span class="mb-2 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/40">Minhas estruturas</span>
+                @if ($minhasEstruturas->isEmpty())
+                    <p class="text-[.8rem] italic text-parchment/30">
+                        Você ainda não tem nenhuma estrutura salva. <a href="{{ route('mestre.estruturas.create') }}" target="_blank" class="text-accent underline decoration-dotted hover:text-accent/70">Criar uma nova</a> (abre em outra aba).
+                    </p>
+                @else
+                    <div class="flex flex-col gap-1.5">
+                        @foreach ($minhasEstruturas as $estruturaItem)
+                            <div wire:key="minha-estrutura-{{ $estruturaItem->id }}" class="flex flex-wrap items-center gap-2 rounded border border-white/10 bg-white/[.03] px-3 py-1.5">
+                                <span class="flex-1 truncate text-[.82rem] text-parchment/80">{{ $estruturaItem->nome }}</span>
+                                <span class="text-[.7rem] text-parchment/30">{{ $estruturaItem->paredes_count }} {{ Str::plural('segmento', $estruturaItem->paredes_count) }}</span>
+                                <button type="button"
+                                    @click="estruturaArmada = { id: {{ $estruturaItem->id }}, nome: {{ json_encode($estruturaItem->nome) }}, paredes: {{ json_encode($estruturaItem->paredes->map(fn ($p) => ['x1' => $p->x1, 'y1' => $p->y1, 'x2' => $p->x2, 'y2' => $p->y2, 'ehPorta' => $p->eh_porta, 'ehJanela' => $p->eh_janela])) }} }; $wire.set('posicionandoEstruturas', false)"
+                                    class="rounded border border-accent/40 px-2.5 py-1 font-heading text-[.65rem] uppercase tracking-wider text-accent transition-colors hover:bg-accent/10">
+                                    Selecionar
+                                </button>
+                            </div>
+                        @endforeach
+                    </div>
+                @endif
+            </div>
+
+            <div>
+                <span class="mb-2 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/40">Comunidade</span>
+                @if ($estruturasComunidade->isEmpty())
+                    <p class="text-[.8rem] italic text-parchment/30">Nenhuma estrutura pública de outro mestre ainda.</p>
+                @else
+                    <div class="flex flex-col gap-1.5">
+                        @foreach ($estruturasComunidade as $estruturaItem)
+                            <div wire:key="estrutura-comunidade-{{ $estruturaItem->id }}" class="flex flex-wrap items-center gap-2 rounded border border-white/10 bg-white/[.03] px-3 py-1.5">
+                                <span class="flex-1 truncate text-[.82rem] text-parchment/80">{{ $estruturaItem->nome }}</span>
+                                <span class="text-[.7rem] text-parchment/25 italic">por {{ $estruturaItem->mestre->user->name ?? '?' }}</span>
+                                <span class="text-[.7rem] text-parchment/30">{{ $estruturaItem->paredes_count }} {{ Str::plural('segmento', $estruturaItem->paredes_count) }}</span>
+                                <button type="button"
+                                    @click="estruturaArmada = { id: {{ $estruturaItem->id }}, nome: {{ json_encode($estruturaItem->nome) }}, paredes: {{ json_encode($estruturaItem->paredes->map(fn ($p) => ['x1' => $p->x1, 'y1' => $p->y1, 'x2' => $p->x2, 'y2' => $p->y2, 'ehPorta' => $p->eh_porta, 'ehJanela' => $p->eh_janela])) }} }; $wire.set('posicionandoEstruturas', false)"
+                                    class="rounded border border-accent/40 px-2.5 py-1 font-heading text-[.65rem] uppercase tracking-wider text-accent transition-colors hover:bg-accent/10">
+                                    Selecionar
+                                </button>
+                            </div>
+                        @endforeach
+                    </div>
+                @endif
+            </div>
+        </div>
+    @endif
+
+    {{--
+        Barra flutuante enquanto uma estrutura está "armada" (selecionada,
+        esperando o clique na mesa pra carimbar) -- x-if porque só faz
+        sentido existir no DOM enquanto houver algo armado.
+    --}}
+    <template x-if="estruturaArmada !== null">
+        <div class="mb-4 flex flex-wrap items-center gap-3 rounded border border-accent/40 bg-accent/10 p-3">
+            <span class="text-[.82rem] text-accent">Clique na mesa pra carimbar "<span x-text="estruturaArmada?.nome"></span>"</span>
+            <button type="button" @click="estruturaArmada = null"
+                class="ml-auto rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+                Cancelar
+            </button>
+        </div>
+    </template>
+
     @if ($mesa->combate_ativo)
         <div class="mb-4 flex flex-wrap items-center gap-3 rounded border border-ember/30 bg-ink/60 p-3 backdrop-blur-sm">
             <span class="shrink-0 font-heading text-[.7rem] uppercase tracking-wider text-ember">
@@ -1762,13 +2120,34 @@
             pincel escolhido (ver finalizarRetanguloFog() e
             MesaVirtualBoard::aplicarRetanguloFog()); "selecionar" só
             acumula do lado do cliente pra formar um grupo nomeado depois.
+
+            Botão DIREITO do mouse ($event.button === 2) sempre move a
+            câmera, não importa qual ferramenta esteja ativa -- assim dá
+            pra reposicionar a mesa sem precisar desmarcar Paredes/Névoa/
+            Régua/Desenhar toda vez. @contextmenu.prevent some com o menu
+            de clique-direito do navegador (senão apareceria por cima da
+            mesa toda vez que o botão direito for solto).
         --}}
-        @mousedown="$wire.editandoParedes ? iniciarDesenhoParede($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : (desenhoFerramenta ? iniciarDesenhoForma($event, desenhoFerramenta, {{ json_encode($tokensPosJson) }}) : iniciarPanCamera($event)))"
-        @touchstart="$wire.editandoParedes ? iniciarDesenhoParede($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : (desenhoFerramenta ? iniciarDesenhoForma($event, desenhoFerramenta, {{ json_encode($tokensPosJson) }}) : iniciarPanCamera($event)))"
+        @contextmenu.prevent
+        @mousedown="$event.button === 2 ? iniciarPanCamera($event) : (estruturaArmada !== null ? posicionarEstruturaArmada($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoParedes ? iniciarDesenhoParede($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : (desenhoFerramenta ? iniciarDesenhoForma($event, desenhoFerramenta, {{ json_encode($tokensPosJson) }}, {{ json_encode($desenhosJson) }}) : iniciarPanCamera($event)))))"
+        @touchstart="estruturaArmada !== null ? posicionarEstruturaArmada($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoParedes ? iniciarDesenhoParede($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : (desenhoFerramenta ? iniciarDesenhoForma($event, desenhoFerramenta, {{ json_encode($tokensPosJson) }}, {{ json_encode($desenhosJson) }}) : iniciarPanCamera($event))))"
         :style="estiloFundo('{{ $mesa->grid_tipo }}', {!! $imagemFundoUrl ? "'" . addslashes($imagemFundoUrl) . "'" : 'null' !!})"
         class="relative aspect-square w-full max-w-5xl overflow-hidden rounded border border-accent/25 shadow-inner"
         :class="$wire.editandoParedes ? 'cursor-crosshair' : ($wire.editandoFog ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing')"
     >
+        {{--
+            Contorno de referência visual do tamanho do mapa (largura/
+            altura opcionais, definidas no painel Layout) -- z-[2], abaixo
+            até das paredes (z-[3]), só uma marcação de fundo; funciona
+            pra qualquer grid_tipo, inclusive sem_grid. Não trava token
+            nem câmera, que continuam podendo ir além dele.
+        --}}
+        @if ($mesa->largura && $mesa->altura)
+            <div :style="estiloLimiteMapa({{ $mesa->largura }}, {{ $mesa->altura }})"
+                class="pointer-events-none absolute z-[2] border-2 border-dashed border-accent/40"
+            ></div>
+        @endif
+
         {{--
             Paredes: barrinhas <div> rotacionadas via CSS (transform: rotate),
             NÃO um <svg> com <template x-for> dentro -- Alpine não escaneia
@@ -1787,11 +2166,72 @@
         --}}
         {{-- {{ }} (escapado) de propósito -- json_encode() gera aspas duplas
              literais, que quebrariam o atributo x-for="..." (também
-             delimitado por aspas duplas). --}}
-        <template x-for="parede in {{ json_encode($paredesJson) }}" :key="'parede-' + parede[0]">
-            <div :style="estiloParede(parede[1], parede[2], parede[3], parede[4])"
-                class="pointer-events-none absolute z-[3] origin-left rounded-full bg-gold"
+             delimitado por aspas duplas). Array associativo (não mais
+             posicional) desde que parede ganhou ehPorta/aberta/ehJanela --
+             ver MesaVirtualBoard::render(). --}}
+        <template x-for="parede in {{ json_encode($paredesJson) }}" :key="'parede-' + parede.id">
+            <div :style="estiloParede(parede.x1, parede.y1, parede.x2, parede.y2)"
+                class="pointer-events-none absolute z-[3] origin-left rounded-full"
+                :class="parede.ehJanela
+                    ? 'border-2 border-dashed border-lore bg-lore/30'
+                    : (!parede.ehPorta
+                        ? 'bg-gold'
+                        : (parede.aberta ? 'border-2 border-dashed border-ember bg-transparent' : 'bg-ember'))"
             ></div>
+        </template>
+
+        {{--
+            Prévia fantasma da estrutura armada, seguindo o cursor
+            (estruturaHoverMundo, atualizado em mover() mesmo sem nenhum
+            botão pressionado) -- soma o deslocamento a cada segmento
+            RELATIVO da estrutura, dando uma ideia de onde cada parede/
+            porta/janela cairia se clicasse agora. `?? []`/`?. ` protegem
+            contra estruturaArmada/estruturaHoverMundo ainda nulos (o
+            x-for simplesmente não renderiza nada nesse caso).
+        --}}
+        <template x-for="(segmento, idx) in (estruturaArmada?.paredes ?? [])" :key="'fantasma-' + idx">
+            <div :style="estiloParede(
+                    segmento.x1 + (estruturaHoverMundo?.x ?? 0), segmento.y1 + (estruturaHoverMundo?.y ?? 0),
+                    segmento.x2 + (estruturaHoverMundo?.x ?? 0), segmento.y2 + (estruturaHoverMundo?.y ?? 0)
+                )"
+                class="pointer-events-none absolute z-[3] origin-left rounded-full opacity-50"
+                :class="segmento.ehJanela
+                    ? 'border-2 border-dashed border-lore bg-lore/30'
+                    : (!segmento.ehPorta ? 'bg-gold' : 'bg-ember')"
+            ></div>
+        </template>
+
+        {{--
+            Botão de abrir/fechar porta -- SEMPRE visível quando
+            parede.ehPorta (não só dentro do painel "Paredes" como o
+            marcador de exclusão logo abaixo: jogador nunca tem esse
+            painel aberto, mas precisa poder clicar). z-[4], mesmo nível
+            do marcador de exclusão -- ABAIXO da névoa (z-[5]), então
+            fica escondido pelo mesmo motivo que a porta em si fica
+            (célula ainda não revelada), sem vazar "tem uma porta aqui"
+            através da névoa. Sem checagem de distância no cliente pro
+            jogador -- o clique sempre manda pro servidor, que rejeita
+            (403) se o token dele não estiver perto o bastante (ver
+            MesaVirtualBoard::alternarPorta()); mesmo espírito de
+            tolerância já aceito em moverToken() (autorização real só no
+            back-end, sem pré-checagem client-side).
+        --}}
+        <template x-for="parede in {{ json_encode($paredesJson) }}" :key="'porta-' + parede.id">
+            <template x-if="parede.ehPorta">
+                {{-- translate-y-3 extra (além do -translate-y-1/2 de
+                     centralizar) -- desloca pra baixo do marcador
+                     circular de excluir parede (h-5 w-5, mesmo ponto
+                     central), que só aparece quando o painel Paredes
+                     está aberto; sem esse deslocamento os dois ficam
+                     exatamente sobrepostos e ilegíveis. --}}
+                <button type="button"
+                    :style="estiloPontoParede(parede.x1, parede.y1, parede.x2, parede.y2)"
+                    @click="$wire.alternarPorta(parede.id)"
+                    class="absolute z-[4] -translate-x-1/2 -translate-y-1/2 translate-y-3 whitespace-nowrap rounded border px-1.5 py-0.5 font-heading text-[.6rem] uppercase tracking-wider transition-colors"
+                    :class="parede.aberta ? 'border-ember/60 bg-ink text-ember hover:bg-ember/20' : 'border-emerald-600/50 bg-ink text-emerald-400 hover:bg-emerald-600/10'"
+                    x-text="parede.aberta ? 'Fechar' : 'Abrir'"
+                ></button>
+            </template>
         </template>
 
         @if ($papel === 'mestre' && $editandoParedes)
@@ -1806,20 +2246,25 @@
                 Livewire toda vez que muda, um @if aqui já é reativo o
                 bastante, sem depender do x-show pra isso.
             --}}
-            <template x-for="parede in {{ json_encode($paredesJson) }}" :key="'parede-del-' + parede[0]">
+            <template x-for="parede in {{ json_encode($paredesJson) }}" :key="'parede-del-' + parede.id">
                 <button type="button"
-                    :style="estiloPontoParede(parede[1], parede[2], parede[3], parede[4])"
-                    @click="$wire.removerParede(parede[0])"
+                    :style="estiloPontoParede(parede.x1, parede.y1, parede.x2, parede.y2)"
+                    @click="$wire.removerParede(parede.id)"
                     class="absolute z-[4] flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-ember/60 bg-ink text-ember transition-colors hover:bg-ember/20"
                 >
                     <svg class="h-2.5 w-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 2l8 8M10 2l-8 8"/></svg>
                 </button>
             </template>
 
-            {{-- prévia da parede sendo desenhada agora (só o mestre vê) --}}
+            {{-- prévia da parede sendo desenhada agora (só o mestre vê) --
+                 muda de cor conforme $wire.desenhandoComoPorta/
+                 desenhandoComoJanela, mesmo truque que a prévia do
+                 retângulo de névoa já usa com $wire.fogPincel, pra avisar
+                 o que está prestes a criar. --}}
             <div x-show="desenhandoParede" x-cloak
                 :style="estiloParede(paredeInicio?.x ?? 0, paredeInicio?.y ?? 0, paredeFimAtual?.x ?? 0, paredeFimAtual?.y ?? 0)"
-                class="pointer-events-none absolute z-[3] origin-left rounded-full bg-gold/60"
+                class="pointer-events-none absolute z-[3] origin-left rounded-full"
+                :class="$wire.desenhandoComoJanela ? 'bg-lore/60' : ($wire.desenhandoComoPorta ? 'bg-ember/60' : 'bg-gold/60')"
             ></div>
         @endif
 
@@ -1848,8 +2293,8 @@
                     --}}
                     :class="tokenDestacado({{ $token->id }}, {{ $token->pos_x }}, {{ $token->pos_y }}, {{ $token->tamanho }}, {{ json_encode($desenhosJson) }}) ? 'ring-4 ring-ember ring-offset-2 ring-offset-ink' : ''"
                     @if ($papel === 'mestre' || $token->controlado_por_jogador_id === auth()->user()->jogador?->id)
-                        @mousedown.stop="iniciarArraste({{ $token->id }}, $event, {{ $token->tamanho }})"
-                        @touchstart.stop="iniciarArraste({{ $token->id }}, $event, {{ $token->tamanho }})"
+                        @mousedown.stop="iniciarArraste({{ $token->id }}, $event, {{ $token->tamanho }}, {{ $token->pos_x }}, {{ $token->pos_y }})"
+                        @touchstart.stop="iniciarArraste({{ $token->id }}, $event, {{ $token->tamanho }}, {{ $token->pos_x }}, {{ $token->pos_y }})"
                         class="absolute z-10 flex -translate-x-1/2 -translate-y-1/2 cursor-grab select-none items-center justify-center overflow-hidden rounded-full border-2 border-white/40 text-[.65rem] font-heading text-ink shadow-lg hover:z-20 active:cursor-grabbing"
                     @else
                         class="absolute z-10 flex -translate-x-1/2 -translate-y-1/2 select-none items-center justify-center overflow-hidden rounded-full border-2 border-white/40 text-[.65rem] font-heading text-ink shadow-lg hover:z-20 {{ $token->visivel ? '' : 'opacity-40' }}"
@@ -2058,28 +2503,38 @@
                 @endif
 
                 {{--
-                    rótulo (autor + tamanho + contagem, exceto pra 'livre'
-                    que não participa de contagem de acerto -- ver
-                    tokenAtingido()) e botão de remover -- só o dono do
-                    desenho ou o mestre conseguem clicar (o "×" só aparece
-                    nesses casos; os outros ainda veem o rótulo, só sem
-                    poder apagar).
+                    rótulo (autor + tamanho + contagem) e botão de remover --
+                    só o dono do desenho ou o mestre conseguem clicar (o "×"
+                    só aparece nesses casos; os outros ainda veem o rótulo,
+                    só sem poder apagar).
+
+                    'livre' NÃO tem esse rótulo -- a pedido do usuário, que
+                    achou estranho um "x pra clicar + nome de quem
+                    escreveu" boiando em cima de um traço de pincel; pra
+                    apagar um traço livre agora existe a ferramenta
+                    "Borracha" (ver botão "Borracha" no painel Desenhar e
+                    tentarApagarEm() abaixo), que apaga passando por cima do
+                    traço em vez de precisar acertar um "×" pequeno. As
+                    formas de régua (linha/cone/círculo) continuam com o
+                    rótulo normal -- elas precisam mostrar a contagem de
+                    atingidos, então remover o rótulo ali tiraria
+                    informação útil, não só o "×".
                 --}}
-                <div :style="estiloPontoParede({{ $rotuloX1 }}, {{ $rotuloY1 }}, {{ $rotuloX2 }}, {{ $rotuloY2 }})"
-                    class="pointer-events-none absolute z-[11] flex -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 whitespace-nowrap rounded border border-white/10 bg-ink/80 px-1.5 py-0.5 text-[.65rem] text-parchment/70 backdrop-blur-sm"
-                >
-                    <span>{{ $desenho['autorNome'] }}</span>
-                    @if ($tamanhoLabel)
-                        <span class="text-parchment/50">-- {{ $tamanhoLabel }}</span>
-                    @endif
-                    @if ($desenho['tipo'] !== 'livre')
+                @if ($desenho['tipo'] !== 'livre')
+                    <div :style="estiloPontoParede({{ $rotuloX1 }}, {{ $rotuloY1 }}, {{ $rotuloX2 }}, {{ $rotuloY2 }})"
+                        class="pointer-events-none absolute z-[11] flex -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 whitespace-nowrap rounded border border-white/10 bg-ink/80 px-1.5 py-0.5 text-[.65rem] text-parchment/70 backdrop-blur-sm"
+                    >
+                        <span>{{ $desenho['autorNome'] }}</span>
+                        @if ($tamanhoLabel)
+                            <span class="text-parchment/50">-- {{ $tamanhoLabel }}</span>
+                        @endif
                         <span x-text="'-- ' + contarAtingidos({{ json_encode($desenho) }}, {{ json_encode($tokensPosJson) }}) + ' atingido(s)'"></span>
-                    @endif
-                    @if ($ehDonoOuMestre)
-                        <button type="button" wire:click="removerDesenho({{ $desenho['id'] }})"
-                            class="pointer-events-auto ml-1 text-ember hover:text-ember/70">×</button>
-                    @endif
-                </div>
+                        @if ($ehDonoOuMestre)
+                            <button type="button" wire:click="removerDesenho({{ $desenho['id'] }})"
+                                class="pointer-events-auto ml-1 text-ember hover:text-ember/70">×</button>
+                        @endif
+                    </div>
+                @endif
             </div>
         @endforeach
 
@@ -2122,7 +2577,15 @@
                 ></polyline>
             </svg>
         </template>
-        <template x-if="desenhandoForma && desenhoFerramenta !== 'livre' && desenhoAtual">
+        {{-- Círculo mostrando o alcance da Borracha em volta do cursor,
+             só pra dar noção do que vai ser tocado/apagado enquanto
+             arrasta. --}}
+        <template x-if="desenhoFerramenta === 'borracha' && desenhoAtual">
+            <div :style="estiloDesenhoCirculo(desenhoAtual?.x ?? 0, desenhoAtual?.y ?? 0, 0.35)"
+                class="pointer-events-none absolute z-[8] rounded-full border-2 border-ember/70"
+            ></div>
+        </template>
+        <template x-if="desenhandoForma && desenhoFerramenta !== 'livre' && desenhoFerramenta !== 'borracha' && desenhoAtual">
         <div
             :style="estiloPontoParede(desenhoAtual?.x ?? 0, desenhoAtual?.y ?? 0, desenhoAtual?.x ?? 0, desenhoAtual?.y ?? 0)"
             class="pointer-events-none absolute z-[11] -translate-x-1/2 translate-y-3 whitespace-nowrap rounded border border-accent/30 bg-ink/80 px-1.5 py-0.5 text-[.65rem] text-accent/90 backdrop-blur-sm"
@@ -2130,6 +2593,50 @@
                 ? (formatarTamanho(tamanhoDesenhoEmAndamento(), '{{ $mesa->grid_tipo }}') + ' -- ' + contarAtingidos(montarDesenhoEmAndamento(), desenhoTokensSnapshot) + ' atingido(s)')
                 : ''"
         ></div>
+        </template>
+
+        {{--
+            Rastro do arraste -- uma linha ligando de onde o token estava
+            (arrasteInicioMundo) até onde está agora (posicoesLocais), pra
+            dar noção de onde começou a andar. Reaproveita estiloParede()
+            (mesma barrinha rotacionada que já desenha parede/régua-linha)
+            -- some junto com a distância, mesma condição de x-if.
+
+            z-[25] (acima do token: normal z-10, mas hover:z-20 se aplica
+            durante boa parte do arraste, já que o cursor tende a ficar sobre
+            o próprio token sendo arrastado) -- antes ficava em
+            z-[9], ABAIXO do token; num token grande (3=enorme, 4=
+            descomunal) o próprio círculo/imagem do token, sendo bem maior
+            que uma célula, cobria o trecho inicial da linha por cima do
+            centro real, dando a impressão de que o rastro "começava na
+            borda" do token em vez do centro -- na verdade só estava
+            escondido atrás dele. Ver docs/decisoes-estruturais.md.
+        --}}
+        <template x-if="arrastando !== null && distanciaArrasteAtual() !== null">
+            <div
+                :style="estiloParede(arrasteInicioMundo.x, arrasteInicioMundo.y, posicoesLocais[arrastando].x, posicoesLocais[arrastando].y)"
+                class="pointer-events-none absolute z-[25] origin-left rounded-full bg-accent/50"
+            ></div>
+        </template>
+
+        {{--
+            Quantas casas o token já andou nesse arraste -- some assim
+            que soltar (arrastando volta a null em soltar()), igual a
+            prévia da régua acima. Reaproveita formatarTamanho() (mesma
+            função da régua) pra ficar consistente com quadrados/
+            hexágonos/metros conforme o grid da mesa.
+
+            O deslocamento pra baixo (margin-top) usa raioTokenPx() em vez
+            de uma classe translate fixa -- um token grande (3/4) tem um
+            raio de tela bem maior que o deslocamento fixo que existia
+            antes, e o próprio token acabava cobrindo o rótulo "N casas".
+        --}}
+        <template x-if="arrastando !== null && distanciaArrasteAtual() !== null">
+            <div
+                :style="estiloPontoParede(posicoesLocais[arrastando].x, posicoesLocais[arrastando].y, posicoesLocais[arrastando].x, posicoesLocais[arrastando].y) + 'margin-top:' + (raioTokenPx(arrastandoTamanho) + 8) + 'px;'"
+                class="pointer-events-none absolute z-[25] -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded border border-accent/30 bg-ink/80 px-1.5 py-0.5 text-[.65rem] text-accent/90 backdrop-blur-sm"
+                x-text="formatarTamanho(distanciaArrasteAtual(), '{{ $mesa->grid_tipo }}')"
+            ></div>
         </template>
     </div>
 

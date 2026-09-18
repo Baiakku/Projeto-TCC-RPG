@@ -31,7 +31,14 @@
         <span class="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 border-l border-t border-[rgb(var(--accent-light))]/40"></span>
         <span class="pointer-events-none absolute bottom-2 right-2 h-3.5 w-3.5 border-b border-r border-[rgb(var(--accent-light))]/40"></span>
 
-        @if ($sistemas->isEmpty())
+        {{--
+            $sistemas (lista de sistemas PÚBLICOS) só importa pra escolha
+            livre -- vindo de uma campanha (?campanha_id=X), o sistema já
+            está determinado pela campanha (pode até ser privado, o
+            jogador já tem acesso por participar dela), então o formulário
+            sempre pode renderizar nesse caso, mesmo com $sistemas vazio.
+        --}}
+        @if ($sistemas->isEmpty() && ! $campanha)
             <p class="text-[.9rem] italic text-parchment/40">
                 Nenhum sistema público disponível ainda. Peça pro criador de um sistema marcar ele como público, ou aguarde algum ficar disponível.
             </p>
