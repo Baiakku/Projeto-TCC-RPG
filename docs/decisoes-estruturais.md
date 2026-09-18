@@ -3831,3 +3831,63 @@ esperado na página (nomes de habilidade, "2d4+Vigor"). `php artisan
 test` -- 444 passed (1185 assertions) depois de remover os testes
 temporários (eram só de verificação, não regressão permanente --
 não há comportamento de app novo aqui, só dado semeado).
+
+---
+
+## 2026-09-18 -- Pré-requisito "tipo item" agora aceita item de OUTRO módulo do mesmo sistema
+
+Usuário perguntou se uma Habilidade podia exigir uma Subclasse/
+Ramificação específica como pré-requisito (ex: "Companheiro Animal"
+só disponível pra quem seguiu "Domador de Feras"). Investigado: o
+sistema de Pré-requisitos (`ModuloConteudoPrerequisito`, tipo `item`)
+já existe e já é IMPOSTO de verdade -- `ModuloConteudo::
+prerequisitoAtendidoPor()` bloqueia `FichaEditor::adicionarConteudo()`
+se o pré-requisito não for cumprido -- mas a tela (`ConteudoController::
+create()`/`edit()`) só oferecia itens do MESMO módulo do conteúdo
+sendo criado (`$modulo->conteudos()`), então uma Habilidade só podia
+exigir outra Habilidade, nunca um item de outro módulo (ex: um módulo
+"ramificacoes" seria necessário pra modelar Subclasse como item
+escolhível, mas mesmo existindo esse módulo a tela não deixaria
+escolher um item de lá). A restrição era só da QUERY que monta o
+`<select>` -- o model (`prerequisito_conteudo_id` é um `belongsTo
+ModuloConteudo` comum) e a regra de validação antiga (`exists:
+modulo_conteudos,id`, sem filtro de módulo OU sistema) nunca
+impediram isso -- na real, a validação antiga aceitava cegamente
+qualquer id de `modulo_conteudos` existente no banco inteiro, de
+QUALQUER sistema/criador, só não oferecia essas opções na tela.
+
+**`ConteudoController.php`:**
+- `regrasPrerequisitos(Sistema $sistema, ?conteudoAtual)` (assinatura
+  mudou, agora recebe `$sistema`) -- troca `exists:modulo_conteudos,id`
+  solto por `Rule::exists('modulo_conteudos','id')->whereIn('modulo_id',
+  $idsModulosCatalogoDoSistema)`, fechando de vez o buraco de aceitar
+  item de sistema alheio (que já existia antes, só nunca era
+  explorável pela tela).
+- Novo `prerequisitosDisponiveis(Sistema $sistema, ?excluir)` --
+  substitui a query antiga de `create()`/`edit()`: busca
+  `ModuloConteudo` de QUALQUER módulo `papel=catalogo` do MESMO
+  sistema (não só do módulo atual), agrupado por nome do módulo
+  (`groupBy` + `sortKeys()`), excluindo o próprio item quando editando.
+- `_prerequisitos-input.blade.php`: o `<select>` de "Item do catálogo"
+  passa a renderizar `<optgroup>` por módulo (`@foreach ($disponiveis
+  as $nomeModulo => $itens)`), já que agora mistura itens de módulos
+  diferentes -- sem isso ficaria confuso saber de onde vem cada opção.
+
+Com isso, modelar Subclasse como um módulo catálogo próprio (ex:
+"ramificacoes", com um item por subclasse) já habilita a Habilidade
+exigi-la como pré-requisito, sem tocar em mais nada -- o bloqueio na
+ficha do jogador já funciona hoje pra qualquer `tipo=item`,
+independente de módulo. Modelar esse módulo de ramificações em si
+NÃO foi feito nesta rodada (usuário só perguntou se dava pra fazer o
+requisito cruzar módulo; a criação do módulo "ramificacoes" pro
+Krigers fica pra quando ele pedir).
+
+**Verificação:** `tests/Feature/PrerequisitosConteudoTest.php` ganhou
+2 testes (pré-requisito de outro módulo do mesmo sistema funciona;
+pré-requisito de item de OUTRO sistema é rejeitado na validação) --
+`php artisan test` -- 446 passed (1191 assertions), incluindo os 5
+testes de pré-requisito já existentes intactos. Conferido também ao
+vivo (curl autenticado como o criador do Krigers): a tela de editar a
+habilidade "Combate com Duas Armas" (id=75) mostra dois `<optgroup>`
+("classes", com "Caçador"; "habilidades", com as outras 51 -- sem o
+próprio item, confirmando que a auto-exclusão continua funcionando).

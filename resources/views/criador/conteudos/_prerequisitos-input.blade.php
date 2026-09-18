@@ -45,8 +45,12 @@
                 <select :name="`prerequisitos[${index}][prerequisito_conteudo_id]`" x-model="linha.prerequisito_conteudo_id"
                     class="min-w-[220px] flex-1 rounded border border-accent/25 bg-white/[.04] px-2.5 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
                     <option value="" class="bg-ink">Selecione um item...</option>
-                    @foreach ($prerequisitosDisponiveis as $p)
-                        <option value="{{ $p->id }}" class="bg-ink">{{ $p->nome }}</option>
+                    @foreach ($prerequisitosDisponiveis as $nomeModulo => $itens)
+                        <optgroup label="{{ $nomeModulo }}" class="bg-ink">
+                            @foreach ($itens as $p)
+                                <option value="{{ $p->id }}" class="bg-ink">{{ $p->nome }}</option>
+                            @endforeach
+                        </optgroup>
                     @endforeach
                 </select>
             </template>

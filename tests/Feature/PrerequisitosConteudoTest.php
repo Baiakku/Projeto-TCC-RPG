@@ -121,6 +121,58 @@ test('não exclui item usado como pré-requisito de outro', function () {
     expect(ModuloConteudo::find($juramento->id))->not->toBeNull();
 });
 
+test('pré-requisito tipo item pode vir de outro módulo do mesmo sistema (ex: habilidade exige ramificação)', function () {
+    [$criadorUser, $sistema, $modulo] = criarModuloComCriador(); // módulo "classes"
+    $this->actingAs($criadorUser);
+
+    $ramificacoes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'ramificacoes']);
+    $domadorDeFeras = ModuloConteudo::create([
+        'modulo_id' => $ramificacoes->id,
+        'criador_id' => $criadorUser->criador->id,
+        'nome' => 'Domador de Feras',
+        'visibilidade' => 'publico',
+    ]);
+
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'habilidades']);
+
+    $response = $this->post(route('criador.sistemas.modulos.conteudos.store', [$sistema, $habilidades]), [
+        'nome' => 'Companheiro Animal',
+        'visibilidade' => 'publico',
+        'prerequisitos' => [
+            ['tipo' => 'item', 'prerequisito_conteudo_id' => $domadorDeFeras->id],
+        ],
+    ]);
+
+    $companheiro = ModuloConteudo::where('nome', 'Companheiro Animal')->first();
+    $response->assertRedirect(route('criador.sistemas.modulos.conteudos.show', [$sistema, $habilidades, $companheiro]));
+    expect($companheiro->prerequisitos->first()->prerequisito_conteudo_id)->toBe($domadorDeFeras->id);
+});
+
+test('pré-requisito tipo item não aceita conteúdo de outro sistema', function () {
+    [$criadorUser, $sistema, $modulo] = criarModuloComCriador();
+    $this->actingAs($criadorUser);
+
+    $outroSistema = Sistema::create(['criador_id' => $criadorUser->criador->id, 'nome' => 'Outro Sistema', 'publico' => true]);
+    $outroModulo = Modulo::create(['sistema_id' => $outroSistema->id, 'nome' => 'itens']);
+    $itemAlheio = ModuloConteudo::create([
+        'modulo_id' => $outroModulo->id,
+        'criador_id' => $criadorUser->criador->id,
+        'nome' => 'Item de Outro Sistema',
+        'visibilidade' => 'publico',
+    ]);
+
+    $response = $this->post(route('criador.sistemas.modulos.conteudos.store', [$sistema, $modulo]), [
+        'nome' => 'Teste',
+        'visibilidade' => 'publico',
+        'prerequisitos' => [
+            ['tipo' => 'item', 'prerequisito_conteudo_id' => $itemAlheio->id],
+        ],
+    ]);
+
+    $response->assertSessionHasErrors('prerequisitos.0.prerequisito_conteudo_id');
+    expect(ModuloConteudo::where('nome', 'Teste')->first())->toBeNull();
+});
+
 test('remover o pré-requisito que causava o bloqueio permite excluir depois', function () {
     [$criadorUser, $sistema, $modulo] = criarModuloComCriador();
     $this->actingAs($criadorUser);

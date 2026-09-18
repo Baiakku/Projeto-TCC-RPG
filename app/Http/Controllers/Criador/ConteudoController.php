@@ -10,6 +10,8 @@ use App\Support\ResolvedorFormulaCampos;
 use App\Support\TabelaPorNivel;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Collection;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class ConteudoController extends Controller
@@ -36,7 +38,7 @@ class ConteudoController extends Controller
             'sistema'                  => $sistema,
             'modulo'                   => $modulo,
             'campos'                   => $modulo->campos()->orderBy('ordem')->get(),
-            'prerequisitosDisponiveis' => $modulo->conteudos()->orderBy('nome')->get(['id', 'nome']),
+            'prerequisitosDisponiveis' => $this->prerequisitosDisponiveis($sistema),
             'prerequisitosIniciais'    => collect(),
         ]);
     }
@@ -49,7 +51,7 @@ class ConteudoController extends Controller
             'nome'         => ['required', 'string', 'min:2', 'max:150'],
             'descricao'    => ['nullable', 'string', 'max:2000'],
             'visibilidade' => ['required', 'in:privado,campanha,publico'],
-            ...$this->regrasPrerequisitos(),
+            ...$this->regrasPrerequisitos($sistema),
         ], [
             'nome.required' => 'O nome é obrigatório.',
             'nome.min'      => 'O nome deve ter pelo menos 2 caracteres.',
@@ -95,9 +97,7 @@ class ConteudoController extends Controller
             'modulo'                   => $modulo,
             'conteudo'                 => $conteudo,
             'campos'                   => $modulo->campos()->orderBy('ordem')->get(),
-            'prerequisitosDisponiveis' => $modulo->conteudos()
-                ->where('id', '!=', $conteudo->id)
-                ->orderBy('nome')->get(['id', 'nome']),
+            'prerequisitosDisponiveis' => $this->prerequisitosDisponiveis($sistema, $conteudo),
             'prerequisitosIniciais'    => $conteudo->prerequisitos,
         ]);
     }
@@ -111,7 +111,7 @@ class ConteudoController extends Controller
             'nome'         => ['required', 'string', 'min:2', 'max:150'],
             'descricao'    => ['nullable', 'string', 'max:2000'],
             'visibilidade' => ['required', 'in:privado,campanha,publico'],
-            ...$this->regrasPrerequisitos($conteudo),
+            ...$this->regrasPrerequisitos($sistema, $conteudo),
         ]);
 
         $conteudo->update([
@@ -247,9 +247,18 @@ class ConteudoController extends Controller
      * uma com um "tipo" que muda quais dos outros campos são obrigatórios).
      * $conteudoAtual só existe em update() -- usado pra impedir um item de
      * ter ele mesmo como pré-requisito do tipo "item".
+     *
+     * "Item do catálogo" pode vir de QUALQUER módulo catálogo do MESMO
+     * sistema (não só do módulo do item sendo criado/editado -- ex: uma
+     * Habilidade exigir uma Ramificação, que vive em outro módulo) --
+     * ver prerequisitosDisponiveis(). A regra `exists` sozinha aceitaria
+     * qualquer id de modulo_conteudos, de qualquer sistema/criador; o
+     * `Rule::exists(...)->where(...)` trava isso ao mesmo sistema.
      */
-    private function regrasPrerequisitos(?ModuloConteudo $conteudoAtual = null): array
+    private function regrasPrerequisitos(Sistema $sistema, ?ModuloConteudo $conteudoAtual = null): array
     {
+        $idsModulosCatalogoDoSistema = $sistema->modulos()->where('papel', Modulo::PAPEL_CATALOGO)->pluck('id');
+
         return [
             'prerequisitos'                             => ['nullable', 'array'],
             'prerequisitos.*.tipo'                       => ['required', 'in:texto,item,atributo'],
@@ -257,7 +266,9 @@ class ConteudoController extends Controller
             'prerequisitos.*.atributo'                    => ['nullable', 'string', 'max:60', 'required_if:prerequisitos.*.tipo,atributo'],
             'prerequisitos.*.valor_minimo'                => ['nullable', 'integer', 'required_if:prerequisitos.*.tipo,atributo'],
             'prerequisitos.*.prerequisito_conteudo_id'    => [
-                'nullable', 'exists:modulo_conteudos,id', 'required_if:prerequisitos.*.tipo,item',
+                'nullable',
+                Rule::exists('modulo_conteudos', 'id')->whereIn('modulo_id', $idsModulosCatalogoDoSistema),
+                'required_if:prerequisitos.*.tipo,item',
                 function ($attr, $value, $fail) use ($conteudoAtual) {
                     if ($conteudoAtual && $value == $conteudoAtual->id) {
                         $fail('Um conteúdo não pode ser pré-requisito dele mesmo.');
@@ -265,6 +276,26 @@ class ConteudoController extends Controller
                 },
             ],
         ];
+    }
+
+    /**
+     * Itens de catálogo elegíveis pra virar "pré-requisito do tipo item" de
+     * um conteúdo -- de QUALQUER módulo papel=catalogo do MESMO sistema
+     * (não só do módulo do conteúdo atual), agrupados por nome do módulo
+     * pra exibir em <optgroup> (ver _prerequisitos-input.blade.php). Ex: uma
+     * Habilidade exigindo um item do módulo Ramificações, ou uma Magia
+     * exigindo outra Magia -- ambos os casos moram no mesmo sistema, em
+     * módulos diferentes ou no mesmo.
+     */
+    private function prerequisitosDisponiveis(Sistema $sistema, ?ModuloConteudo $excluir = null): Collection
+    {
+        return ModuloConteudo::whereHas('modulo', fn ($q) => $q->where('sistema_id', $sistema->id)->where('papel', Modulo::PAPEL_CATALOGO))
+            ->when($excluir, fn ($q) => $q->where('id', '!=', $excluir->id))
+            ->with('modulo:id,nome')
+            ->orderBy('nome')
+            ->get(['id', 'nome', 'modulo_id'])
+            ->groupBy(fn (ModuloConteudo $c) => $c->modulo->nome)
+            ->sortKeys();
     }
 
     /**
