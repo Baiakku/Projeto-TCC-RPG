@@ -125,6 +125,7 @@ class DatabaseSeeder extends Seeder
             $modulo = Modulo::create([
                 'sistema_id' => $sistema->id,
                 'nome'       => $nome,
+                'ordem'      => ($sistema->modulos()->max('ordem') ?? 0) + 1,
                 'ativo'      => true,
             ]);
 

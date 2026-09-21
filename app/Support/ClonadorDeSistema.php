@@ -45,6 +45,7 @@ class ClonadorDeSistema
             $moduloNovo = Modulo::create([
                 'sistema_id' => $novo->id,
                 'nome' => $moduloBase->nome,
+                'ordem' => $moduloBase->ordem,
                 'papel' => $moduloBase->papel,
                 'papel_catalogo' => $moduloBase->papel_catalogo,
                 'ativo' => $moduloBase->ativo,

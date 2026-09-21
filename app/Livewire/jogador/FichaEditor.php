@@ -134,7 +134,6 @@ class FichaEditor extends Component
         return $this->ficha->sistema->modulos()
             ->where('papel', Modulo::PAPEL_CATALOGO)
             ->where('ativo', true)
-            ->orderBy('nome')
             ->get();
     }
 

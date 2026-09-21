@@ -62,6 +62,19 @@
             @foreach ($modulos as $modulo)
                 <div wire:key="modulo-{{ $modulo->id }}"
                      class="flex flex-wrap items-center gap-4 rounded border border-accent/15 bg-ink/65 p-4 backdrop-blur-sm transition-colors hover:border-accent/35">
+                    @if (! $busca && ! $filtro)
+                        <div class="flex flex-col gap-0.5">
+                            <button wire:click="mover({{ $modulo->id }}, 'up')" title="Mover pra cima"
+                                class="flex h-3.5 w-3.5 items-center justify-center text-parchment/25 hover:text-parchment/60">
+                                <svg viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1 5l4-4 4 4"/></svg>
+                            </button>
+                            <button wire:click="mover({{ $modulo->id }}, 'down')" title="Mover pra baixo"
+                                class="flex h-3.5 w-3.5 items-center justify-center text-parchment/25 hover:text-parchment/60">
+                                <svg viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1 1l4 4 4-4"/></svg>
+                            </button>
+                        </div>
+                    @endif
+
                     <div class="flex h-[42px] w-[42px] flex-shrink-0 items-center justify-center rounded-full border border-accent/25 bg-accent/10">
                         <svg class="h-5 w-5" viewBox="0 0 20 20" fill="none" stroke="#6B9FD4" stroke-width="1.4">
                             <path d="M4 3h9M4 3v14M4 17h9M13 3v14"/>

@@ -47,6 +47,7 @@ class ModuloController extends Controller
 
         $modulo = $sistema->modulos()->create([
             'nome'  => $validated['nome'],
+            'ordem' => ($sistema->modulos()->max('ordem') ?? 0) + 1,
             'papel' => $validated['papel'],
             'papel_catalogo' => $validated['papel_catalogo'] ?? null,
             'ativo' => true,

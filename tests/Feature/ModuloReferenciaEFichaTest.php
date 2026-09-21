@@ -206,6 +206,65 @@ test('nao deixa excluir modulo referenciado por um campo de outro modulo', funct
     expect(Modulo::find($magias->id))->not->toBeNull();
 });
 
+// ── Modulo::ordem ────────────────────────────────────────────────────────────
+
+test('modulo criado via formulario recebe a proxima ordem sequencial', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $this->actingAs($criadorUser);
+
+    $this->post(route('criador.sistemas.modulos.store', $sistema), ['nome' => 'Primeiro', 'papel' => 'catalogo']);
+    $this->post(route('criador.sistemas.modulos.store', $sistema), ['nome' => 'Segundo', 'papel' => 'catalogo']);
+
+    $modulos = $sistema->modulos()->get();
+    expect($modulos->firstWhere('nome', 'Primeiro')->ordem)->toBe(1);
+    expect($modulos->firstWhere('nome', 'Segundo')->ordem)->toBe(2);
+});
+
+test('mover sobe um modulo, trocando de lugar com o anterior', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $a = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'A', 'ordem' => 1]);
+    $b = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'B', 'ordem' => 2]);
+    $c = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'C', 'ordem' => 3]);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(ModulosIndex::class, ['sistema' => $sistema])
+        ->call('mover', $b->id, 'up');
+
+    expect($a->fresh()->ordem)->toBe(2);
+    expect($b->fresh()->ordem)->toBe(1);
+    expect($c->fresh()->ordem)->toBe(3);
+
+    $ordenados = $sistema->modulos()->pluck('nome');
+    expect($ordenados->all())->toBe(['B', 'A', 'C']);
+});
+
+test('mover nao faz nada quando ja esta no limite (primeiro pra cima, ultimo pra baixo)', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $a = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'A', 'ordem' => 1]);
+    $b = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'B', 'ordem' => 2]);
+    $this->actingAs($criadorUser);
+
+    $component = Livewire::test(ModulosIndex::class, ['sistema' => $sistema]);
+    $component->call('mover', $a->id, 'up');
+    $component->call('mover', $b->id, 'down');
+
+    expect($a->fresh()->ordem)->toBe(1);
+    expect($b->fresh()->ordem)->toBe(2);
+});
+
+test('ficha do jogador exibe os modulos papel=ficha na ordem configurada, nao alfabetica', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    // nomes de propósito fora de ordem alfabética em relação à ordem numérica
+    Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Zelo', 'papel' => 'ficha', 'ordem' => 1]);
+    Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Astucia', 'papel' => 'ficha', 'ordem' => 2]);
+    $jogadorUser = User::factory()->create();
+    $ficha = Ficha::create(['jogador_id' => $jogadorUser->jogador->id, 'nome' => 'Herói', 'sistema_id' => $sistema->id]);
+
+    $ordem = $ficha->modulosFicha()->pluck('nome');
+
+    expect($ordem->all())->toBe(['Zelo', 'Astucia']);
+});
+
 // ── Ficha: CRUD e autorização ────────────────────────────────────────────────
 
 test('jogador so consegue criar personagem pra sistema publico', function () {

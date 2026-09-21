@@ -18,8 +18,7 @@ class ModulosIndex extends Component
     protected function modulosQuery()
     {
         $query = $this->sistema->modulos()
-            ->withCount(['conteudos', 'campos'])
-            ->orderBy('nome');
+            ->withCount(['conteudos', 'campos']);
 
         if ($this->filtro === 'ativos') {
             $query->where('ativo', true);
@@ -43,6 +42,39 @@ class ModulosIndex extends Component
     {
         $modulo = $this->sistema->modulos()->findOrFail($id);
         $modulo->update(['ativo' => ! $modulo->ativo]);
+    }
+
+    /**
+     * Sem drag-and-drop por enquanto (mesmo motivo/limitação de
+     * CamposManager::mover()) -- subir/descer troca a "ordem" com o
+     * vizinho. Opera sempre na lista COMPLETA (sem busca/filtro) do
+     * sistema, nunca na lista filtrada exibida em modulosQuery() --
+     * trocar com o "vizinho" de uma lista filtrada moveria o módulo pra
+     * perto de um item que não é realmente adjacente na ordem de
+     * verdade. A view só mostra os botões quando não há busca/filtro
+     * ativo, pelo mesmo motivo.
+     */
+    public function mover(int $id, string $direcao): void
+    {
+        $modulos = $this->sistema->modulos()->get();
+        $index = $modulos->search(fn ($m) => $m->id === $id);
+
+        if ($index === false) {
+            return;
+        }
+
+        $alvo = $direcao === 'up' ? $index - 1 : $index + 1;
+
+        if ($alvo < 0 || $alvo >= $modulos->count()) {
+            return;
+        }
+
+        $atual = $modulos[$index];
+        $vizinho = $modulos[$alvo];
+
+        $ordemTemp = $atual->ordem;
+        $atual->update(['ordem' => $vizinho->ordem]);
+        $vizinho->update(['ordem' => $ordemTemp]);
     }
 
     public function confirmarExclusao(int $id, string $nome): void

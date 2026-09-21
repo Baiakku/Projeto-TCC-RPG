@@ -38,6 +38,7 @@ class Modulo extends Model
     protected $fillable = [
         'sistema_id',
         'nome',
+        'ordem',
         'papel',
         'papel_catalogo',
         'ativo',

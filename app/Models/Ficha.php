@@ -104,7 +104,6 @@ class Ficha extends Model
             ->where('papel', Modulo::PAPEL_FICHA)
             ->where('ativo', true)
             ->with('campos')
-            ->orderBy('nome')
             ->get();
     }
 

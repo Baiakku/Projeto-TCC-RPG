@@ -47,7 +47,7 @@ class KrigersSistemaSeeder extends Seeder
     {
         return Modulo::firstOrCreate(
             ['sistema_id' => $sistema->id, 'nome' => $nome],
-            ['papel' => Modulo::PAPEL_FICHA, 'ativo' => true]
+            ['papel' => Modulo::PAPEL_FICHA, 'ativo' => true, 'ordem' => $this->proximaOrdemModulo($sistema)]
         );
     }
 
@@ -55,7 +55,7 @@ class KrigersSistemaSeeder extends Seeder
     {
         $modulo = Modulo::firstOrCreate(
             ['sistema_id' => $sistema->id, 'nome' => $nome],
-            ['papel' => Modulo::PAPEL_CATALOGO, 'ativo' => true, 'papel_catalogo' => $papelCatalogo]
+            ['papel' => Modulo::PAPEL_CATALOGO, 'ativo' => true, 'papel_catalogo' => $papelCatalogo, 'ordem' => $this->proximaOrdemModulo($sistema)]
         );
 
         $atualizacoes = [];
@@ -73,6 +73,11 @@ class KrigersSistemaSeeder extends Seeder
         }
 
         return $modulo;
+    }
+
+    private function proximaOrdemModulo(Sistema $sistema): int
+    {
+        return ($sistema->modulos()->max('ordem') ?? 0) + 1;
     }
 
     private function campo(Modulo $modulo, string $nome, string $tipo, int $ordem, array $extra = []): Campo

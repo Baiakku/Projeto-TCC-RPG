@@ -3891,3 +3891,76 @@ vivo (curl autenticado como o criador do Krigers): a tela de editar a
 habilidade "Combate com Duas Armas" (id=75) mostra dois `<optgroup>`
 ("classes", com "Caçador"; "habilidades", com as outras 51 -- sem o
 próprio item, confirmando que a auto-exclusão continua funcionando).
+
+---
+
+## 2026-09-21 -- Módulo ganha `ordem` própria (não é mais alfabética)
+
+Usuário perguntou se o criador conseguia montar o LAYOUT da ficha pra
+o jogador já ver uma sequência pensada ao criar o personagem.
+Investigado: hoje não existe nenhum controle visual de layout (grid,
+largura por campo, seção com título) -- isso seria uma feature grande,
+exigindo um modelo de dados novo pra posição/agrupamento e reescrever
+o renderizador da ficha. Mas achei um problema bem mais barato de
+resolver primeiro: `Modulo` não tinha NENHUMA ordem própria -- toda
+listagem (ficha do jogador, catálogo, painel do criador) sempre
+exibia por `nome` alfabético (`Ficha::modulosFicha()`, `FichaEditor::
+modulosCatalogo()`, `ModulosIndex::modulosQuery()`, todas com
+`orderBy('nome')` fixo), sem o criador poder escolher a sequência das
+seções da ficha (ex: "Atributos" antes de "Combate"). Diferente de
+`Campo`, que já tinha `ordem` desde sempre. Usuário pediu pra fazer só
+essa parte agora, deixando o layout visual completo pra depois.
+
+**Migration `add_ordem_a_modulos`:** `modulos.ordem` (unsignedInteger,
+default 0) + backfill no próprio `up()` -- cada módulo existente recebe
+a ordem alfabética que já era exibida até agora (por sistema), então
+ninguém vê os módulos "embaralharem" só por causa da migration.
+
+**`Sistema::modulos()`** (relação) ganhou `->orderBy('ordem')` -- mesmo
+padrão que `Modulo::campos()` já usava. Com isso, os `orderBy('nome')`
+espalhados em `Ficha::modulosFicha()`, `FichaEditor::modulosCatalogo()`
+e `ModulosIndex::modulosQuery()` viraram redundantes e foram
+removidos -- a ordenação por `ordem` já vem de graça de qualquer
+`$sistema->modulos()`/`$sistema->modulos` em qualquer lugar do app,
+sem precisar lembrar de repetir o orderBy em cada consulta nova.
+
+**Criação de módulo recebe a próxima ordem automaticamente**
+(`ModuloController::store()`, e os helpers `moduloFicha()`/
+`moduloCatalogo()` dos seeders `DndSistemaSeeder`/`KrigersSistemaSeeder`,
+e o `$criarModulo` de `DatabaseSeeder`) -- mesmo padrão de
+`CamposManager` pro `Campo.ordem` (`max('ordem') + 1`), garantindo que
+um sistema recém-seedado já nasce com uma sequência sensata (a ordem
+em que os módulos aparecem no código do seeder) em vez de todo mundo
+empatado em 0.
+
+**Reordenar (`ModulosIndex::mover()`):** mesma limitação assumida de
+`CamposManager::mover()` -- sem drag-and-drop (exigiria SortableJS),
+só subir/descer trocando a `ordem` com o vizinho. Só que aqui a
+listagem pode estar filtrada (busca/filtro ativo/inativo) -- `mover()`
+sempre opera na lista COMPLETA do sistema (`$sistema->modulos()->get()`,
+sem `busca`/`filtro`), nunca na lista filtrada exibida na tela, senão
+trocar com o "vizinho" de uma busca filtrada moveria o módulo pra
+perto de um item que não é realmente adjacente na ordem de verdade. A
+view esconde os botões de mover quando `busca`/`filtro` estão ativos,
+pelo mesmo motivo -- evita o criador clicar achando que está movendo
+um vizinho de verdade.
+
+**`ClonadorDeSistema::clonarEstrutura()`** passa a copiar `ordem` do
+módulo do sistema BASE pro módulo clonado (mesmo que já fazia com
+`Campo.ordem`) -- sem isso, "Baseado em" perderia o layout do sistema
+original.
+
+**Verificação:** 4 testes novos em `ModuloReferenciaEFichaTest.php`
+(módulo criado via formulário recebe a próxima ordem; `mover` sobe
+trocando com o anterior e a listagem reflete; `mover` não faz nada nos
+limites; `Ficha::modulosFicha()` respeita a ordem configurada, não
+alfabética) -- `php artisan test` -- 450 passed (1200 assertions).
+Migration rodada de verdade no banco de dev: conferido via tinker que
+o backfill preservou a ordem alfabética anterior do sistema Krigers
+(1=Atributos, 2=Caminhos, 3=antecedentes, ..., 9=pericias); confirmado
+ao vivo (curl autenticado) que a tela `/criador/sistemas/26/modulos`
+mostra os módulos nessa mesma ordem, com os botões de subir/descer.
+
+Layout visual de verdade (grid, largura por campo, seções com título
+dentro de um módulo) continua não implementado -- ver a pergunta
+original do usuário; fica pra quando ele pedir essa parte.

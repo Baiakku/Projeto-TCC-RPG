@@ -65,7 +65,8 @@ class Sistema extends Model
 
     public function modulos()
     {
-        return $this->hasMany(Modulo::class, 'sistema_id');
+        return $this->hasMany(Modulo::class, 'sistema_id')
+                    ->orderBy('ordem');
     }
 
     public function modulosAtivos()
