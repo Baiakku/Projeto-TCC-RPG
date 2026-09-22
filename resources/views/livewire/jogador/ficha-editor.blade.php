@@ -86,9 +86,11 @@
                                     <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 1l4 4-4 4"/></svg>
                                 </button>
                                 <span class="flex-1 truncate text-[.85rem] text-parchment/85">{{ $conteudo->nome }}</span>
-                                <input type="number" min="1" value="{{ $conteudo->pivot->level }}" placeholder="nível"
-                                    wire:change="atualizarNivel({{ $conteudo->id }}, $event.target.value)"
-                                    class="w-20 rounded border border-accent/25 bg-white/[.04] px-2 py-1 text-center text-[.82rem] text-parchment focus:border-accent/50 focus:outline-none">
+                                @if ($modulo->usaNivelDoItemEscolhido())
+                                    <input type="number" min="1" value="{{ $conteudo->pivot->level }}" placeholder="nível"
+                                        wire:change="atualizarNivel({{ $conteudo->id }}, $event.target.value)"
+                                        class="w-20 rounded border border-accent/25 bg-white/[.04] px-2 py-1 text-center text-[.82rem] text-parchment focus:border-accent/50 focus:outline-none">
+                                @endif
                                 <button type="button" wire:click="removerConteudo({{ $conteudo->id }})"
                                     wire:confirm="Remover &quot;{{ addslashes($conteudo->nome) }}&quot; da ficha?"
                                     class="text-[.7rem] text-parchment/35 underline decoration-dotted hover:text-ember">
@@ -127,8 +129,10 @@
                             <option value="{{ $opcao->id }}" class="bg-ink">{{ $opcao->nome }}</option>
                         @endforeach
                     </select>
-                    <input type="number" min="1" wire:model="novoNivel.{{ $modulo->id }}" placeholder="nível (opcional)"
-                        class="w-32 rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+                    @if ($modulo->usaNivelDoItemEscolhido())
+                        <input type="number" min="1" wire:model="novoNivel.{{ $modulo->id }}" placeholder="nível (opcional)"
+                            class="w-32 rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+                    @endif
                     <button type="button" wire:click="adicionarConteudo({{ $modulo->id }})"
                         class="shrink-0 rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
                         Adicionar

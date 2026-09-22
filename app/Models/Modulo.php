@@ -112,4 +112,21 @@ class Modulo extends Model
         return $this->papel_catalogo === self::PAPEL_CATALOGO_RACA
             || ($this->papel_catalogo === null && $this->nome === 'racas');
     }
+
+    /**
+     * true só quando o "nível" que o jogador digita ao escolher um item
+     * deste módulo (pivot fichas_conteudos.level) realmente alimenta
+     * alguma coisa: soma pro nível total do personagem (só módulo
+     * classe, ver Ficha::nivel()) ou decide qual linha usar numa tabela
+     * por nível (Ficha::variaveisDeConteudosEscolhidos()). Em qualquer
+     * outro módulo catálogo (ex: "habilidades" sem nenhum campo modo=
+     * tabela) esse nível não é lido em lugar nenhum -- exibir o input
+     * mesmo assim só confundia (parecia ligado ao campo "Nível" próprio
+     * do item, que é outra coisa, fixa pelo criador). Requer `campos`
+     * carregado -- ver FichaEditor::modulosCatalogo().
+     */
+    public function usaNivelDoItemEscolhido(): bool
+    {
+        return $this->ehClasse() || $this->campos->contains(fn (Campo $c) => $c->ehTabela());
+    }
 }

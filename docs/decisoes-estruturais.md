@@ -4042,3 +4042,38 @@ Alcance/Duração das habilidades já vêm no HTML antes mesmo de clicar
 expandir; escondido "criaturas" (`visivel_para_jogador=false`) via
 tinker, a seção sumiu da ficha do jogador mantendo as outras intactas,
 restaurado o valor original depois do teste.
+
+---
+
+## 2026-09-22 -- Input de "nível" ao lado do item escolhido só aparece quando faz sentido
+
+Usuário notou que o input de nível (`fichas_conteudos.level`, ao lado
+do "remover") aparecia até em Habilidades, e perguntou por quê --
+confundia com o campo "Nível" PRÓPRIO da habilidade (fixo, definido
+pelo criador, visível no painel de expandir da entrada acima). Esse
+pivot `level` só é lido em dois lugares: `Ficha::nivel()` (soma nível
+de módulo CLASSE pra nível total, multiclasse) e
+`Ficha::variaveisDeConteudosEscolhidos()` (escolhe a linha de um campo
+`modo=tabela` do módulo do item). Em qualquer módulo catálogo que não
+seja classe e não tenha nenhum campo `modo=tabela` -- caso de
+"habilidades" no Krigers -- esse valor não é lido em lugar nenhum,
+então mostrar o input era só ruído.
+
+**`Modulo::usaNivelDoItemEscolhido()`** (novo): `true` se `ehClasse()`
+OU se algum `campos` do módulo for `ehTabela()` (requer `campos`
+carregado, já eager-loaded em `FichaEditor::modulosCatalogo()`).
+`ficha-editor.blade.php` esconde os dois inputs de nível (o do item já
+escolhido E o "nível (opcional)" do formulário de adicionar) quando
+`false`. Não mexe em dado nenhum já salvo -- só a exibição; um módulo
+que só GANHASSE um campo tabela depois volta a mostrar o input
+normalmente, sem precisar de migração.
+
+**Verificação:** 5 testes novos em `ModuloReferenciaEFichaTest.php`
+(`usaNivelDoItemEscolhido()` true pra classe sem campo tabela, true
+pra catálogo comum COM campo tabela, false pra catálogo comum sem
+nenhum dos dois; ficha esconde os 2 inputs pro caso false; ficha
+continua mostrando pro caso classe). `php artisan test` -- 459 passed
+(1216 assertions). Conferido ao vivo na ficha "Nihil": só o item da
+classe "Caçador" manteve o input de nível; as habilidades escolhidas
+perderam o input, e o formulário de adicionar habilidade continua
+funcionando (select + botão), só sem o campo de nível.

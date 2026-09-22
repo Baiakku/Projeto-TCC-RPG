@@ -98,6 +98,68 @@ test('papel_catalogo explicito vence mesmo se o nome nao bater com a convencao a
         ->and($modulo->ehClasse())->toBeFalse();
 });
 
+// ── Modulo::usaNivelDoItemEscolhido() ────────────────────────────────────────
+
+test('modulo classe usa nivel do item escolhido, mesmo sem nenhum campo tabela', function () {
+    [, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes'])->load('campos');
+
+    expect($classes->usaNivelDoItemEscolhido())->toBeTrue();
+});
+
+test('modulo catalogo comum com campo modo=tabela usa nivel do item escolhido', function () {
+    [, $sistema] = criarSistemaComCriador();
+    $antecedentes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Antecedentes']);
+    Campo::create(['modulo_id' => $antecedentes->id, 'nome' => 'Bônus', 'tipo' => 'numero', 'modo' => 'tabela', 'ordem' => 1]);
+
+    expect($antecedentes->load('campos')->usaNivelDoItemEscolhido())->toBeTrue();
+});
+
+test('modulo catalogo comum sem campo tabela e sem ser classe nao usa nivel do item escolhido', function () {
+    [, $sistema] = criarSistemaComCriador();
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades']);
+    Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Nivel', 'tipo' => 'numero', 'ordem' => 1]);
+    Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Gasto', 'tipo' => 'texto', 'ordem' => 2]);
+
+    expect($habilidades->load('campos')->usaNivelDoItemEscolhido())->toBeFalse();
+});
+
+test('ficha do jogador esconde o input de nivel pra item de modulo que nao usa esse nivel', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades']);
+    $gasto = Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Gasto', 'tipo' => 'texto', 'ordem' => 1]);
+    $golpe = ModuloConteudo::create([
+        'modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Golpe Certeiro', 'visibilidade' => 'publico',
+        'data_json' => [$gasto->id => '1PM'],
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($golpe->id);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->assertSee('Golpe Certeiro')
+        ->assertDontSee('placeholder="nível"', false)
+        ->assertDontSee('placeholder="nível (opcional)"', false);
+});
+
+test('ficha do jogador continua mostrando o input de nivel pra item de modulo classe', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $classes = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'classes']);
+    $guerreiro = ModuloConteudo::create([
+        'modulo_id' => $classes->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Guerreiro', 'visibilidade' => 'publico',
+    ]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($guerreiro->id, ['level' => 3]);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->assertSee('placeholder="nível"', false);
+});
+
 // ── Campo::TIPO_REFERENCIA ───────────────────────────────────────────────────
 
 test('criador cria campo do tipo referencia apontando pra outro modulo', function () {
