@@ -4150,3 +4150,56 @@ habilidades de nível mais alto (Ataque Extra, Mais Habilidoso 2)
 ficaram por último, confirmando o fallback e a ordenação numérica.
 Configuração deixada aplicada de propósito (era literalmente o
 exemplo que o usuário deu do que queria).
+
+---
+
+## 2026-09-22 -- Seletor de "escolher item" separa em seções (`<optgroup>`) pelo campo de ordenação, não só ordena
+
+Complemento direto da entrada anterior: usuário pediu pra ir além de
+só ORDENAR por Nível -- queria "quebrar por seção" (Nível 1 separado
+de Nível 2, etc.) especificamente NO SELETOR de escolher item na
+ficha, pra facilitar achar o item certo num catálogo grande.
+
+**`Modulo::agruparConteudosEmSecoes()`** (novo): mesmo critério de
+`ordenarConteudos()` (compartilham `valorOrdenavel()`, extraído nessa
+rodada pra não duplicar), só que devolve uma Collection de GRUPOS em
+vez de uma lista plana -- uma seção por valor distinto do campo
+configurado (rótulo `"{nome do campo}: {valor}"`, ex: "Nivel: 1"),
+item sem valor cai numa seção "Sem {nome do campo}" sempre por
+último, e dentro de cada seção os itens ficam em ordem alfabética. Sem
+campo de ordenação configurado, devolve UM grupo só sob a chave `''`
+(string vazia) -- **não `null`**: PHP converte chave `null` de
+array/Collection pra `''` sozinho, então usar `null` de propósito só
+esconderia essa conversão; `''` deixa explícito o que a chave
+realmente é. **Erro pego pelo teste antes de ir pro ar**: a primeira
+versão usava `null` como chave e comparava `$nomeSecao === null` na
+view -- nunca era verdade (a chave real chegava como `''`), então TODO
+módulo sem ordenação configurada teria passado a renderizar um
+`<optgroup label="">` vazio ao redor da lista inteira, um regresso
+visual silencioso. O teste novo pra esse método (não um já existente)
+pegou isso na hora (`toBe([null])` falhou, `Actual: ['']`), corrigido
+antes de aplicar em qualquer lugar.
+
+**`FichaEditor::render()`**: `conteudosDisponiveisPorModulo` passa a
+vir de `agruparConteudosEmSecoes()` em vez de `ordenarConteudos()`.
+`ficha-editor.blade.php`: o `<select>` de "escolher item" agora itera
+as seções -- chave `''` renderiza `<option>` soltos (sem
+`<optgroup>`), qualquer outra chave vira um `<optgroup label="...">`
+de verdade. A lista de "já escolhidos" (fora do seletor) e o catálogo
+do mestre na mesa virtual continuam com `ordenarConteudos()` plano --
+"quebrar por seção" foi pedido especificamente "na hora de escolher"
+(o `<select>`), não pros outros lugares.
+
+**Verificação:** 3 testes novos em `ModuloReferenciaEFichaTest.php`
+(sem campo configurado, uma seção só sob `''`; com campo numero,
+seções por valor distinto + "Sem Nivel" por último + alfabético dentro
+da seção; ficha do jogador renderiza os `<optgroup>` de verdade no
+HTML). `php artisan test` -- 466 passed (1231 assertions). Conferido
+ao vivo na ficha "Nihil" (Krigers, já configurado pra ordenar
+Habilidades por Nível desde a rodada anterior): o HTML mostra
+`<optgroup label="Nivel: 1">` até `label="Nivel: 5"`, pula direto pra
+`label="Nivel: 7"` (não existe nível 6 nas habilidades cadastradas --
+seção simplesmente não aparece, não fica um buraco vazio) e termina
+com `label="Sem Nivel"` (só "Caçada Final (REVER)"); zero
+`<optgroup label="">` vazio em módulos sem ordenação configurada
+(ex: "classes").

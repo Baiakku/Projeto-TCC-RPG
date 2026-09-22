@@ -115,8 +115,16 @@
                 </div>
             @endif
 
-            @php $disponiveis = $conteudosDisponiveisPorModulo[$modulo->id] ?? collect(); @endphp
-            @if ($disponiveis->isEmpty())
+            {{-- $secoes: Collection agrupada por Modulo::agruparConteudosEmSecoes()
+                 -- chave '' (string vazia) = sem campo de ordenação
+                 configurado (lista plana); qualquer outra chave vira um
+                 <optgroup> (ex: "Nivel: 1"), pra separar visualmente um
+                 catálogo grande na hora de escolher. --}}
+            @php
+                $secoes = $conteudosDisponiveisPorModulo[$modulo->id] ?? collect();
+                $totalDisponiveis = $secoes->flatten(1);
+            @endphp
+            @if ($totalDisponiveis->isEmpty())
                 <p class="text-[.8rem] italic text-parchment/25">
                     {{ $escolhidos->isEmpty() ? 'Nenhum item público nesse módulo ainda.' : 'Todos os itens públicos já foram escolhidos.' }}
                 </p>
@@ -125,8 +133,18 @@
                     <select wire:model="novoConteudoId.{{ $modulo->id }}"
                         class="min-w-[180px] flex-1 rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
                         <option value="" class="bg-ink">Selecione...</option>
-                        @foreach ($disponiveis as $opcao)
-                            <option value="{{ $opcao->id }}" class="bg-ink">{{ $opcao->nome }}</option>
+                        @foreach ($secoes as $nomeSecao => $itens)
+                            @if ($nomeSecao === '')
+                                @foreach ($itens as $opcao)
+                                    <option value="{{ $opcao->id }}" class="bg-ink">{{ $opcao->nome }}</option>
+                                @endforeach
+                            @else
+                                <optgroup label="{{ $nomeSecao }}" class="bg-ink">
+                                    @foreach ($itens as $opcao)
+                                        <option value="{{ $opcao->id }}" class="bg-ink">{{ $opcao->nome }}</option>
+                                    @endforeach
+                                </optgroup>
+                            @endif
                         @endforeach
                     </select>
                     @if ($modulo->usaNivelDoItemEscolhido())

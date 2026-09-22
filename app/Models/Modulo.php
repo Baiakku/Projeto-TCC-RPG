@@ -159,15 +159,60 @@ class Modulo extends Model
             return $conteudos->sortBy('nome', SORT_NATURAL | SORT_FLAG_CASE)->values();
         }
 
-        return $conteudos->sortBy(function (ModuloConteudo $c) use ($campo) {
-            $valor = $c->data_json[$campo->id] ?? null;
+        return $conteudos->sortBy(fn (ModuloConteudo $c) => $this->valorOrdenavel($c, $campo))->values();
+    }
 
-            // sem valor preenchido vai pro fim, não pro início (0/'' furaria a fila)
-            if ($valor === null || $valor === '') {
-                return $campo->tipo === Campo::TIPO_NUMERO ? PHP_FLOAT_MAX : "\u{10FFFF}";
-            }
+    /**
+     * Agrupa uma coleção de ModuloConteudo em seções -- uma por valor
+     * distinto de `ordenar_conteudo_por_campo_id` (ex: "Nivel: 1",
+     * "Nivel: 2", ...), pra montar `<optgroup>` no seletor de "escolher
+     * item" e separar visualmente um catálogo grande (ex: Habilidades por
+     * nível). Sem campo configurado, devolve UM grupo só sob a chave `''`
+     * (string vazia, NUNCA `null` -- chave de array/Collection em PHP
+     * converte `null` pra `''` sozinho, então usar `''` de propósito evita
+     * confundir na hora de comparar) -- sinaliza "sem seção" pra quem
+     * consome decidir renderizar uma lista plana em vez de um único
+     * `<optgroup>` sem nome (ver ficha-editor.blade.php). Item sem valor
+     * preenchido cai no grupo "Sem {nome do campo}", sempre por último
+     * (mesmo critério de ordenação de valorOrdenavel()); dentro de cada
+     * seção, os itens ficam em ordem alfabética.
+     *
+     * @param  \Illuminate\Support\Collection<int, ModuloConteudo>  $conteudos
+     * @return \Illuminate\Support\Collection<string, \Illuminate\Support\Collection<int, ModuloConteudo>>
+     */
+    public function agruparConteudosEmSecoes($conteudos)
+    {
+        $campo = $this->ordenarConteudoPorCampo;
 
-            return $campo->tipo === Campo::TIPO_NUMERO ? (float) $valor : (string) $valor;
-        })->values();
+        if (! $campo) {
+            return collect(['' => $this->ordenarConteudos($conteudos)]);
+        }
+
+        return $conteudos
+            ->groupBy(function (ModuloConteudo $c) use ($campo) {
+                $valor = $c->data_json[$campo->id] ?? null;
+
+                return ($valor === null || $valor === '') ? "Sem {$campo->nome}" : "{$campo->nome}: {$valor}";
+            })
+            ->sortBy(fn ($itens) => $this->valorOrdenavel($itens->first(), $campo))
+            ->map(fn ($itens) => $itens->sortBy('nome', SORT_NATURAL | SORT_FLAG_CASE)->values());
+    }
+
+    /**
+     * Valor comparável de $conteudo pro campo de ordenação/seção --
+     * numérico de verdade se o campo for tipo=numero, string nos outros
+     * casos. Sem valor preenchido, vai pro FIM (não pro início -- 0/''
+     * furaria a fila). Compartilhado por ordenarConteudos() e
+     * agruparConteudosEmSecoes(), pra não duplicar esse critério.
+     */
+    private function valorOrdenavel(ModuloConteudo $conteudo, Campo $campo)
+    {
+        $valor = $conteudo->data_json[$campo->id] ?? null;
+
+        if ($valor === null || $valor === '') {
+            return $campo->tipo === Campo::TIPO_NUMERO ? PHP_FLOAT_MAX : "\u{10FFFF}";
+        }
+
+        return $campo->tipo === Campo::TIPO_NUMERO ? (float) $valor : (string) $valor;
     }
 }

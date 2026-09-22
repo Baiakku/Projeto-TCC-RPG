@@ -423,7 +423,11 @@ class FichaEditor extends Component
         foreach ($modulosCatalogo as $modulo) {
             $jaEscolhidosIds = ($fichaConteudosPorModulo[$modulo->id] ?? collect())->pluck('id');
 
-            $conteudosDisponiveisPorModulo[$modulo->id] = $modulo->ordenarConteudos(
+            // agrupado em seções (ex: "Nivel: 1", "Nivel: 2") quando o
+            // módulo tem um campo de ordenação configurado -- ver
+            // Modulo::agruparConteudosEmSecoes() e o <select> em
+            // ficha-editor.blade.php.
+            $conteudosDisponiveisPorModulo[$modulo->id] = $modulo->agruparConteudosEmSecoes(
                 $modulo->conteudos()
                     ->whereIn('visibilidade', $visibilidadesPermitidas)
                     ->whereNotIn('id', $jaEscolhidosIds)

@@ -224,6 +224,60 @@ test('ficha do jogador lista habilidades disponiveis e ja escolhidas por nivel q
     $componente->assertSee('Golpe Final')->assertSee('Investida');
 });
 
+// ── Modulo::agruparConteudosEmSecoes() ───────────────────────────────────────
+
+test('sem campo de ordenacao, agrupa tudo numa secao so (chave null)', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades'])->load('ordenarConteudoPorCampo');
+    $a = ModuloConteudo::create(['modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Investida', 'visibilidade' => 'publico']);
+
+    $secoes = $habilidades->agruparConteudosEmSecoes(collect([$a]));
+
+    expect($secoes->keys()->all())->toBe([''])
+        ->and($secoes['']->pluck('nome')->all())->toBe(['Investida']);
+});
+
+test('com campo numero configurado, agrupa uma secao por nivel distinto, item sem valor numa secao propria no fim', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades']);
+    $nivel = Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Nivel', 'tipo' => 'numero', 'ordem' => 1]);
+    $habilidades->update(['ordenar_conteudo_por_campo_id' => $nivel->id]);
+    $habilidades->load('ordenarConteudoPorCampo');
+
+    $zarpada2 = ModuloConteudo::create(['modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Zarpada', 'visibilidade' => 'publico', 'data_json' => [$nivel->id => 2]]);
+    $ataque1 = ModuloConteudo::create(['modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Ataque', 'visibilidade' => 'publico', 'data_json' => [$nivel->id => 1]]);
+    $bloqueio1 = ModuloConteudo::create(['modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Bloqueio', 'visibilidade' => 'publico', 'data_json' => [$nivel->id => 1]]);
+    $semNivel = ModuloConteudo::create(['modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Rever Isso', 'visibilidade' => 'publico']);
+
+    $secoes = $habilidades->agruparConteudosEmSecoes(collect([$zarpada2, $ataque1, $bloqueio1, $semNivel]));
+
+    expect($secoes->keys()->all())->toBe(['Nivel: 1', 'Nivel: 2', 'Sem Nivel'])
+        // dentro da secao "Nivel: 1", os itens ficam em ordem alfabetica
+        ->and($secoes['Nivel: 1']->pluck('nome')->all())->toBe(['Ataque', 'Bloqueio'])
+        ->and($secoes['Nivel: 2']->pluck('nome')->all())->toBe(['Zarpada'])
+        ->and($secoes['Sem Nivel']->pluck('nome')->all())->toBe(['Rever Isso']);
+});
+
+test('ficha do jogador mostra optgroup por nivel no seletor de habilidades disponiveis', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades']);
+    $nivel = Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Nivel', 'tipo' => 'numero', 'ordem' => 1]);
+    $habilidades->update(['ordenar_conteudo_por_campo_id' => $nivel->id]);
+
+    ModuloConteudo::create(['modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Investida', 'visibilidade' => 'publico', 'data_json' => [$nivel->id => 1]]);
+    ModuloConteudo::create(['modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Zarpada', 'visibilidade' => 'publico', 'data_json' => [$nivel->id => 2]]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->assertSee('<optgroup label="Nivel: 1"', false)
+        ->assertSee('<optgroup label="Nivel: 2"', false)
+        ->assertSee('Investida')
+        ->assertSee('Zarpada');
+});
+
 // ── Campo::TIPO_REFERENCIA ───────────────────────────────────────────────────
 
 test('criador cria campo do tipo referencia apontando pra outro modulo', function () {
