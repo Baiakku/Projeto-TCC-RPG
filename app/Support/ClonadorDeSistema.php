@@ -49,6 +49,7 @@ class ClonadorDeSistema
                 'papel' => $moduloBase->papel,
                 'papel_catalogo' => $moduloBase->papel_catalogo,
                 'ativo' => $moduloBase->ativo,
+                'visivel_para_jogador' => $moduloBase->visivel_para_jogador,
                 'config_json' => $moduloBase->config_json,
             ]);
 

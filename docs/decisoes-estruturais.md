@@ -3964,3 +3964,81 @@ mostra os módulos nessa mesma ordem, com os botões de subir/descer.
 Layout visual de verdade (grid, largura por campo, seções com título
 dentro de um módulo) continua não implementado -- ver a pergunta
 original do usuário; fica pra quando ele pedir essa parte.
+
+---
+
+## 2026-09-22 -- Módulo "só pra mestre" (`visivel_para_jogador`) + painel expandido com todas as infos do item escolhido na ficha
+
+Duas perguntas em sequência, ambas resolvidas nesta rodada.
+
+**(1) Módulo catálogo "mais pra mestre" (ex: Criaturas), que o jogador
+quase nunca usa.** Só existia `Modulo.ativo`, que esconde de TODO
+MUNDO -- inclusive da mesa virtual do mestre, que é exatamente onde
+"Criaturas" É usado (pra criar token de monstro). Investigado antes de
+mexer: `MesaVirtualBoard::conteudosDisponiveis()` já busca catálogo por
+um caminho TOTALMENTE separado do `FichaEditor` (`Sistema::conteudos()`,
+sem filtrar `Modulo.ativo` nem nada de `Modulo`) -- confirmando que dava
+pra esconder um módulo só da ficha do jogador sem risco nenhum de
+quebrar a tela do mestre.
+
+**`modulos.visivel_para_jogador`** (boolean, default `true` -- todo
+módulo já existente continua aparecendo como sempre): migration com
+`$attributes` no model pro mesmo gotcha de sempre (Eloquent não relê
+default do banco num `create()` que omite a coluna). Consumido só em
+`FichaEditor::modulosCatalogo()` (`->where('visivel_para_jogador',
+true)`) -- nenhuma outra tela filtra por ele. Só faz sentido em módulo
+`papel=catalogo` (esconder as próprias seções de atributos da ficha do
+DONO dela não faz sentido nenhum) -- travado em 3 lugares: a UI só
+mostra o toggle pra módulo catálogo (`modulos-index.blade.php` e
+`modulos/edit.blade.php`, ambos com o mesmo `x-show`/`@if` já usado pra
+`papel_catalogo`), `ModulosIndex::alternarVisivelParaJogador()` recusa
+mexer num módulo `papel=ficha`, e `ModuloController::update()` força
+`true` sempre que o `papel` salvo for `ficha` (cobre o caso de trocar
+de catálogo pra ficha com o campo já desmarcado). Toggle rápido na
+listagem (`ModulosIndex`) mesmo estilo do badge "Ativo"/"Inativo" já
+existente. `ClonadorDeSistema` passa a copiar o valor ao clonar
+estrutura, mesmo padrão de `ordem`/`ativo`.
+
+**(2) Ficha só mostrava nome + nível do item escolhido (ex: uma
+Habilidade), nada de Tipo/Gasto/Ação/Alcance/Duração nem a
+descrição.** Investigado: `$atributosExibiveisPorConteudo`
+(FichaEditor) só incluía campos `tipo=numero`/`booleano` -- Tipo (lista)
+e Gasto/Ação/Alcance/Duração (texto) ficavam de fora por construção, e
+`descricao` nunca era lida em lugar nenhum do lado do jogador. Achado
+um atalho e tanto: a tela do Criador (`criador/conteudos/show.blade.php`)
+já tinha exatamente essa funcionalidade pronta -- uma partial "somente
+leitura" (`criador/conteudos/campo-valor.blade.php`) que sabe formatar
+QUALQUER tipo de campo (número, booleano, tabela por nível, referência
+resolvendo pro nome do item referenciado, texto/lista/dado como
+string), inclusive marcando campo vazio com "— não preenchido —".
+
+**Removido** `$atributosExibiveisPorConteudo` inteiro de `FichaEditor.
+php` (a lógica curada de número/booleano) -- **substituído** por um
+botão de expandir/recolher por item escolhido (Alpine `x-show`, ícone
+gira 90°) que, aberto, mostra a `descricao` do item (se tiver) e reusa
+a MESMA partial `criador.conteudos.campo-valor` pra listar TODOS os
+campos do módulo dele, sem duplicar lógica de formatação nenhuma.
+`FichaEditor::modulosCatalogo()` ganhou `->with('campos')` (o `$modulo`
+do loop externo já FICA disponível pra partial, não precisa passar por
+`$conteudo->modulo`) -- zero query nova além da que já existia
+(`$fichaConteudosPorModulo` já vinha com `with('modulo.campos')`).
+Resolução de campo `tipo=referencia` pra nome (dentro da partial) roda
+uma query por campo-referência por item expandido -- aceito pelo mesmo
+padrão que a tela do Criador já usa pra isso, escala de sobra pro
+tamanho de ficha de personagem (não é lista de catálogo inteiro).
+
+**Verificação:** `tests/Feature/ModuloReferenciaEFichaTest.php` -- o
+teste antigo do resumo curado foi reescrito pra cobrir o painel novo
+(campo texto, campo vazio com placeholder, descrição, tudo no HTML
+mesmo com o painel começando fechado -- `assertSee` do Livewire lê o
+HTML bruto, não o estado visual do Alpine); mais 4 testes novos pro
+`visivel_para_jogador` (escondido some da ficha; nasce `true` por
+padrão; trocar pra `papel=ficha` reseta pra `true`; toggle não faz nada
+em módulo ficha). `php artisan test` -- 454 passed (1209 assertions).
+Conferido ao vivo na ficha real "Nihil" (personagem já existente do
+Krigers, com Caçador + 2 habilidades escolhidas): a descrição completa
+do Caçador ("...mestre das trilhas...") e os campos Gasto/Ação/
+Alcance/Duração das habilidades já vêm no HTML antes mesmo de clicar
+expandir; escondido "criaturas" (`visivel_para_jogador=false`) via
+tinker, a seção sumiu da ficha do jogador mantendo as outras intactas,
+restaurado o valor original depois do teste.

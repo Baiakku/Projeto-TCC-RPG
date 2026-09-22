@@ -265,6 +265,53 @@ test('ficha do jogador exibe os modulos papel=ficha na ordem configurada, nao al
     expect($ordem->all())->toBe(['Zelo', 'Astucia']);
 });
 
+// ── Modulo::visivel_para_jogador (módulo "só pra mestre") ───────────────────
+
+test('modulo catalogo marcado como so mestre nao aparece na ficha do jogador', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Criaturas', 'papel' => 'catalogo', 'visivel_para_jogador' => false]);
+    Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Itens', 'papel' => 'catalogo']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->assertDontSee('Criaturas')
+        ->assertSee('Itens');
+});
+
+test('novo modulo nasce visivel ao jogador por padrao', function () {
+    [, $sistema] = criarSistemaComCriador();
+
+    $modulo = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Magias', 'papel' => 'catalogo']);
+
+    expect($modulo->visivel_para_jogador)->toBeTrue();
+});
+
+test('marcar modulo como papel=ficha via update sempre volta visivel_para_jogador pra true', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $this->actingAs($criadorUser);
+    $modulo = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Criaturas', 'papel' => 'catalogo', 'visivel_para_jogador' => false]);
+
+    $this->put(route('criador.sistemas.modulos.update', [$sistema, $modulo]), [
+        'nome' => 'Criaturas', 'papel' => 'ficha',
+    ]);
+
+    expect($modulo->fresh()->visivel_para_jogador)->toBeTrue();
+});
+
+test('alternarVisivelParaJogador nao faz nada em modulo papel=ficha', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $modulo = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(ModulosIndex::class, ['sistema' => $sistema])
+        ->call('alternarVisivelParaJogador', $modulo->id);
+
+    expect($modulo->fresh()->visivel_para_jogador)->toBeTrue();
+});
+
 // ── Ficha: CRUD e autorização ────────────────────────────────────────────────
 
 test('jogador so consegue criar personagem pra sistema publico', function () {
@@ -2257,14 +2304,16 @@ test('dois campos planos de modulos diferentes com o mesmo nome normalizado nao 
     expect($editor->viewData('errosFormula')[$usaBonus->id])->toContain('desconhecido');
 });
 
-test('ficha editor mostra atributos do conteudo escolhido', function () {
+test('ficha editor mostra painel expandivel com todos os campos do conteudo escolhido, incluindo descricao', function () {
     [$criadorUser, $sistema] = criarSistemaComCriador();
     $racas = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'racas']);
     $bonusForca = Campo::create(['modulo_id' => $racas->id, 'nome' => 'Bônus de Força', 'tipo' => 'numero', 'ordem' => 1]);
     $bonusExtra = Campo::create(['modulo_id' => $racas->id, 'nome' => 'Bônus Nunca Preenchido', 'tipo' => 'numero', 'ordem' => 2]);
+    $tamanho = Campo::create(['modulo_id' => $racas->id, 'nome' => 'Tamanho', 'tipo' => 'texto', 'ordem' => 3]);
     $anao = ModuloConteudo::create([
         'modulo_id' => $racas->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Anão', 'visibilidade' => 'publico',
-        'data_json' => [$bonusForca->id => 2.0],
+        'descricao' => 'Baixos e resistentes.',
+        'data_json' => [$bonusForca->id => 2.0, $tamanho->id => 'Médio'],
     ]);
 
     $jogadorUser = User::factory()->create();
@@ -2272,9 +2321,17 @@ test('ficha editor mostra atributos do conteudo escolhido', function () {
     $ficha->conteudos()->attach($anao->id);
     $this->actingAs($jogadorUser);
 
+    // o painel de detalhes fica em x-show (Alpine, escondido até clicar em
+    // "expandir"), mas o conteúdo já vem no HTML -- inclusive campos texto/
+    // lista/dado, não só número/booleano como no resumo antigo, e campos
+    // sem valor aparecem com o placeholder em vez de sumir.
     Livewire::test(FichaEditor::class, ['ficha' => $ficha])
-        ->assertSee('Bônus de Força: 2')
-        ->assertDontSee('Bônus Nunca Preenchido');
+        ->assertSee('Baixos e resistentes.')
+        ->assertSee('Bônus de Força')
+        ->assertSee('Bônus Nunca Preenchido')
+        ->assertSee('— não preenchido —')
+        ->assertSee('Tamanho')
+        ->assertSee('Médio');
 });
 
 // ── ModuloConteudoPrerequisito aplicado ao escolher conteúdo (Achado A) ─────

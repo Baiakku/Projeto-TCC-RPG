@@ -74,6 +74,15 @@
                 <span class="text-[.85rem] text-parchment/50">Ativo</span>
             </label>
 
+            <label class="flex cursor-pointer items-center gap-3 pb-2.5" x-show="papel === 'catalogo'" x-cloak>
+                <span class="relative">
+                    <input type="checkbox" name="visivel_para_jogador" value="1" class="peer sr-only" {{ old('visivel_para_jogador', $modulo->visivel_para_jogador) ? 'checked' : '' }}>
+                    <span class="block h-6 w-11 rounded-full bg-white/10 transition-colors peer-checked:bg-sky-500/60"></span>
+                    <span class="absolute left-1 top-1 h-4 w-4 rounded-full bg-parchment/70 transition-transform peer-checked:translate-x-5"></span>
+                </span>
+                <span class="text-[.85rem] text-parchment/50">Visível ao jogador</span>
+            </label>
+
             <button type="submit"
                 class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-5 py-2.5 font-heading text-[.68rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
                 Salvar

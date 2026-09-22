@@ -44,6 +44,22 @@ class ModulosIndex extends Component
         $modulo->update(['ativo' => ! $modulo->ativo]);
     }
 
+    // Só faz sentido em módulo papel=catalogo (ver ModuloController::update()
+    // -- mesma trava lá pro form completo). Aqui nem mostra o botão pra um
+    // módulo papel=ficha (ver a view), mas travar de novo no back-end evita
+    // uma chamada direta via devtools deixando o módulo num estado sem
+    // sentido.
+    public function alternarVisivelParaJogador(int $id): void
+    {
+        $modulo = $this->sistema->modulos()->findOrFail($id);
+
+        if (! $modulo->ehCatalogo()) {
+            return;
+        }
+
+        $modulo->update(['visivel_para_jogador' => ! $modulo->visivel_para_jogador]);
+    }
+
     /**
      * Sem drag-and-drop por enquanto (mesmo motivo/limitação de
      * CamposManager::mover()) -- subir/descer troca a "ordem" com o

@@ -76,6 +76,7 @@ class ModuloController extends Controller
             'papel' => ['required', 'in:catalogo,ficha'],
             'papel_catalogo' => ['nullable', 'in:classe,raca', 'prohibited_unless:papel,catalogo'],
             'ativo' => ['boolean'],
+            'visivel_para_jogador' => ['boolean'],
         ]);
 
         $modulo->update([
@@ -83,6 +84,12 @@ class ModuloController extends Controller
             'papel' => $validated['papel'],
             'papel_catalogo' => $validated['papel_catalogo'] ?? null,
             'ativo' => $request->boolean('ativo'),
+            // só faz sentido esconder do jogador um módulo CATÁLOGO (ex:
+            // "Criaturas", de uso do mestre) -- um módulo papel=ficha É a
+            // própria ficha do personagem, não teria sentido nenhum
+            // escondê-lo do dono dela. Trava aqui, não só na tela, porque
+            // o form envia o campo sempre, independente do papel escolhido.
+            'visivel_para_jogador' => $validated['papel'] === 'catalogo' ? $request->boolean('visivel_para_jogador') : true,
         ]);
 
         return redirect()

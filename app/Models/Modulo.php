@@ -30,9 +30,11 @@ class Modulo extends Model
 
     // Eloquent não relê o default do banco num create() que omite a coluna
     // (fica null em memória até um refresh) -- declarar aqui evita esse
-    // gotcha pra quem criar um Modulo sem passar 'papel' explicitamente.
+    // gotcha pra quem criar um Modulo sem passar 'papel'/'visivel_para_
+    // jogador' explicitamente.
     protected $attributes = [
         'papel' => self::PAPEL_CATALOGO,
+        'visivel_para_jogador' => true,
     ];
 
     protected $fillable = [
@@ -42,14 +44,16 @@ class Modulo extends Model
         'papel',
         'papel_catalogo',
         'ativo',
+        'visivel_para_jogador',
         'config_json',
     ];
 
     protected function casts(): array
     {
         return [
-            'ativo'      => 'boolean',
-            'config_json' => 'array',
+            'ativo'                => 'boolean',
+            'visivel_para_jogador' => 'boolean',
+            'config_json'          => 'array',
         ];
     }
 

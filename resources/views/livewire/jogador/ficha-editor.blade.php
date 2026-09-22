@@ -78,25 +78,36 @@
             @if ($escolhidos->isNotEmpty())
                 <div class="mb-3 flex flex-col gap-1.5">
                     @foreach ($escolhidos as $conteudo)
-                        <div wire:key="escolhido-{{ $conteudo->id }}" class="flex flex-wrap items-center gap-2 rounded border border-white/10 bg-white/[.03] px-3 py-1.5">
-                            <span class="flex-1 truncate text-[.85rem] text-parchment/85">{{ $conteudo->nome }}</span>
-                            <input type="number" min="1" value="{{ $conteudo->pivot->level }}" placeholder="nível"
-                                wire:change="atualizarNivel({{ $conteudo->id }}, $event.target.value)"
-                                class="w-20 rounded border border-accent/25 bg-white/[.04] px-2 py-1 text-center text-[.82rem] text-parchment focus:border-accent/50 focus:outline-none">
-                            <button type="button" wire:click="removerConteudo({{ $conteudo->id }})"
-                                wire:confirm="Remover &quot;{{ addslashes($conteudo->nome) }}&quot; da ficha?"
-                                class="text-[.7rem] text-parchment/35 underline decoration-dotted hover:text-ember">
-                                remover
-                            </button>
-                            @if (! empty($atributosExibiveisPorConteudo[$conteudo->id] ?? []))
-                                {{-- atributos do PRÓPRIO conteúdo (ex: bônus racial, PV
-                                     base de classe) -- data_json já era buscado antes,
-                                     só nunca tinha sido mostrado. Ver docs/decisoes-
-                                     estruturais.md. --}}
-                                <div class="mt-0.5 w-full basis-full text-[.72rem] text-parchment/40">
-                                    {{ collect($atributosExibiveisPorConteudo[$conteudo->id])->map(fn ($v, $k) => "{$k}: {$v}")->implode(' · ') }}
-                                </div>
-                            @endif
+                        <div wire:key="escolhido-{{ $conteudo->id }}" x-data="{ expandido: false }" class="rounded border border-white/10 bg-white/[.03] px-3 py-1.5">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <button type="button" @click="expandido = !expandido" title="Ver todas as informações"
+                                    class="flex h-5 w-5 flex-shrink-0 items-center justify-center text-parchment/35 transition-transform hover:text-parchment"
+                                    :class="{ 'rotate-90': expandido }">
+                                    <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 1l4 4-4 4"/></svg>
+                                </button>
+                                <span class="flex-1 truncate text-[.85rem] text-parchment/85">{{ $conteudo->nome }}</span>
+                                <input type="number" min="1" value="{{ $conteudo->pivot->level }}" placeholder="nível"
+                                    wire:change="atualizarNivel({{ $conteudo->id }}, $event.target.value)"
+                                    class="w-20 rounded border border-accent/25 bg-white/[.04] px-2 py-1 text-center text-[.82rem] text-parchment focus:border-accent/50 focus:outline-none">
+                                <button type="button" wire:click="removerConteudo({{ $conteudo->id }})"
+                                    wire:confirm="Remover &quot;{{ addslashes($conteudo->nome) }}&quot; da ficha?"
+                                    class="text-[.7rem] text-parchment/35 underline decoration-dotted hover:text-ember">
+                                    remover
+                                </button>
+                            </div>
+
+                            {{-- painel "ver tudo" -- descrição + TODOS os campos do item
+                                 (não só número/booleano), reaproveitando a mesma partial
+                                 "somente leitura" que a tela do Criador já usa pra mostrar
+                                 um item de catálogo. Ver docs/decisoes-estruturais.md. --}}
+                            <div x-show="expandido" x-cloak x-transition class="mt-2 border-t border-white/10 pt-2">
+                                @if ($conteudo->descricao)
+                                    <p class="mb-2 text-[.82rem] leading-relaxed text-parchment/55">{{ $conteudo->descricao }}</p>
+                                @endif
+                                @foreach ($modulo->campos as $campo)
+                                    @include('criador.conteudos.campo-valor', ['campo' => $campo])
+                                @endforeach
+                            </div>
                         </div>
                     @endforeach
                 </div>

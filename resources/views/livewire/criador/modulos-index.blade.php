@@ -100,6 +100,18 @@
                         {{ $modulo->ativo ? 'Ativo' : 'Inativo' }}
                     </button>
 
+                    @if ($modulo->ehCatalogo())
+                        <button type="button" wire:click="alternarVisivelParaJogador({{ $modulo->id }})"
+                            title="Controla se este módulo aparece na ficha do jogador (ex: 'Criaturas' costuma ser só pro mestre)"
+                            @class([
+                                'rounded-full border px-3 py-1 font-heading text-[.6rem] uppercase tracking-wider transition-colors',
+                                'border-sky-500/25 bg-sky-500/10 text-sky-300' => $modulo->visivel_para_jogador,
+                                'border-white/10 bg-white/5 text-parchment/40' => ! $modulo->visivel_para_jogador,
+                            ])>
+                            {{ $modulo->visivel_para_jogador ? 'Visível ao Jogador' : 'Só Mestre' }}
+                        </button>
+                    @endif
+
                     <div class="flex items-center gap-1.5">
                         <a href="{{ route('criador.sistemas.modulos.edit', [$sistema, $modulo]) }}" title="Editar"
                            class="flex h-8 w-8 items-center justify-center rounded text-parchment/40 transition-colors hover:bg-white/5 hover:text-parchment">
