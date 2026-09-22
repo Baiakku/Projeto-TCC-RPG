@@ -160,6 +160,70 @@ test('ficha do jogador continua mostrando o input de nivel pra item de modulo cl
         ->assertSee('placeholder="nível"', false);
 });
 
+// ── Modulo::ordenarConteudos() ───────────────────────────────────────────────
+
+test('sem campo de ordenacao configurado, ordena por nome (padrao de sempre)', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades'])->load('ordenarConteudoPorCampo');
+    $z = ModuloConteudo::create(['modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Zarpada', 'visibilidade' => 'publico']);
+    $a = ModuloConteudo::create(['modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Ataque', 'visibilidade' => 'publico']);
+
+    $ordenado = $habilidades->ordenarConteudos(collect([$z, $a]));
+
+    expect($ordenado->pluck('nome')->all())->toBe(['Ataque', 'Zarpada']);
+});
+
+test('com campo numero configurado, ordena numericamente e manda item sem valor pro fim', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades']);
+    $nivel = Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Nivel', 'tipo' => 'numero', 'ordem' => 1]);
+    $habilidades->update(['ordenar_conteudo_por_campo_id' => $nivel->id]);
+    $habilidades->load('ordenarConteudoPorCampo');
+
+    $nivel3 = ModuloConteudo::create(['modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Golpe Final', 'visibilidade' => 'publico', 'data_json' => [$nivel->id => 3]]);
+    $nivel1 = ModuloConteudo::create(['modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Investida', 'visibilidade' => 'publico', 'data_json' => [$nivel->id => 1]]);
+    $semNivel = ModuloConteudo::create(['modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Aparência', 'visibilidade' => 'publico']);
+
+    $ordenado = $habilidades->ordenarConteudos(collect([$nivel3, $nivel1, $semNivel]));
+
+    expect($ordenado->pluck('nome')->all())->toBe(['Investida', 'Golpe Final', 'Aparência']);
+});
+
+test('criador escolhe campo de ordenacao pela CamposManager e o valor persiste', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $this->actingAs($criadorUser);
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades']);
+    $nivel = Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Nivel', 'tipo' => 'numero', 'ordem' => 1]);
+
+    Livewire::test(CamposManager::class, ['modulo' => $habilidades])
+        ->set('ordenarConteudoPorCampoId', $nivel->id);
+
+    expect($habilidades->fresh()->ordenar_conteudo_por_campo_id)->toBe($nivel->id);
+});
+
+test('ficha do jogador lista habilidades disponiveis e ja escolhidas por nivel quando configurado', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $habilidades = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Habilidades']);
+    $nivel = Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Nivel', 'tipo' => 'numero', 'ordem' => 1]);
+    $habilidades->update(['ordenar_conteudo_por_campo_id' => $nivel->id]);
+
+    $golpeNivel3 = ModuloConteudo::create(['modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Golpe Final', 'visibilidade' => 'publico', 'data_json' => [$nivel->id => 3]]);
+    $golpeNivel1 = ModuloConteudo::create(['modulo_id' => $habilidades->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Investida', 'visibilidade' => 'publico', 'data_json' => [$nivel->id => 1]]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($golpeNivel3->id);
+    $this->actingAs($jogadorUser);
+
+    $componente = Livewire::test(FichaEditor::class, ['ficha' => $ficha]);
+
+    // já escolhida (Golpe Final, nível 3) e disponível (Investida, nível 1)
+    // continuam aparecendo -- a asserção real de ordem é feita direto no
+    // Modulo::ordenarConteudos() acima; aqui só confirma que a página
+    // renderiza sem erro com um campo de ordenação configurado.
+    $componente->assertSee('Golpe Final')->assertSee('Investida');
+});
+
 // ── Campo::TIPO_REFERENCIA ───────────────────────────────────────────────────
 
 test('criador cria campo do tipo referencia apontando pra outro modulo', function () {

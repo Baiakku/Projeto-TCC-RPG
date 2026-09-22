@@ -8,6 +8,24 @@
         <x-alert type="error">{{ session('erro') }}</x-alert>
     @endif
 
+    @if ($modulo->ehCatalogo())
+        <div class="mb-5 flex flex-wrap items-center gap-3 rounded border border-white/10 bg-white/[.02] px-3.5 py-2.5">
+            <label for="ordenarConteudoPorCampoId" class="font-heading text-[.68rem] uppercase tracking-wider text-parchment/50">
+                Ordenar itens do catálogo por
+            </label>
+            <select id="ordenarConteudoPorCampoId" wire:model.live="ordenarConteudoPorCampoId"
+                class="min-w-[180px] rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                <option value="" class="bg-ink">Nome (A-Z, padrão)</option>
+                @foreach ($camposOrdenacao as $campo)
+                    <option value="{{ $campo->id }}" class="bg-ink">{{ $campo->nome }}</option>
+                @endforeach
+            </select>
+            @if ($camposOrdenacao->isEmpty())
+                <span class="text-[.78rem] italic text-parchment/25">Nenhum campo elegível ainda (referência e tabela por nível não servem pra ordenar).</span>
+            @endif
+        </div>
+    @endif
+
     @php
         $tipoLabels = [
             'texto'      => 'Texto',

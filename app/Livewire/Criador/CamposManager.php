@@ -13,6 +13,22 @@ class CamposManager extends Component
 {
     public Modulo $modulo;
 
+    // null = ordena o catálogo desse módulo por nome (padrão de sempre);
+    // um id de Campo troca pra ordenar pelo valor daquele campo (ex:
+    // Habilidades por "Nível") -- ver Modulo::ordenarConteudos().
+    public ?int $ordenarConteudoPorCampoId = null;
+
+    public function mount(Modulo $modulo): void
+    {
+        $this->modulo = $modulo;
+        $this->ordenarConteudoPorCampoId = $modulo->ordenar_conteudo_por_campo_id;
+    }
+
+    public function updatedOrdenarConteudoPorCampoId(): void
+    {
+        $this->modulo->update(['ordenar_conteudo_por_campo_id' => $this->ordenarConteudoPorCampoId ?: null]);
+    }
+
     // form de "novo campo"
     public string $novoNome = '';
     public string $novoTipo = 'texto';
@@ -660,6 +676,13 @@ class CamposManager extends Component
             // dadosAfetadosPelaTrocaDeTipo() (aviso de consequência antes
             // de salvar, nunca bloqueia a edição).
             'qtdAfetadaPelaTrocaDeTipo' => $this->dadosAfetadosPelaTrocaDeTipo(),
+            // candidatos a "ordenar o catálogo por este campo" -- exclui
+            // tipo=referencia (não tem um valor escalar só, teria que
+            // resolver o nome de outro item pra comparar) e modo=tabela
+            // (guarda um mapa nível=>valor, não um valor único).
+            'camposOrdenacao' => $this->camposQuery()->reject(
+                fn (Campo $c) => $c->tipo === Campo::TIPO_REFERENCIA || $c->ehTabela()
+            ),
         ]);
     }
 

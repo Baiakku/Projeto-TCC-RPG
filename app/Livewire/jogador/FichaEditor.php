@@ -134,7 +134,7 @@ class FichaEditor extends Component
             ->where('papel', Modulo::PAPEL_CATALOGO)
             ->where('ativo', true)
             ->where('visivel_para_jogador', true)
-            ->with('campos')
+            ->with(['campos', 'ordenarConteudoPorCampo'])
             ->get();
     }
 
@@ -407,19 +407,28 @@ class FichaEditor extends Component
         // pela view (@include('criador.conteudos.campo-valor', ...), mesma
         // partial "somente leitura" que a tela do Criador já usa) pra
         // montar o painel de "ver tudo" de cada conteúdo escolhido, sem
-        // virar N+1 (ver ficha-editor.blade.php).
-        $fichaConteudosPorModulo = $this->ficha->conteudos()->with('modulo.campos')->orderBy('nome')->get()->groupBy('modulo_id');
+        // virar N+1 (ver ficha-editor.blade.php). 'modulo.ordenarConteudoPorCampo'
+        // -- ver Modulo::ordenarConteudos(), chamado logo abaixo depois de
+        // agrupar (não dá pra ordenar antes: cada grupo pode usar um campo
+        // diferente pra ordenar, e o valor mora em data_json, não numa
+        // coluna que o SQL enxergue).
+        $fichaConteudosPorModulo = $this->ficha->conteudos()
+            ->with(['modulo.campos', 'modulo.ordenarConteudoPorCampo'])
+            ->get()
+            ->groupBy('modulo_id')
+            ->map(fn ($grupo) => $grupo->first()->modulo->ordenarConteudos($grupo));
         $visibilidadesPermitidas = $this->visibilidadesPermitidas();
 
         $conteudosDisponiveisPorModulo = [];
         foreach ($modulosCatalogo as $modulo) {
             $jaEscolhidosIds = ($fichaConteudosPorModulo[$modulo->id] ?? collect())->pluck('id');
 
-            $conteudosDisponiveisPorModulo[$modulo->id] = $modulo->conteudos()
-                ->whereIn('visibilidade', $visibilidadesPermitidas)
-                ->whereNotIn('id', $jaEscolhidosIds)
-                ->orderBy('nome')
-                ->get(['id', 'nome']);
+            $conteudosDisponiveisPorModulo[$modulo->id] = $modulo->ordenarConteudos(
+                $modulo->conteudos()
+                    ->whereIn('visibilidade', $visibilidadesPermitidas)
+                    ->whereNotIn('id', $jaEscolhidosIds)
+                    ->get(['id', 'nome', 'data_json'])
+            );
         }
 
         // opções pra campo tipo "referencia" que apareça como atributo da

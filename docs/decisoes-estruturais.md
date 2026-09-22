@@ -4077,3 +4077,76 @@ continua mostrando pro caso classe). `php artisan test` -- 459 passed
 classe "Caçador" manteve o input de nível; as habilidades escolhidas
 perderam o input, e o formulário de adicionar habilidade continua
 funcionando (select + botão), só sem o campo de nível.
+
+---
+
+## 2026-09-22 -- Criador escolhe por qual campo o catálogo de um módulo é ordenado (ex: Habilidades por Nível, não alfabético)
+
+Usuário notou que "habilidades" sempre lista por ordem alfabética e
+perguntou por um jeito GENÉRICO do criador escolher outra ordem (ex:
+por "Nível"). Não existia nada assim -- toda listagem de catálogo pro
+jogador/mestre escolher (`FichaEditor`, `MesaVirtualBoard`) sempre
+ordenava por `ModuloConteudo.nome`, sem opção nenhuma.
+
+**`modulos.ordenar_conteudo_por_campo_id`** (nullable, FK pra
+`campos.id`, `nullOnDelete()` -- diferente de `referencia_modulo_id`/
+`orcamento_campo_custo_id`/`dado_combinado_id` em `Campo.php`, que
+travam a exclusão do campo referenciado, aqui perder o campo não
+quebra nada de verdade, só volta a ordenar por nome; não fazia sentido
+bloquear exclusão por causa disso). Null = comportamento de sempre
+(nome, A-Z).
+
+**`Modulo::ordenarConteudos(Collection $conteudos)`** (novo, genérico):
+sem campo configurado, ordena por nome; com campo configurado, ordena
+pelo valor daquele campo dentro de `data_json` de cada item -- numérico
+de verdade se o campo for `tipo=numero` (`(float)`), string nos
+outros casos, item SEM valor preenchido vai pro FIM (não pro início --
+`0`/`''` furaria a fila). **Ordenação em memória, não em SQL** --
+`data_json` é uma coluna JSON, e catálogo é sempre pequeno (dezenas de
+itens); ordenar em PHP evita depender de sintaxe de JSON diferente por
+banco (SQLite/MySQL/Postgres) só pra isso, com custo desprezível nessa
+escala. Não aceita campo `tipo=referencia` (não tem valor escalar,
+seria preciso resolver nome de outro item) nem `modo=tabela` (guarda
+mapa nível→valor, não um valor único) como opção de ordenação --
+filtrado fora da lista de campos elegíveis, não só uma trava de
+validação.
+
+**`CamposManager`** ganha um `<select>` "Ordenar itens do catálogo
+por" (só em módulo `papel=catalogo`, mesmo `x-show`/`@if` já usado
+pros outros controles condicionais dessa tela) com "Nome (A-Z,
+padrão)" + cada campo elegível do módulo; `wire:model.live` com
+`updatedOrdenarConteudoPorCampoId()` salvando na hora, sem botão de
+salvar separado (mesmo espírito de `ModulosIndex::alternarAtivo()`).
+Precisou de `mount(Modulo $modulo)` explícito nesse componente (não
+tinha nenhum até agora -- Livewire preenchia a prop `$modulo` sozinho
+por convenção; declarar `mount()` exige atribuir `$this->modulo`
+manualmente, senão quebra esse preenchimento automático).
+
+**Consumido em 3 lugares** (os únicos que hoje montam catálogo pra
+alguém ESCOLHER um item, jogador ou mestre): `FichaEditor::render()`
+-- lista "disponíveis" (formulário de adicionar) e lista "já
+escolhidos" (agrupada por módulo, cada grupo ordenado pelo PRÓPRIO
+critério do seu módulo -- por isso não dá pra ordenar antes de
+agrupar, cada grupo pode usar um campo diferente); `MesaVirtualBoard::
+conteudosDisponiveis()` -- catálogo que o mestre vê ao criar um token.
+`ConteudoController::prerequisitosDisponiveis()` (tela do Criador de
+escolher pré-requisito) e a listagem de catálogo do próprio Criador
+ficaram DE FORA de propósito -- a pergunta original era só sobre "como
+aparece pro jogador", e alfabético continua sendo o mais útil pra
+quem está gerenciando/procurando um item específico numa lista grande.
+
+**Verificação:** 4 testes novos em `ModuloReferenciaEFichaTest.php`
+(sem campo configurado ordena por nome; com campo numero ordena
+numérico e manda item sem valor pro fim; `CamposManager` persiste a
+escolha; `FichaEditor` renderiza normalmente com um campo de ordenação
+configurado). `php artisan test` -- 463 passed (1221 assertions).
+Conferido ao vivo no Krigers: configurado "habilidades" pra ordenar
+por "Nivel" via tinker (a tela `/criador/sistemas/26/modulos/28/edit`
+já mostra o `<select>` com a opção "Nivel"), a lista de habilidades
+disponíveis na ficha do "Nihil" deixou de começar em "Camuflagem"
+(alfabético) e passou a intercalar por nível -- "Caçada Final (REVER)"
+(a única habilidade sem Nível preenchido) foi pro fim da lista, e
+habilidades de nível mais alto (Ataque Extra, Mais Habilidoso 2)
+ficaram por último, confirmando o fallback e a ordenação numérica.
+Configuração deixada aplicada de propósito (era literalmente o
+exemplo que o usuário deu do que queria).

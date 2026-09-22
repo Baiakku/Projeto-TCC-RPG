@@ -45,6 +45,7 @@ class Modulo extends Model
         'papel_catalogo',
         'ativo',
         'visivel_para_jogador',
+        'ordenar_conteudo_por_campo_id',
         'config_json',
     ];
 
@@ -71,6 +72,11 @@ class Modulo extends Model
     public function conteudos()
     {
         return $this->hasMany(ModuloConteudo::class, 'modulo_id');
+    }
+
+    public function ordenarConteudoPorCampo()
+    {
+        return $this->belongsTo(Campo::class, 'ordenar_conteudo_por_campo_id');
     }
 
     /**
@@ -128,5 +134,40 @@ class Modulo extends Model
     public function usaNivelDoItemEscolhido(): bool
     {
         return $this->ehClasse() || $this->campos->contains(fn (Campo $c) => $c->ehTabela());
+    }
+
+    /**
+     * Ordena uma coleção de ModuloConteudo deste módulo -- por `nome`
+     * (padrão de sempre) OU pelo valor de `ordenar_conteudo_por_campo_id`
+     * dentro de `data_json` de cada item, se o criador tiver escolhido um
+     * (ex: Habilidades por "Nível" em vez de alfabético). Ordenação em
+     * memória de propósito, não em SQL -- `data_json` é uma coluna JSON,
+     * e um catálogo é sempre pequeno o bastante (dezenas de itens, não
+     * milhares) pra isso não pesar; evita ficar refém de sintaxe de JSON
+     * diferente por banco (SQLite/MySQL/Postgres). Requer
+     * `ordenarConteudoPorCampo` carregado (ou null) -- ver os locais que
+     * chamam isso (FichaEditor, MesaVirtualBoard).
+     *
+     * @param  \Illuminate\Support\Collection<int, ModuloConteudo>  $conteudos
+     * @return \Illuminate\Support\Collection<int, ModuloConteudo>
+     */
+    public function ordenarConteudos($conteudos)
+    {
+        $campo = $this->ordenarConteudoPorCampo;
+
+        if (! $campo) {
+            return $conteudos->sortBy('nome', SORT_NATURAL | SORT_FLAG_CASE)->values();
+        }
+
+        return $conteudos->sortBy(function (ModuloConteudo $c) use ($campo) {
+            $valor = $c->data_json[$campo->id] ?? null;
+
+            // sem valor preenchido vai pro fim, não pro início (0/'' furaria a fila)
+            if ($valor === null || $valor === '') {
+                return $campo->tipo === Campo::TIPO_NUMERO ? PHP_FLOAT_MAX : "\u{10FFFF}";
+            }
+
+            return $campo->tipo === Campo::TIPO_NUMERO ? (float) $valor : (string) $valor;
+        })->values();
     }
 }

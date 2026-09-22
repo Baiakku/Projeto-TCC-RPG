@@ -359,10 +359,13 @@ class MesaVirtualBoard extends Component
 
         return $sistema->conteudos()
             ->whereIn('visibilidade', [ModuloConteudo::VISIBILIDADE_PUBLICO, ModuloConteudo::VISIBILIDADE_CAMPANHA])
-            ->with('modulo')
-            ->orderBy('nome')
+            ->with('modulo.ordenarConteudoPorCampo')
             ->get()
-            ->groupBy(fn (ModuloConteudo $c) => $c->modulo->nome);
+            ->groupBy(fn (ModuloConteudo $c) => $c->modulo->nome)
+            // ordem por nome é só o padrão -- Modulo::ordenarConteudos() usa
+            // o campo que o criador escolheu pra esse módulo, se tiver
+            // (ver CamposManager, mesmo mecanismo usado no FichaEditor).
+            ->map(fn ($grupo) => $grupo->first()->modulo->ordenarConteudos($grupo));
     }
 
     /**
