@@ -165,7 +165,21 @@ class DatabaseSeeder extends Seeder
         // habilidades) num seeder dedicado, substituindo o antigo
         // placeholder "Kriger" (só nomes soltos, sem Campo nenhum). Ver
         // database/seeders/KrigersSistemaSeeder.php e docs/decisoes-estruturais.md.
-        (new KrigersSistemaSeeder())->seed($krigers, $criador);
+        $krigersModulos = (new KrigersSistemaSeeder())->seed($krigers, $criador);
+
+        // Demais 17 classes do homebrew (Furioso, Guerreiro, Mago, etc.) +
+        // as 15 Antecedentes do material de regras -- separado da estrutura
+        // acima porque é conteúdo transcrito de documentos externos
+        // (Google Docs/OneDrive do usuário), não estrutura do sistema. Ver
+        // database/seeders/KrigersClassesAdicionaisSeeder.php.
+        (new KrigersClassesAdicionaisSeeder())->seed(
+            $krigers,
+            $criador,
+            $krigersModulos['classes'],
+            $krigersModulos['habilidades'],
+            $krigersModulos['magias'],
+            $krigersModulos['antecedentes'],
+        );
 
         // ═══════════════════════════════════════════════════════════════════════
         //  PERSONAGENS DO JOGADOR DE TESTE (alimenta o Painel do Jogador)

@@ -4203,3 +4203,196 @@ seção simplesmente não aparece, não fica um buraco vazio) e termina
 com `label="Sem Nivel"` (só "Caçada Final (REVER)"); zero
 `<optgroup label="">` vazio em módulos sem ordenação configurada
 (ex: "classes").
+
+---
+
+## 2026-09-22 -- Restante do catálogo Krigers: 17 classes adicionais + 15 Antecedentes, transcritos de Google Docs/OneDrive do usuário
+
+Usuário pediu pra importar o material de regras do "Krigers" que ele
+mantém fora do sistema (12 classes em Google Docs, 5 em PDFs do
+OneDrive colados diretamente no chat, mais um documento "Livro" com
+regras gerais e os Antecedentes) -- conteúdo transcrito, não estrutura
+nova (a estrutura já existia desde `KrigersSistemaSeeder`, que só
+tinha o Caçador cadastrado).
+
+**Novo arquivo `database/seeders/KrigersClassesAdicionaisSeeder.php`**
+(não um trait/base class compartilhado com `KrigersSistemaSeeder` --
+mesma convenção de duplicar helpers privados já usada entre os
+seeders de sistemas diferentes, mantida aqui mesmo sendo o mesmo
+sistema, por ser um seeder de CONTEÚDO separado, não de estrutura). Ele
+recebe os módulos já criados (`classes`, `habilidades`, `magias`,
+`antecedentes`) como parâmetros do próprio `seed()` -- não cria módulo
+nem campo nenhum, só popula `ModuloConteudo`. `DatabaseSeeder.php`
+chama os dois em sequência: `KrigersSistemaSeeder::seed()` primeiro
+(estrutura + Caçador), depois este (resto do conteúdo).
+
+Decisões de transcrição (aplicadas a todas as 17 classes por
+consistência, decididas com o usuário via `AskUserQuestion` antes de
+começar a rodada):
+
+- **Habilidade com TODOS os campos em branco no documento original**
+  (rascunho de nome só, sem Tipo/Gasto/Ação/Alcance/Descrição) --
+  pulada de propósito, não cadastrada. Habilidade com só ALGUNS campos
+  em branco (ex: Alcance ou Duração vazios, mas com Descrição real)
+  foi mantida, com o campo vazio virando `null`.
+- **Comentário de revisor entre colchetes** (ex: `[a]Habilidade forte
+  pra nível 1`) -- vira uma "Nota de balanceamento" no fim da
+  descrição da habilidade, nunca descartado. Mesmo tratamento pra
+  observações soltas do próprio autor perto do nome (ex: "(Rever
+  nome)", "(em análise/não usar)", "-> modificar").
+- **Magias do Mago vão pro módulo "magias"** (Nível/Origem/
+  Componentes/Ação/Alcance/Duração), não "habilidades" -- é uma lista
+  de feitiços por nível de MAGIA (a mecânica de "Grimório"/cartas do
+  Mago), não uma progressão de classe por nível de PERSONAGEM. Todas
+  as outras classes com magias na lista de habilidades (Necromante,
+  Druida, Feiticeiro, Clérigo, etc.) mantiveram elas dentro de
+  "habilidades" mesmo, porque pra elas a lista de feitiços SEGUE o
+  padrão de progressão por nível de personagem igual qualquer outra
+  habilidade -- só o Mago tem a mecânica de card draft que justifica o
+  módulo separado. Novo helper `seedListaMagias()` (análogo a
+  `seedListaHabilidades()` já existente) faz esse mapeamento; a
+  "Gasto: X PM / componentes" do documento original vai pro campo
+  "Componentes" (única forma de preservar o custo em mana, já que o
+  módulo magias não tem campo de mana dedicado). Campo "Origem" é lista
+  fixa (Arcana/Feérica/Divina/Nefasta) -- a maioria das magias do Mago
+  usa "Arcana", exceto as poucas marcadas "nefasta" no próprio
+  documento original (mantido literal).
+- **Tabelas genéricas de progressão do "Livro"** (Perícias de
+  Treinamento e Perícias Estudos/Atributos, níveis 1-12) aplicadas nos
+  campos "Treinamento" e "Estudo" das 17 classes novas -- convertidas
+  de delta-por-nível (como o documento descreve, ex: "+7 no nível 1,
+  +3 no nível 2...") pra total ACUMULADO antes de guardar, porque
+  `Campo::MODO_TABELA`/`TabelaPorNivel` é uma função DEGRAU ("maior
+  chave <= nível", valor vale até a próxima chave), não uma soma de
+  deltas. Caçador manteve os valores que o próprio usuário já tinha
+  calibrado à mão antes deste seeder existir -- não mexido.
+- **"Maestrias de Ataques"** (tabela própria de cada classe) e
+  "Condição" (atributo mínimo pra pegar a classe) não têm campo
+  dedicado -- vão como texto dentro da descrição da classe, mesmo
+  padrão já usado pro Caçador.
+- **Nomes duplicados com efeitos diferentes** apareceram várias vezes
+  nos documentos originais (ex: duas habilidades "Invocação Maior" no
+  Necromante com estatísticas diferentes, duas "Ataque Fatal" no
+  Ladino -- uma comum de Nível 3, outra Restrita de Assassino, dois
+  "Golpe de Sorte" no Ladino, uma "Consagrar Armas" comum de Nível 2 e
+  outra Restrita de Cruzado no Clérigo). Como `habilidades` é um único
+  módulo compartilhado por TODAS as classes (nomes idênticos com o
+  MESMO texto são intencionalmente reaproveitados entre classes via
+  `updateOrCreate`), nomes duplicados com textos DIFERENTES precisavam
+  ser desambiguados -- resolvido sufixando o nome (ex: "Invocação
+  Maior / P (versão escalável)" vs "(versão de atributos fixos)"),
+  sempre com uma nota cruzada explicando a duplicata no documento
+  original.
+- Seções claramente marcadas como rascunho/incompletas no material
+  original (ex: "Andarilho Sombrio" do Ladino em texto colorido,
+  "Origem Divina" do Feiticeiro, "Eremita/Rascunhos" do Clérigo,
+  "Outras magias" do Mago, "Níveis Além" do Ladino) foram cadastradas
+  mesmo assim, com `nivel => null` e uma nota explicando que não
+  tinham nível de personagem atribuído no documento original.
+
+**Verificação:** `tests/Feature/KrigersClassesAdicionaisSeederTest.php`
+(4 testes -- 18 classes + 15 antecedentes cadastrados, idempotência,
+Furioso/Guerreiro não misturam suas próprias listas de habilidades,
+Mago cadastra magias em "magias" e não duplica "Conjurador Iniciante"
+em "habilidades"). `php artisan test` completo -- 467 passed (1237
+assertions), sem regressão. Seeder também aplicado ao sistema "Krigers"
+já existente no banco de dev (id=26, que só tinha o Caçador) via
+tinker, confirmado com as mesmas contagens do teste (18 classes, 15
+antecedentes, 659 habilidades, 86 magias) -- mesmo padrão já usado
+quando o Caçador foi cadastrado nesse sistema em rodada anterior.
+
+---
+
+## 2026-09-22 -- "Condição"/Perícias/Maestrias de Ataques saem da descrição corrida e viram dados estruturados (Krigers)
+
+Complemento direto da entrada anterior: usuário notou que várias
+informações das 18 classes Krigers estavam só em prosa dentro da
+descrição, quando dava pra ter ficado em campo próprio -- "Perícias
+treinadas", "Condição" (atributo mínimo pra pegar a classe) e
+"Maestrias de Ataques" (Pontos para Comprar por Nível). Pediu pra
+estruturar as três, em TODAS as classes.
+
+**Investigação antes de mexer**: "Condição" pedia uma referência a um
+Atributo + um número mínimo. Atributos e Perícias do Krigers são
+módulos `papel=ficha` (campos soltos como "Força"/"Furtividade", não
+itens de catálogo com `ModuloConteudo`) -- `Campo::TIPO_REFERENCIA` só
+sabe apontar pra um `ModuloConteudo` de módulo `papel=catalogo`, então
+não dava pra fazer uma referência de verdade sem estender esse tipo de
+campo (mudança de motor, afetando também o D&D, que usa o mesmo
+`Campo` model). Perguntado ao usuário, que inicialmente pediu pra
+construir essa referência de verdade -- mas durante a investigação
+apareceu um mecanismo **já existente e testado** que resolve
+exatamente esse caso sem tocar no motor: `ModuloConteudoPrerequisito`
+(tabela `modulo_conteudo_prerequisitos`), que qualquer `ModuloConteudo`
+já tem via `prerequisitos()`, com `tipo=atributo` guardando `atributo`
+(nome, texto livre) + `valor_minimo` (inteiro) -- e checado DE
+VERDADE, ao vivo, por `ModuloConteudo::prerequisitoAtendidoPor()`
+sempre que um jogador tenta adicionar a classe na ficha (compara
+contra `Ficha::valorAtributoPorNome()`, que já normaliza acento/caixa
+via `FormulaCampo::normalizarNome()` -- "Espírito" bate com o campo
+"Espirito", sem acento, sem precisar tratar isso à parte). Apresentado
+esse achado, usuário confirmou usar o mecanismo existente em vez de
+estender `Campo::TIPO_REFERENCIA`. Perícias treinadas, por não ter um
+mecanismo equivalente pronto (é uma LISTA de ~10 perícias, não um par
+atributo+número), virou texto estruturado mesmo (mesma limitação de
+"papel=ficha sem itens pra referenciar", sem solução melhor disponível
+sem também estender o motor).
+
+**`database/seeders/KrigersSistemaSeeder.php`** (estrutura):
+- Campo "Perícias" da classe muda de `TIPO_REFERENCIA` (sempre `[]`,
+  nunca populável de verdade) pra `TIPO_TEXTO` -- mesmo Campo (mesmo
+  id, `campo()` usa `updateOrCreate` por nome), só muda o tipo.
+- Novo campo "Maestrias de Ataques" (`TIPO_NUMERO`, `MODO_TABELA`) --
+  **diferente** do campo "Maestria" já existente (que tem sua própria
+  progressão, já calibrada à mão pro Caçador antes deste seeder
+  existir; ver entrada de 2026-09-22 anterior). Ao contrário de
+  Treinamento/Estudo, aqui NÃO precisa converter delta-por-nível pra
+  acumulado -- o documento já dá o valor direto de cada nível (ex:
+  "+4 no Nível 1, 0 no Nível 2..."), e como todo nível de 1 a 8 tem uma
+  chave própria na tabela, a busca DEGRAU de
+  `TabelaPorNivel::valorNoNivel()` já dá o valor exato de qualquer
+  jeito.
+- Novo helper privado `condicao(ModuloConteudo, string $atributo, int
+  $valorMinimo)`, `updateOrCreate` num `ModuloConteudoPrerequisito`
+  `tipo=atributo` (idempotente -- não duplica ao rodar de novo).
+- Caçador: "Condição: 2-Precisão" some da descrição, vira
+  `condicao($cacador, 'Precisão', 2)`; "Perícias treinadas: ..." vira
+  o valor de texto do campo Perícias; adicionado o valor de "Maestrias
+  de Ataques" que já estava documentado em prosa mas nunca fora
+  estruturado.
+
+**`database/seeders/KrigersClassesAdicionaisSeeder.php`** (conteúdo):
+`itemClasse()` ganha dois parâmetros novos, `string $condicaoAtributo,
+int $condicaoValorMinimo`, e chama o mesmo `condicao()` (duplicado
+aqui, mesma convenção de não compartilhar helper entre arquivos de
+seeder diferentes) antes de retornar o `ModuloConteudo`. Todas as 17
+classes: linha "Condição: N-Atributo" removida da descrição (vira
+argumento de `itemClasse()`), "Perícias treinadas: ..." removida da
+descrição (vira valor do campo "Perícias"), bloco "Maestrias de
+Ataques: ... (sem campo estruturado...)" removido da descrição (vira
+valor do campo "Maestrias de Ataques", convertido de "Nível X: +Y" pra
+`[X => Y]`). Achado notável durante a extração: o Lutador tem
+"Condição: 2-Agilidade" mas "Bônus de Acerto"/"CD das Habilidades" no
+mesmo documento usam Força -- confirma que a suposição de "o atributo
+da Condição é sempre o mesmo do Acerto/CD" NÃO é universal (motivo a
+mais pra não ter tentado inferir um a partir do outro -- cada classe
+manteve o valor literal do próprio documento).
+
+**Verificação:** 3 testes novos em
+`KrigersClassesAdicionaisSeederTest.php` -- Condição vira Prerequisito
+tipo=atributo (não sobra `"Condição:"` na descrição, idempotente ao
+rodar 2x), a Condição É CHECADA DE VERDADE numa ficha de jogador de
+teste (Força 1 bloqueia pegar o Furioso, Força 2 libera --
+`prerequisitosNaoAtendidosPor()`), e Perícias/Maestrias de Ataques
+saem como campo de texto/tabela de verdade (não mais `[]`), com
+"Maestria" continuando intacto como campo à parte. `php artisan test`
+completo -- 473 passed (1281 assertions), incluindo
+`DndSistemaSeederTest` e `PrerequisitosConteudoTest` (nada quebrou no
+D&D nem no mecanismo de pré-requisito genérico, apesar de mexer em
+Campo compartilhado só na SEMÂNTICA de uso, não no model). Estrutura +
+conteúdo reaplicados ao sistema "Krigers" já existente no banco de dev
+(id=26) via tinker, conferido ao vivo: campo "Perícias" virou
+`tipo=texto`, novo campo "Maestrias de Ataques" existe e tem os
+valores certos, Furioso tem um `ModuloConteudoPrerequisito`
+`atributo=Força, valor_minimo=2`, e a descrição não tem mais
+`"Condição:"` sobrando.

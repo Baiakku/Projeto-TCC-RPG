@@ -6,6 +6,7 @@ use App\Models\Campo;
 use App\Models\Criador;
 use App\Models\Modulo;
 use App\Models\ModuloConteudo;
+use App\Models\ModuloConteudoPrerequisito;
 use App\Models\Sistema;
 use Illuminate\Database\Seeder;
 
@@ -98,6 +99,26 @@ class KrigersSistemaSeeder extends Seeder
                 'visibilidade' => ModuloConteudo::VISIBILIDADE_PUBLICO,
                 'data_json'    => $dataJson,
             ]
+        );
+    }
+
+    /**
+     * "Condição" (atributo mínimo pra pegar a classe, ex: "2-Precisão") vira
+     * um Pré-requisito tipo=atributo (mecanismo já existente e testado --
+     * ver ModuloConteudoPrerequisito -- em vez de um novo Campo tentando
+     * "referenciar" um Atributo, que é um campo solto de um módulo
+     * papel=ficha, não um item de catálogo referenciável de verdade).
+     * $atributo precisa bater com o NOME do campo em "Atributos" depois de
+     * normalizado (ver FormulaCampo::normalizarNome() -- ignora acento e
+     * caixa, então "Espírito" bate com o campo "Espirito" sem acento).
+     * Checado ao vivo por ModuloConteudo::prerequisitoAtendidoPor() sempre
+     * que um jogador tenta adicionar a classe na ficha.
+     */
+    private function condicao(ModuloConteudo $conteudo, string $atributo, int $valorMinimo): void
+    {
+        $conteudo->prerequisitos()->updateOrCreate(
+            ['tipo' => ModuloConteudoPrerequisito::TIPO_ATRIBUTO],
+            ['atributo' => $atributo, 'valor_minimo' => $valorMinimo, 'ordem' => 0]
         );
     }
 
@@ -248,15 +269,28 @@ class KrigersSistemaSeeder extends Seeder
         ]);
         $maestria            = $this->campo($modulo, 'Maestria', Campo::TIPO_NUMERO, 5, ['modo' => Campo::MODO_TABELA, 'necessario' => true]);
         $treinamento         = $this->campo($modulo, 'Treinamento', Campo::TIPO_NUMERO, 6, ['modo' => Campo::MODO_TABELA, 'necessario' => true]);
-        $campoPericias       = $this->campo($modulo, 'Perícias', Campo::TIPO_REFERENCIA, 7, [
-            'referencia_modulo_id' => $pericias->id, 'multiplo' => true, 'necessario' => true,
-        ]);
+        // Texto livre, não mais tipo=referencia: "pericias" é papel=ficha (as
+        // perícias são campos soltos, não itens de catálogo pra referenciar
+        // de verdade -- ver docs/decisoes-estruturais.md, discussão de
+        // 2026-09-18). Reaproveita o mesmo campo "Perícias" já existente,
+        // só muda o tipo -- não cria um campo novo.
+        $campoPericias       = $this->campo($modulo, 'Perícias', Campo::TIPO_TEXTO, 7, ['necessario' => true]);
         $estudo              = $this->campo($modulo, 'Estudo', Campo::TIPO_NUMERO, 8, ['modo' => Campo::MODO_TABELA, 'necessario' => true]);
         $origemDeMagias      = $this->campo($modulo, 'Origem de Magias', Campo::TIPO_TEXTO, 9);
         $ramificacoes        = $this->campo($modulo, 'Ramificações', Campo::TIPO_TEXTO, 10);
         $atributo            = $this->campo($modulo, 'Atributo', Campo::TIPO_REFERENCIA, 11, [
             'referencia_modulo_id' => $atributos->id,
         ]);
+        // "Maestrias de Ataques: Pontos para Comprar por Nível" de cada
+        // classe -- campo numérico por nível igual Maestria/Treinamento/
+        // Estudo, mas semanticamente diferente do campo "Maestria" (que já
+        // tem sua própria progressão definida à parte pro Caçador, ver o
+        // item() dele mais abaixo). Ao contrário de Treinamento/Estudo, os
+        // valores aqui NÃO são acumulados -- o documento original já dá o
+        // valor direto de cada nível (ex: "Nível 1: +3, Nível 2: 0..."), e
+        // como todo nível de 1 a 8 tem uma chave própria, a busca DEGRAU de
+        // TabelaPorNivel::valorNoNivel() equivale a uma busca exata mesmo.
+        $maestriasDeAtaques  = $this->campo($modulo, 'Maestrias de Ataques', Campo::TIPO_NUMERO, 12, ['modo' => Campo::MODO_TABELA, 'necessario' => true]);
 
         // ids de TODAS as habilidades cadastradas (o campo "Habilidades" da
         // classe não distingue nível aqui -- cada habilidade já carrega o
@@ -274,17 +308,7 @@ Guiado por instinto, técnica e paciência, o Caçador conhece o terreno melhor 
 
 Alguns criam laços profundos com animais selvagens, outros tornam-se a personificação da caçada.
 
-Condição: 2-Precisão
-
 Maestrias de Defesa: Armaduras leves, Médias.
-
-Maestrias de Ataques: você ganha Pontos para Comprar por Nível, iguais a:
-Nível 1: +3 | Nível 2: 0 | Nível 3: +2 | Nível 4: 0 | Nível 5: +2 | Nível 6: 0 | Nível 7: +2 | Nível 8: +3
-(ainda não há um campo estruturado dedicado a essa tabela na classe -- os
-campos numéricos "Maestria"/"Treinamento"/"Estudo"/"Pontos de Habilidade"
-já têm progressões próprias definidas à parte; ver docs/decisoes-estruturais.md.)
-
-Perícias treinadas: Acrobacia, Atletismo, Furtividade, Intuição, Investigação, Lidar com animais, Montaria, Natureza, Percepção, Sobrevivência.
 
 Habilidades do Caçador
 O Bônus de Acerto é igual à sua Precisão + Habilidades.
@@ -310,19 +334,22 @@ TEXT;
         // verdade, não deveria ser inventado por quem está só transcrevendo
         // o texto). Mantidos aqui tal como estavam pra esse seeder não
         // apagar esse trabalho ao rodar de novo em cima do sistema real.
-        $this->item($modulo, $criador, 'Caçador', [
+        $cacador = $this->item($modulo, $criador, 'Caçador', [
             $pontosDeVida->id       => '2d4+Vigor',
             $pontosDeMana->id       => '5 por Nível.',
             $pontosDeHabilidade->id => [1 => 7, 2 => 13, 3 => 18, 4 => 23, 5 => 28, 6 => 33, 7 => 38, 8 => 43],
             $campoHabilidades->id   => $idsHabilidades,
             $maestria->id           => [1 => 2, 4 => 3, 7 => 4],
             $treinamento->id        => [1 => 4, 2 => 6, 4 => 10, 6 => 14, 8 => 18],
-            $campoPericias->id      => [], // aponta pro módulo "pericias", que é papel=ficha -- não tem ModuloConteudo pra referenciar (ver docs/decisoes-estruturais.md, discussão "atributo como molde").
+            $campoPericias->id      => 'Acrobacia, Atletismo, Furtividade, Intuição, Investigação, Lidar com Animais, Montaria, Natureza, Percepção, Sobrevivência.',
             $estudo->id             => [1 => 5, 3 => 8, 5 => 13, 7 => 18],
             $origemDeMagias->id     => '0',
             $ramificacoes->id       => $descricaoRamificacoes,
-            $atributo->id           => null, // mesmo motivo do campo Perícias acima -- aponta pro módulo "Atributos", papel=ficha.
+            $atributo->id           => null, // aponta pro módulo "Atributos", papel=ficha, sem ModuloConteudo pra referenciar de verdade (ver docs/decisoes-estruturais.md) -- "Condição" abaixo usa o Pré-requisito tipo=atributo em vez disso.
+            $maestriasDeAtaques->id => [1 => 3, 2 => 0, 3 => 2, 4 => 0, 5 => 2, 6 => 0, 7 => 2, 8 => 3],
         ], $descricaoCacador);
+
+        $this->condicao($cacador, 'Precisão', 2);
 
         return $modulo;
     }
