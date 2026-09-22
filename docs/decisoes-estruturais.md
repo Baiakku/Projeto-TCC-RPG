@@ -4396,3 +4396,76 @@ conteúdo reaplicados ao sistema "Krigers" já existente no banco de dev
 valores certos, Furioso tem um `ModuloConteudoPrerequisito`
 `atributo=Força, valor_minimo=2`, e a descrição não tem mais
 `"Condição:"` sobrando.
+
+---
+
+## 2026-09-22 -- D&D 5e ganha as 12 classes clássicas com traços por nível (1-20) + lista de magias bem mais ampla
+
+Usuário pediu pra olhar o sistema "D&D 5e" (o sistema de referência da
+plataforma) e completar o que estivesse faltando -- especificamente
+classes, habilidades de nível, e magias. Levantamento antes de mexer:
+só 7 das 12 classes clássicas do PHB existiam (faltavam Feiticeiro,
+Monge, Paladino, Patrulheiro, Bruxo), NENHUMA classe tinha um traço de
+classe cadastrado (não existia módulo "habilidades" pro D&D, diferente
+do Krigers, que já tinha isso desde o início), e só 7 magias no total.
+Perguntado o tamanho do que fazer (dado que "completo" pode significar
+coisas MUITO diferentes em volume de trabalho), usuário escolheu
+cobertura ampla: 12 classes, traços em TODOS os níveis 1-20 (incluindo
+os principais traços de subclasse), e uma lista de magias bem mais
+extensa.
+
+**`database/seeders/DndSistemaSeeder.php`** (estrutura): novo módulo
+"habilidades" (`seedHabilidades()`, papel=catálogo) com campos "Nível"
+(número) e "Subclasse" (texto, em branco pra traços de classe base, ou
+com o nome da subclasse -- ex: "Campeão" -- pra traços exclusivos
+dela; não existe módulo "subclasses" à parte, o texto faz esse papel).
+Novo campo "Habilidades" em "classes" (`Campo::TIPO_REFERENCIA`,
+multiplo, apontando pro módulo novo) -- mesmo padrão já usado no
+Krigers. As 7 classes que já existiam ganham esse campo com valor `[]`
+(quem preenche de verdade é o seeder de conteúdo, ver abaixo).
+
+**Novo arquivo `database/seeders/DndClassesEMagiasSeeder.php`**
+(conteúdo, mesma separação estrutura/conteúdo já usada pro Krigers --
+ver `KrigersClassesAdicionaisSeeder`): traços de classe (resumo
+mecânico de 1-2 frases cada, não uma transcrição literal do livro) pra
+todas as 12 classes, nível a nível, com os principais traços de
+subclasse incluídos (ex: Campeão pro Guerreiro, Berserker pro Bárbaro,
+Colégio do Conhecimento pro Bardo, Domínio da Vida pro Clérigo,
+Círculo da Lua pro Druida, Linhagem Dracônica pro Feiticeiro, Assassino
+pro Ladino, Escola de Evocação pro Mago, Caminho da Mão Aberta pro
+Monge, Juramento da Devoção pro Paladino, Caçador pro Patrulheiro, O
+Corruptor pro Bruxo -- uma subclasse por classe, não todas as opções
+do livro). Mais ~63 magias novas (do truque ao 9º círculo), levando o
+catálogo de 7 pra mais de 70.
+
+**Problema técnico resolvido**: as 7 classes originais já tinham Dado
+de Vida/Atributo de Conjuração/Magias Iniciais salvos por
+`DndSistemaSeeder`, e `item()`/`ModuloConteudo::updateOrCreate`
+SUBSTITUI o `data_json` inteiro -- rodar `item()` de novo em cima de
+"Guerreiro" só com a chave "Habilidades" apagaria os outros campos
+dele. Resolvido com um novo helper `merge(ModuloConteudo, array
+$novosDados)` que faz `$novosDados + $conteudo->data_json` (o `+` de
+array preserva as chaves antigas que não estão em `$novosDados`) --
+diferente de `item()`, que sempre é uma substituição completa. As 5
+classes novas (que este seeder cria do zero) não precisam de
+`merge()`, só de `item()` normal com todos os campos de uma vez.
+
+**Verificação:** 7 testes novos em `DndClassesEMagiasSeederTest.php`
+-- as 12 classes existem, as 7 originais mantêm Dado de
+Vida/Magias Iniciais intactos E ganham Habilidades (prova que o
+`merge()` não apaga nada), traços cobrem nível 1 a 20 com pelo menos
+um traço de subclasse presente, cada classe referencia só as próprias
+habilidades (Monge não tem "Fúria", Bárbaro não tem "Ki"), Monge não
+conjura magia e as 4 classes conjuradoras novas usam o atributo certo
+(Feiticeiro/Paladino/Bruxo = Carisma, Patrulheiro = Sabedoria), a
+lista de magias cobre todos os níveis 0-9 sem duplicar as 7
+originais, e idempotência (rodar duas vezes não duplica nem apaga
+nada). Dois asserts do `DndSistemaSeederTest.php` já existente
+tiveram que ser atualizados pra refletir a estrutura nova (11 módulos
+em vez de 10, 4 campos em "classes" em vez de 3). `php artisan test`
+completo -- 480 passed (1335 assertions), sem regressão em nenhum
+outro sistema (Krigers, D&D antigo, Tormenta). Estrutura + conteúdo
+reaplicados ao sistema "D&D 5e" já existente no banco de dev (id=1)
+via tinker, conferido ao vivo: 12 classes, 259 habilidades, 70 magias,
+e o Guerreiro manteve "Dado de Vida" = "1d10" (não foi apagado pelo
+`merge()`).

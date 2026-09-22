@@ -93,9 +93,9 @@ test('rodar o seeder duas vezes não duplica nada (idempotente)', function () {
     (new DndSistemaSeeder())->seed($sistema, $criador);
     (new DndSistemaSeeder())->seed($sistema, $criador);
 
-    expect(Modulo::where('sistema_id', $sistema->id)->count())->toBe(10); // atributos, combate, pericias, magias, antecedentes, classes, racas, itens, condicoes, criaturas
+    expect(Modulo::where('sistema_id', $sistema->id)->count())->toBe(11); // atributos, combate, pericias, magias, habilidades, antecedentes, classes, racas, itens, condicoes, criaturas
     expect(ModuloConteudo::whereHas('modulo', fn ($q) => $q->where('sistema_id', $sistema->id)->where('nome', 'magias'))->count())->toBe(7);
-    expect(Campo::whereHas('modulo', fn ($q) => $q->where('sistema_id', $sistema->id)->where('nome', 'classes'))->count())->toBe(3);
+    expect(Campo::whereHas('modulo', fn ($q) => $q->where('sistema_id', $sistema->id)->where('nome', 'classes'))->count())->toBe(4);
     expect(Campo::whereHas('modulo', fn ($q) => $q->where('sistema_id', $sistema->id)->where('nome', 'Perícias'))->count())->toBe(36);
 });
 

@@ -34,14 +34,15 @@ class DndSistemaSeeder extends Seeder
         $combate      = $this->seedCombate($sistema);
         $pericias     = $this->seedPericias($sistema);
         $magias       = $this->seedMagias($sistema, $criador);
+        $habilidades  = $this->seedHabilidades($sistema);
         $antecedentes = $this->seedAntecedentes($sistema, $criador);
-        $classes      = $this->seedClasses($sistema, $criador, $magias);
+        $classes      = $this->seedClasses($sistema, $criador, $magias, $habilidades);
         $racas        = $this->seedRacas($sistema, $criador);
         $itens        = $this->seedItens($sistema, $criador);
         $condicoes    = $this->seedCondicoes($sistema, $criador);
         $criaturas    = $this->seedCriaturas($sistema, $criador);
 
-        return compact('atributos', 'combate', 'pericias', 'magias', 'antecedentes', 'classes', 'racas', 'itens', 'condicoes', 'criaturas');
+        return compact('atributos', 'combate', 'pericias', 'magias', 'habilidades', 'antecedentes', 'classes', 'racas', 'itens', 'condicoes', 'criaturas');
     }
 
     // ── helpers genéricos ────────────────────────────────────────────────────
@@ -252,6 +253,27 @@ class DndSistemaSeeder extends Seeder
         return $modulo;
     }
 
+    /**
+     * Catálogo de traços de classe por nível (1-20) -- mesmo padrão já usado
+     * pro Krigers (ver KrigersSistemaSeeder/KrigersClassesAdicionaisSeeder):
+     * um módulo compartilhado por TODAS as classes, referenciado pelo campo
+     * "Habilidades" de "classes" (Campo::TIPO_REFERENCIA, multiplo). "Nível"
+     * é o nível de PERSONAGEM em que o traço é obtido; "Subclasse" fica em
+     * branco pra traços de classe base, ou com o nome da subclasse (ex:
+     * "Círculo da Lua") pra traços que só uma subclasse específica ganha --
+     * este seeder não tem um módulo "subclasses" à parte, o texto acaba
+     * fazendo esse papel.
+     */
+    private function seedHabilidades(Sistema $sistema): Modulo
+    {
+        $modulo = $this->moduloCatalogo($sistema, 'habilidades');
+
+        $this->campo($modulo, 'Nível', Campo::TIPO_NUMERO, 1);
+        $this->campo($modulo, 'Subclasse', Campo::TIPO_TEXTO, 2);
+
+        return $modulo;
+    }
+
     private function seedAntecedentes(Sistema $sistema, Criador $criador): Modulo
     {
         $modulo = $this->moduloCatalogo($sistema, 'antecedentes');
@@ -266,7 +288,7 @@ class DndSistemaSeeder extends Seeder
         return $modulo;
     }
 
-    private function seedClasses(Sistema $sistema, Criador $criador, Modulo $magias): Modulo
+    private function seedClasses(Sistema $sistema, Criador $criador, Modulo $magias, Modulo $habilidades): Modulo
     {
         $modulo = $this->moduloCatalogo($sistema, 'classes', Modulo::PAPEL_CATALOGO_CLASSE);
 
@@ -276,6 +298,16 @@ class DndSistemaSeeder extends Seeder
         ]);
         $magiasIniciais = $this->campo($modulo, 'Magias Iniciais', Campo::TIPO_REFERENCIA, 3, [
             'referencia_modulo_id' => $magias->id,
+            'multiplo' => true,
+        ]);
+        // Traços de classe por nível -- ver seedHabilidades(). Fica vazio
+        // aqui de propósito nas 7 classes já existentes: quem preenche essa
+        // lista (e as 5 classes novas) é DndClassesEMagiasSeeder, um seeder
+        // de CONTEÚDO separado (mesma convenção já usada pro Krigers -- ver
+        // KrigersClassesAdicionaisSeeder), pra não inchar este arquivo de
+        // estrutura com centenas de linhas de traços/magias.
+        $campoHabilidades = $this->campo($modulo, 'Habilidades', Campo::TIPO_REFERENCIA, 4, [
+            'referencia_modulo_id' => $habilidades->id,
             'multiplo' => true,
         ]);
 
@@ -288,6 +320,7 @@ class DndSistemaSeeder extends Seeder
             $dadoVida->id => $dado,
             $atributoConjuracao->id => $atrib,
             $magiasIniciais->id => array_values(array_filter(array_map($idMagia, $spellNames))),
+            $campoHabilidades->id => [],
         ];
 
         $this->item($modulo, $criador, 'Guerreiro', $classe('1d10', 'Nenhum'));

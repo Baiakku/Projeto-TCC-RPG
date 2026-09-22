@@ -152,6 +152,13 @@ class DatabaseSeeder extends Seeder
         $dydMagias  = $dydModulos['magias'];
         $dydAntecedentes = $dydModulos['antecedentes'];
 
+        // Completa as 12 classes clássicas do PHB (5 que faltavam) + traços
+        // de classe por nível (1-20) + uma lista bem mais ampla de magias --
+        // separado da estrutura acima pela mesma razão do Krigers (ver
+        // KrigersClassesAdicionaisSeeder): é conteúdo, não estrutura nova.
+        // Ver database/seeders/DndClassesEMagiasSeeder.php.
+        (new DndClassesEMagiasSeeder())->seed($dyd, $criador, $dydClasses, $dydModulos['habilidades'], $dydMagias);
+
         $criarModulo($sistemaTormenta, 'classes', ['Guerreiro', 'Arcanista', 'Ladino', 'Nobre', 'Bárbaro']);
         $criarModulo($sistemaTormenta, 'racas', ['Humano', 'Anão', 'Elfo', 'Golem', 'Lefou']);
         $criarModulo($sistemaTormenta, 'magias', ['Bola de Fogo', 'Cura Ferimentos', 'Névoa Arcana', 'Escudo Élfico']);
