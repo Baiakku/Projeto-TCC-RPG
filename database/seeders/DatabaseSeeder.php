@@ -121,26 +121,6 @@ class DatabaseSeeder extends Seeder
         // ═══════════════════════════════════════════════════════════════════════
         //  MÓDULOS + CATÁLOGO (alimenta o Painel do Criador)
         // ═══════════════════════════════════════════════════════════════════════
-        $criarModulo = function (Sistema $sistema, string $nome, array $itens) use ($criador) {
-            $modulo = Modulo::create([
-                'sistema_id' => $sistema->id,
-                'nome'       => $nome,
-                'ordem'      => ($sistema->modulos()->max('ordem') ?? 0) + 1,
-                'ativo'      => true,
-            ]);
-
-            foreach ($itens as $item) {
-                ModuloConteudo::create([
-                    'modulo_id'    => $modulo->id,
-                    'criador_id'   => $criador->id, // criadores.id -- nao users.id
-                    'nome'         => $item,
-                    'visibilidade' => 'publico',
-                ]);
-            }
-
-            return $modulo;
-        };
-
         // D&D 5e é o sistema de referência da plataforma -- estrutura completa
         // (atributos de ficha, campos de verdade em cada módulo de catálogo,
         // classe ligada às magias iniciais via Campo::TIPO_REFERENCIA) num
@@ -159,12 +139,19 @@ class DatabaseSeeder extends Seeder
         // Ver database/seeders/DndClassesEMagiasSeeder.php.
         (new DndClassesEMagiasSeeder())->seed($dyd, $criador, $dydClasses, $dydModulos['habilidades'], $dydMagias);
 
-        $criarModulo($sistemaTormenta, 'classes', ['Guerreiro', 'Arcanista', 'Ladino', 'Nobre', 'Bárbaro']);
-        $criarModulo($sistemaTormenta, 'racas', ['Humano', 'Anão', 'Elfo', 'Golem', 'Lefou']);
-        $criarModulo($sistemaTormenta, 'magias', ['Bola de Fogo', 'Cura Ferimentos', 'Névoa Arcana', 'Escudo Élfico']);
-        $criarModulo($sistemaTormenta, 'itens', ['Espada Rúnica', 'Elmo do General', 'Poção de Vigor']);
-        $criarModulo($sistemaTormenta, 'condicoes', ['Sangrando', 'Enfeitiçado', 'Confuso']);
-        $criarModulo($sistemaTormenta, 'criaturas', ['Kliar', 'Morcego Sanguessuga', 'Soldado Kallyadranoch', 'Larvas do Caos']);
+        // Tormenta20 ganhou o mesmo tratamento do D&D: estrutura completa
+        // (atributos, combate com PV/PM/Defesa, perícias treináveis incluindo
+        // os testes de resistência, magias por Círculo/Tradição, divindades
+        // de Arton, classes e raças do livro básico) num seeder dedicado.
+        // Ver database/seeders/TormentaSistemaSeeder.php e
+        // docs/decisoes-estruturais.md.
+        $tormentaModulos = (new TormentaSistemaSeeder())->seed($sistemaTormenta, $criador);
+
+        // Completa as 14 classes com poderes por nível (1-20) + lista de
+        // magias ampliada (1º ao 5º Círculo) -- separado da estrutura acima
+        // pela mesma razão do D&D/Krigers: é conteúdo, não estrutura nova.
+        // Ver database/seeders/TormentaClassesEMagiasSeeder.php.
+        (new TormentaClassesEMagiasSeeder())->seed($sistemaTormenta, $criador, $tormentaModulos['classes'], $tormentaModulos['habilidades'], $tormentaModulos['magias']);
 
         // "Krigers" é o homebrew de verdade do próprio usuário -- estrutura
         // completa (módulos/campos replicando o que já foi cadastrado à mão

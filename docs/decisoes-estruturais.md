@@ -4469,3 +4469,124 @@ reaplicados ao sistema "D&D 5e" já existente no banco de dev (id=1)
 via tinker, conferido ao vivo: 12 classes, 259 habilidades, 70 magias,
 e o Guerreiro manteve "Dado de Vida" = "1d10" (não foi apagado pelo
 `merge()`).
+
+## 2026-09-22 -- Tormenta20 ganha estrutura completa do zero + 14 classes com poderes por nível + magias por Círculo
+
+Pedido do usuário: "Agora faça o de tormenta 20 também" -- mesmo
+tratamento já dado ao D&D (ver seção acima) e ao Krigers, mas partindo
+de uma base bem mais pobre: Tormenta20 nunca teve nenhum `Campo` de
+verdade, só o padrão antigo `$criarModulo()` do `DatabaseSeeder`
+(nomes soltos em `ModuloConteudo`, sem `data_json` nenhum). Precisou
+de um seeder de estrutura do zero antes de dar pra pensar em conteúdo,
+diferente do D&D (que já tinha `DndSistemaSeeder` de uma rodada
+anterior e só faltava completar classes/magias).
+
+**Novo arquivo `database/seeders/TormentaSistemaSeeder.php`**
+(estrutura): mesmo modelo genérico Sistema→Modulo→Campo→ModuloConteudo
+já usado por D&D/Krigers, mas respeitando as diferenças mecânicas
+reais de Tormenta20 em vez de forçar o molde de D&D:
+- Reaproveita os mesmos 6 atributos (Força/Destreza/Constituição/
+  Inteligência/Sabedoria/Carisma) e o mesmo cálculo de modificador
+  (`piso((valor-10)/2)`).
+- Combate usa Pontos de Vida E Pontos de Mana (`rastreia_atual` nos
+  dois, em vez de PV + espaços de magia por nível como D&D), Defesa em
+  vez de Classe de Armadura (fórmula destravada `10 +
+  modificador_de_destreza`, mesma ideia da CA de D&D: sugestão
+  calculada, jogador sobrescreve com o valor real usando armadura).
+- Testes de Resistência (Fortitude/Reflexos/Vontade) viram PERÍCIAS
+  treináveis comuns, não uma categoria própria -- isso é uma escolha
+  de design de verdade do Tormenta20, não um erro de modelagem. As 30
+  perícias oficiais usam a fórmula `modificador_do_atributo +
+  (treinado * 2) + piso(nivel / 2)`, reaproveitando a mesma variável
+  `nivel` (resolvida a partir da classe escolhida na ficha) que o
+  Bônus de Proficiência do D&D já usava.
+- Magias organizadas por Círculo (1º-5º, campo numérico) e Tradição
+  (lista Arcana/Divina/Ambas -- decide quais classes aprendem cada
+  uma), em vez de Nível 0-9 + Escola como D&D.
+- Módulo "habilidades" (papel=catálogo) com "Nível" + "Subclasse",
+  idêntico ao mesmo módulo do D&D -- cobre o equivalente de Tormenta a
+  subclasses (Devoções de Clérigo/Paladino, Ordens de Cavaleiro etc.).
+- Módulo novo "divindades" (não existe em D&D): as 13 divindades do
+  panteão de Arton (Allihanna, Arsenal, Azgher, Hyanna, Khalmyr, Lena,
+  Lin-Wu, Marah, Oceano, Tenebra, Thwor, Valkaria, Wynna), cada uma com
+  campo "Domínio" -- importa de verdade pra Clérigo/Paladino (decide
+  os Poderes Concedidos), por isso virou catálogo em vez de texto
+  solto na descrição.
+- 14 classes (Arcanista, Bárbaro, Bardo, Bucaneiro, Caçador, Cavaleiro,
+  Clérigo, Druida, Guerreiro, Inventor, Ladino, Lutador, Nobre,
+  Paladino) e 14 raças (Humano, Anão, Dahllan, Elfo, Goblin, Golem,
+  Hynne, Lefou, Minotauro, Qareen, Sereia, Sílfide, Suraggel, Trog) do
+  livro básico, com campos reais (Pontos de Vida/Mana por Nível,
+  Atributo-Chave, Deslocamento, Modificadores de Atributo, Tamanho).
+- "classes" só recebe a estrutura + dados base aqui -- "Habilidades" e
+  "Magias Iniciais" ficam com `[]`, preenchidos de verdade pelo seeder
+  de conteúdo abaixo (mesma separação estrutura/conteúdo do D&D).
+
+**Novo arquivo `database/seeders/TormentaClassesEMagiasSeeder.php`**
+(conteúdo): poderes de classe (resumo mecânico de 1-2 frases, não
+transcrição literal do livro) pras 14 classes, nível a nível de 1 a
+20, incluindo o "Aprimoramento de Atributo" transversal (regra que
+vale pra TODAS as classes de Tormenta20 nos níveis 3/7/11/15/19 --
+repetida em cada lista de habilidades, mesma lógica de D&D repetir
+"Aumento no Valor de Habilidade" em cada classe apesar de ser a mesma
+regra). Mais ~35 magias novas cobrindo o 1º ao 5º Círculo, levando o
+catálogo de "magias" de 0 pra 43 (a base ficou vazia de propósito --
+diferente do D&D, que já tinha 7 magias estruturadas de uma rodada
+anterior). "Magias Iniciais" só foi ligado pras classes realmente
+conjuradoras desde o 1º nível ou perto disso (Arcanista, Bardo,
+Clérigo, Druida, Paladino); as outras 9 ficam com `[]` de propósito.
+
+**Bug encontrado e corrigido antes de aplicar**: duas habilidades
+receberam o mesmo nome em classes diferentes ("Ataque Furtivo Maior" e
+"Ataque Furtivo Supremo", usadas tanto no Bucaneiro quanto no Ladino)
+-- como o módulo "habilidades" é compartilhado por TODAS as classes e
+`item()`/`updateOrCreate` casa por nome dentro do mesmo `modulo_id`, a
+segunda chamada teria sobrescrito o nível/descrição da primeira
+silenciosamente. Encontrado rodando `grep -o "'nome' => '[^']*'" | sort
+| uniq -d` (mesma técnica usada na rodada do D&D) antes de aplicar --
+os 4 nomes duplicados que apareceram foram conferidos um a um: 2 eram
+colisões reais (corrigidas renomeando pra "(Bucaneiro)"/"(Ladino)"), e
+2 eram seguros (nomes iguais em módulos DIFERENTES -- "Cura em Massa
+(T20)"/"Forma Selvagem (T20)" existem tanto como habilidade quanto
+como magia, `modulo_id` diferente, sem colisão de verdade).
+
+**Verificação:** 14 testes novos, split em dois arquivos espelhando o
+padrão do D&D --
+`TormentaSistemaSeederTest.php` (estrutura: módulos papel=ficha com as
+contagens certas de campo, panteão de Arton com Domínio preenchido,
+classes com Atributo-Chave certo mas Habilidades/Magias Iniciais ainda
+vazias antes do seeder de conteúdo rodar, idempotência, condições
+usando descrição nativa, fórmula de perícia calculada de ponta a ponta
+via `FichaEditor` Livewire -- Misticismo do Arcanista = modificador +
+treino + piso(nível/2), Defesa destravada aceitando override manual) e
+`TormentaClassesEMagiasSeederTest.php` (conteúdo: as 14 classes
+existem, classes mantêm Pontos de Vida/Mana por Nível e Atributo-Chave
+E ganham Habilidades sem perder nada, poderes cobrem nível 1 a 20
+incluindo o Aprimoramento de Atributo, cada classe referencia só as
+próprias habilidades sem se misturar, só as 5 conjuradoras ganham
+Magias Iniciais com o atributo certo, lista de magias cobre do 1º ao
+5º Círculo, idempotência). `php artisan test` completo -- 494 passed
+(1424 assertions), sem regressão em nenhum outro sistema.
+
+`database/seeders/DatabaseSeeder.php`: removido o antigo placeholder
+`$criarModulo($sistemaTormenta, ...)` (6 chamadas, só nomes soltos) e
+a própria closure `$criarModulo` (ficou sem nenhum outro uso depois
+disso), substituídos pelas chamadas a `TormentaSistemaSeeder` +
+`TormentaClassesEMagiasSeeder`, mesmo padrão de
+`$dydModulos`/`$krigersModulos` já usado pros outros dois sistemas.
+
+Estrutura + conteúdo aplicados ao sistema "Tormenta20" já existente no
+banco de dev (id=2) via tinker, reaproveitando o registro (mesmo id,
+mesma `Campanha`/`Ficha` já ligadas a ele) em vez de recriar do zero.
+Como o `moduloCatalogo()`/`item()` casam por nome, os módulos e itens
+antigos do placeholder que bateram nome com o conteúdo novo foram
+atualizados no lugar -- os que NÃO bateram nome (grafia diferente ou
+conceito descontinuado: magias "Bola de Fogo"/"Cura Ferimentos"/"Névoa
+Arcana"/"Escudo Élfico", itens "Espada Rúnica"/"Elmo do
+General"/"Poção de Vigor", condições "Enfeitiçado"/"Confuso", criatura
+"Larvas do Caos" no plural vs a nova "Larva do Caos" no singular)
+ficaram órfãos, sem `data_json`/descrição, e foram apagados na mesma
+sessão de tinker. Conferido ao vivo depois da limpeza: 14 classes, 14
+raças, 43 magias, 5 itens, 7 condições, 7 criaturas, 261 habilidades,
+13 divindades -- todos batendo exatamente com o conteúdo curado, sem
+nenhum resquício do placeholder antigo.
