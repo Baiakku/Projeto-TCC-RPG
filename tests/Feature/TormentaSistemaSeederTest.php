@@ -62,6 +62,22 @@ test('módulos de catálogo têm campos de verdade preenchidos, incluindo o pant
     expect($dragao->data_json[$campoNd->id])->toBe(10);
 });
 
+test('origens (equivalente a antecedentes) trazem Perícias e Poder de Origem estruturados', function () {
+    [$criador, $sistema] = criarCriadorESistemaTormenta();
+
+    $modulos = (new TormentaSistemaSeeder())->seed($sistema, $criador);
+
+    expect(ModuloConteudo::where('modulo_id', $modulos['origens']->id)->count())->toBe(20);
+
+    $campoPericias = $modulos['origens']->campos->firstWhere('nome', 'Perícias');
+    $campoPoder = $modulos['origens']->campos->firstWhere('nome', 'Poder de Origem');
+    $academico = ModuloConteudo::where('modulo_id', $modulos['origens']->id)->where('nome', 'Acadêmico')->first();
+
+    expect($academico->data_json[$campoPericias->id])->toBe('Investigação, Ofício');
+    expect($academico->data_json[$campoPoder->id])->toBe('Conhecimento Enciclopédico');
+    expect($academico->descricao)->not->toBeEmpty();
+});
+
 test('classes existem com Atributo-Chave certo, mas Habilidades/Magias Iniciais ainda vazias (só estrutura)', function () {
     [$criador, $sistema] = criarCriadorESistemaTormenta();
 
@@ -89,8 +105,8 @@ test('rodar o seeder duas vezes não duplica nada (idempotente)', function () {
     (new TormentaSistemaSeeder())->seed($sistema, $criador);
     (new TormentaSistemaSeeder())->seed($sistema, $criador);
 
-    // atributos, combate, pericias, magias, habilidades, divindades, classes, racas, itens, condicoes, criaturas
-    expect(Modulo::where('sistema_id', $sistema->id)->count())->toBe(11);
+    // atributos, combate, pericias, magias, habilidades, divindades, origens, classes, racas, itens, condicoes, criaturas
+    expect(Modulo::where('sistema_id', $sistema->id)->count())->toBe(12);
     expect(ModuloConteudo::whereHas('modulo', fn ($q) => $q->where('sistema_id', $sistema->id)->where('nome', 'classes'))->count())->toBe(14);
     expect(ModuloConteudo::whereHas('modulo', fn ($q) => $q->where('sistema_id', $sistema->id)->where('nome', 'divindades'))->count())->toBe(13);
 });

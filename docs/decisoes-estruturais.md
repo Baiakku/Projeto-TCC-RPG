@@ -4590,3 +4590,51 @@ sessão de tinker. Conferido ao vivo depois da limpeza: 14 classes, 14
 raças, 43 magias, 5 itens, 7 condições, 7 criaturas, 261 habilidades,
 13 divindades -- todos batendo exatamente com o conteúdo curado, sem
 nenhum resquício do placeholder antigo.
+
+## 2026-09-25 -- Tormenta20 ganha módulo "origens" (equivalente aos Antecedentes de D&D/Krigers)
+
+Depois de fechar a rodada do Tormenta20 (ver seção acima), revisão a
+pedido do usuário ("veja se tem algo que possa melhorar ou algo que
+ainda falta implementar") encontrou um buraco real: Tormenta20 era o
+único dos 3 sistemas sem nenhum equivalente a Antecedente/Background --
+D&D tem "antecedentes" (`DndSistemaSeeder::seedAntecedentes()`) e
+Krigers também, mas Tormenta não tinha nada cobrindo Origem, apesar de
+Raça + Origem + Classe ser o trio de criação de personagem oficial do
+sistema. Usuário confirmou (`AskUserQuestion`) que queria fechar essa
+paridade agora.
+
+**`database/seeders/TormentaSistemaSeeder.php`**: novo método
+`seedOrigens()` (chamado em `seed()`, resultado incluído no array de
+retorno) -- catálogo "origens" com 2 campos de texto estruturado,
+"Perícias" (2 perícias treinadas, mesmo padrão do "Perícias" de
+antecedentes de D&D e da mesma decisão já tomada pro Krigers em
+2026-09-22: não compensa o esforço de referenciar perícia por perícia)
+e "Poder de Origem" (nome do poder concedido -- diferença real de
+Tormenta20 em relação ao antecedente de D&D: aqui o poder tem nome e
+efeito mecânico próprio, não é só flavor). A descrição do que o poder
+faz vai na `descricao` nativa do item, mesmo padrão já usado em
+divindades/condições. 20 origens do livro básico cadastradas
+(Acadêmico, Acólito, Aristocrata, Artesão, Artista, Capanga,
+Charlatão, Criminoso, Curandeiro, Eremita, Fazendeiro, Herege,
+Investigador, Marinheiro, Mercador, Militar, Nobre, Órfão, Religioso,
+Sertanejo).
+
+**Bug encontrado e corrigido antes de rodar teste nenhum**: a closure
+`$origem(string $p, string $nomePoder)` foi declarada exigindo os 2
+argumentos, mas 18 das 20 chamadas de `item()` foram escritas
+passando só o primeiro (as perícias), esquecendo o nome do poder --
+teria disparado `ArgumentCountError` fatal ao rodar o seeder pela
+primeira vez. Pego na revisão antes de rodar `php artisan test`,
+corrigido passando o nome do poder em todas as 20 chamadas (extraído
+do texto que já estava descrito em `descricao`, ou inventado quando a
+frase não citava um nome explícito -- ex.: "Sangue Nobre" pro
+Aristocrata, "Vigarice" pro Charlatão).
+
+**Verificação:** 1 teste novo em `TormentaSistemaSeederTest.php` (as
+20 origens existem, "Perícias"/"Poder de Origem" batem com o
+esperado pro Acadêmico, descrição nativa preenchida); o teste de
+idempotência existente foi atualizado (12 módulos em vez de 11).
+`php artisan test` completo -- 495 passed (1428 assertions), sem
+regressão em nenhum sistema. Aplicado ao vivo no sistema "Tormenta20"
+já existente no banco de dev (id=2) via tinker: 20 origens confirmadas
+na contagem, módulo "origens" aparece na lista de módulos do sistema.

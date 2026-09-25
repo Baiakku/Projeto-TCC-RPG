@@ -39,13 +39,14 @@ class TormentaSistemaSeeder extends Seeder
         $magias      = $this->seedMagias($sistema);
         $habilidades = $this->seedHabilidades($sistema);
         $divindades  = $this->seedDivindades($sistema, $criador);
+        $origens     = $this->seedOrigens($sistema, $criador);
         $classes     = $this->seedClasses($sistema, $criador, $magias, $habilidades);
         $racas       = $this->seedRacas($sistema, $criador);
         $itens       = $this->seedItens($sistema, $criador);
         $condicoes   = $this->seedCondicoes($sistema, $criador);
         $criaturas   = $this->seedCriaturas($sistema, $criador);
 
-        return compact('atributos', 'combate', 'pericias', 'magias', 'habilidades', 'divindades', 'classes', 'racas', 'itens', 'condicoes', 'criaturas');
+        return compact('atributos', 'combate', 'pericias', 'magias', 'habilidades', 'divindades', 'origens', 'classes', 'racas', 'itens', 'condicoes', 'criaturas');
     }
 
     // ── helpers genéricos (mesmo padrão de DndSistemaSeeder) ────────────────
@@ -229,6 +230,48 @@ class TormentaSistemaSeeder extends Seeder
 
         $this->campo($modulo, 'Nível', Campo::TIPO_NUMERO, 1);
         $this->campo($modulo, 'Subclasse', Campo::TIPO_TEXTO, 2);
+
+        return $modulo;
+    }
+
+    /**
+     * Equivalente de Tormenta20 aos Antecedentes de D&D/Krigers -- toda
+     * origem concede 2 perícias treinadas + um Poder de Origem nomeado
+     * (diferença real de T20: o poder tem nome e efeito próprio, não é só
+     * flavor solto como o traço de antecedente de D&D). "Perícias" e "Poder
+     * de Origem" ficam em campo de texto estruturado (mesma decisão já
+     * tomada pro Krigers -- não compensa o esforço de parsear/referenciar
+     * perícia por perícia); a descrição do poder vai na `descricao` nativa
+     * do item, igual já é feito com divindades e condições.
+     */
+    private function seedOrigens(Sistema $sistema, Criador $criador): Modulo
+    {
+        $modulo = $this->moduloCatalogo($sistema, 'origens');
+        $pericias = $this->campo($modulo, 'Perícias', Campo::TIPO_TEXTO, 1);
+        $poder = $this->campo($modulo, 'Poder de Origem', Campo::TIPO_TEXTO, 2);
+
+        $origem = fn (string $p, string $nomePoder) => [$pericias->id => $p, $poder->id => $nomePoder];
+
+        $this->item($modulo, $criador, 'Acadêmico', $origem('Investigação, Ofício', 'Conhecimento Enciclopédico'), 'Uma vez por dia, pode fazer de novo um teste de Ofício ou Investigação que tenha falhado.');
+        $this->item($modulo, $criador, 'Acólito', $origem('Misticismo, Religião', 'Conhecimento Religioso'), 'Ganha bônus em testes de Religião envolvendo a divindade ou ordem a que serviu.');
+        $this->item($modulo, $criador, 'Aristocrata', $origem('Enganação, Nobreza', 'Sangue Nobre'), 'Ganha bônus em testes de Enganação e Diplomacia contra outros nobres.');
+        $this->item($modulo, $criador, 'Artesão', $origem('Ofício, Jogatina', 'Instinto Empreendedor'), 'Ganha uma quantia extra de tesouro inicial vinda do próprio ofício.');
+        $this->item($modulo, $criador, 'Artista', $origem('Atuação, Enganação', 'Encantar Plateia'), 'Uma vez por cena, pode inspirar uma plateia a agir a seu favor com uma boa performance.');
+        $this->item($modulo, $criador, 'Capanga', $origem('Furtividade, Intimidação', 'Reputação Violenta'), 'Ganha bônus pra intimidar quem já viu você em ação violenta antes.');
+        $this->item($modulo, $criador, 'Charlatão', $origem('Enganação, Jogatina', 'Vigarice'), 'Uma vez por dia, pode enganar automaticamente alguém que não te conheça, sem precisar rolar.');
+        $this->item($modulo, $criador, 'Criminoso', $origem('Furtividade, Ladinagem', 'Contatos no Submundo'), 'Tem contatos no submundo do crime que podem fornecer informações ou favores.');
+        $this->item($modulo, $criador, 'Curandeiro', $origem('Cura, Misticismo', 'Mãos Curativas'), 'A cura que provê com a perícia Cura restaura PV extras.');
+        $this->item($modulo, $criador, 'Eremita', $origem('Sobrevivência, Vontade', 'Vida Simples'), 'Ganha bônus em testes de resistência contra efeitos de doença e veneno.');
+        $this->item($modulo, $criador, 'Fazendeiro', $origem('Adestramento, Ofício', 'Sobrevivencialista Nato'), 'Sabe cuidar de animais de fazenda e reconhece plantas comuns e seus usos.');
+        $this->item($modulo, $criador, 'Herege', $origem('Enganação, Religião', 'Conhecimento Profano'), 'Conhece rituais e segredos de cultos proibidos que a maioria desconhece.');
+        $this->item($modulo, $criador, 'Investigador', $origem('Intuição, Investigação', 'Dedução'), 'Uma vez por cena, pode fazer de novo um teste de Investigação que tenha falhado.');
+        $this->item($modulo, $criador, 'Marinheiro', $origem('Pilotagem, Reflexos', 'Pé de Marinheiro'), 'Nunca perde o equilíbrio em superfícies instáveis, como o convés de um navio.');
+        $this->item($modulo, $criador, 'Mercador', $origem('Diplomacia, Jogatina', 'Faro pra Negócios'), 'Consegue preços melhores ao comprar e vender itens, graças ao faro pra negócios.');
+        $this->item($modulo, $criador, 'Militar', $origem('Luta, Tática', 'Milícia'), 'Ganha bônus de iniciativa quando luta ao lado de outros militares ou soldados.');
+        $this->item($modulo, $criador, 'Nobre', $origem('Diplomacia, Nobreza', 'Sangue Azul'), 'Tem acesso a círculos sociais fechados e é recebido com cortesia pela nobreza.');
+        $this->item($modulo, $criador, 'Órfão', $origem('Furtividade, Percepção', 'Sobrevivente das Ruas'), 'Cresceu nas ruas; nunca fica totalmente sem recursos, mesmo sem dinheiro algum.');
+        $this->item($modulo, $criador, 'Religioso', $origem('Misticismo, Religião', 'Devoto'), 'Devoto de uma fé; ganha bônus em testes de resistência contra efeitos de mortos-vivos.');
+        $this->item($modulo, $criador, 'Sertanejo', $origem('Cavalgar, Sobrevivência', 'Vida no Sertão'), 'Nunca se perde em ambientes selvagens e sempre encontra abrigo improvisado.');
 
         return $modulo;
     }
