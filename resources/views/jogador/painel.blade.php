@@ -40,7 +40,7 @@
                 $classe = $ficha->classeAtual();
                 $raca   = $ficha->racaAtual();
             @endphp
-            <a href="#"
+            <a href="{{ route('jogador.personagens.edit', $ficha) }}"
                class="group relative flex flex-col items-center gap-3 overflow-hidden rounded border border-accent/15 bg-ink/70 p-6 no-underline transition-all hover:-translate-y-1 hover:border-accent/40 hover:shadow-[0_12px_40px_rgb(var(--accent)/0.12)]">
                 <span class="pointer-events-none absolute left-1.5 top-1.5 h-3 w-3 border-l border-t border-accent/30 opacity-0 transition-opacity group-hover:opacity-100"></span>
                 <span class="pointer-events-none absolute bottom-1.5 right-1.5 h-3 w-3 border-b border-r border-accent/30 opacity-0 transition-opacity group-hover:opacity-100"></span>
@@ -82,7 +82,7 @@
     <div class="flex flex-col gap-3">
         @forelse ($campanhas as $campanha)
             <a href="{{ route('jogador.campanhas.show', $campanha) }}"
-               class="flex items-center gap-5 rounded border border-accent/12 bg-ink/65 p-4 no-underline backdrop-blur-sm transition-all hover:border-accent/35 hover:shadow-[0_4px_20px_rgb(var(--accent)/0.1)]">
+               class="flex items-center gap-5 rounded border border-accent/15 bg-ink/65 p-4 no-underline backdrop-blur-sm transition-all hover:border-accent/40 hover:shadow-[0_4px_20px_rgb(var(--accent)/0.1)]">
                 <div class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full border border-accent/20 bg-accent/[.08]">
                     <svg class="h-[18px] w-[18px]" viewBox="0 0 18 18" fill="none" stroke="#C9A84C" stroke-width="1.4">
                         <path d="M2 16V8l7-4 7 4v8"/><path d="M7 16v-5h4v5"/>

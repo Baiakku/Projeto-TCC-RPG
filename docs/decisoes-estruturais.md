@@ -4739,3 +4739,48 @@ esse teste teria pego o bug (antes dele, só existia
 `assertSessionHas('erro')`, que passa mesmo se a mensagem nunca for
 exibida). `php artisan test` completo -- 509 passed (1470 assertions).
 
+## 2026-09-25 -- Painel do Jogador: borda "branca" das campanhas era um bug do Tailwind, e cartão de personagem virou link de verdade
+
+Pedido do usuário: as campanhas em andamento no painel do jogador
+tinham uma borda branca (destoando do resto do tema escuro/dourado), e
+clicar num personagem não levava a lugar nenhum.
+
+**Causa raiz da borda branca**, descoberta rodando o app de verdade
+num browser (Playwright) e inspecionando o CSS computado, não só lendo
+o código: o cartão de campanha usava `border-accent/12`, mas `12` NÃO
+é um degrau válido da escala de opacidade padrão do Tailwind v3
+(múltiplos de 5 -- 5, 10, 15, 20...). Um valor bruto fora da escala
+sem colchetes (`border-accent/[0.12]` seria válido, `border-accent/12`
+sem colchetes não é) simplesmente não gera CSS nenhum -- sobra o
+`border-color` padrão do preflight do Tailwind (cinza-200,
+`rgb(229,231,235)`), que contra o fundo escuro do tema aparece como
+uma borda branca/acinzentada. Os cartões de "Meus Personagens" usavam
+`border-accent/15` (válido) e por isso sempre tiveram a cor dourada
+correta.
+
+**Corrigido** em `resources/views/jogador/painel.blade.php`: cartão de
+campanha passou de `border-accent/12`/`hover:border-accent/35` pra
+`border-accent/15`/`hover:border-accent/40` -- exatamente os mesmos
+valores já usados no cartão de personagem, deixando as duas seções
+visualmente idênticas (era literalmente o pedido do usuário: "parecido
+com a borda de meus personagens").
+
+**Cartão de personagem** tinha `href="#"` (nunca tinha sido ligado a
+lugar nenhum). `jogador.personagens` usa `Route::resource(...)
+->except(['show', 'update'])` -- não existe rota "show" separada, a
+tela de edição (`jogador.personagens.edit`) já cumpre esse papel (ficha
+de D&D é sempre "ao vivo", não tem uma versão só-leitura à parte),
+mesmo padrão que `jogador/personagens/index.blade.php` já usava.
+Trocado `href="#"` por `route('jogador.personagens.edit', $ficha)`.
+
+**Verificação:** rodei o app de verdade (`php artisan serve` +
+instância já existente do `npm run dev`, login como
+`test@example.com`) via Playwright, comparando o `getComputedStyle()`
+antes/depois e clicando de fato no cartão do Aldric pra confirmar que
+chega na ficha dele. 2 testes novos em `JogadorPainelTest.php` -- o
+link do cartão de personagem aponta pra rota de edição de verdade, e o
+cartão de campanha usa `border-accent/15` (não `/12`) no HTML
+renderizado. `php artisan test` completo -- 511 passed (1475
+assertions). Nenhum arquivo de node_modules/playwright ou processo de
+servidor temporário sobrou depois da verificação.
+
