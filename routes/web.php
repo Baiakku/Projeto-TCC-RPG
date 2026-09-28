@@ -97,6 +97,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::get('sistemas-explorar', [SistemaController::class, 'explorar'])->name('sistemas.explorar');
         Route::get('sistemas/{sistema}/colaboradores', [SistemaController::class, 'colaboradores'])->name('sistemas.colaboradores');
         Route::delete('sistemas/{sistema}/colaboradores/{colaborador}', [SistemaController::class, 'removerColaborador'])->name('sistemas.colaboradores.remover');
+        Route::get('sistemas/{sistema}/layout-ficha', [SistemaController::class, 'layoutFicha'])->name('sistemas.layout-ficha');
         Route::resource('sistemas.modulos', ModuloController::class)->except(['show']);
         Route::resource('sistemas.modulos.conteudos', ConteudoController::class);
 

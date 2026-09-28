@@ -4784,3 +4784,593 @@ renderizado. `php artisan test` completo -- 511 passed (1475
 assertions). Nenhum arquivo de node_modules/playwright ou processo de
 servidor temporário sobrou depois da verificação.
 
+## 2026-09-25 -- Campo ganha "largura" própria na ficha (1º passo do layout, editor visual completo fica pra depois)
+
+Usuário lembrou do pedido de 2026-09-21 ("Módulo ganha `ordem` própria")
+-- na época só a ORDEM dos módulos foi resolvida, e ficou registrado
+como pendência "deixar o layout visual completo pra depois". Usuário
+confirmou agora que quer começar pela opção mais barata (largura por
+campo), mas avisou que pode querer o editor visual completo (arrastar
+e soltar) depois -- então o modelo de dados escolhido aqui (um inteiro
+`largura`, não um enum fechado tipo "pequeno/médio/grande") já é
+compatível com uma extensão futura pra x/y de posição livre, sem
+precisar migrar de novo.
+
+**Migration `add_largura_a_campos`:** `campos.largura`
+(unsignedTinyInteger, default 3) -- número de colunas ocupadas num
+grid de 12. Backfill dos 258 campos já existentes (D&D, Krigers,
+Tormenta) por `tipo`: texto vira largura 12 (linha inteira -- nome,
+"Perícias: ...", "Modificadores de Atributo: ..." precisam de mais
+espaço), lista/dado ficam em 4 (1/3), referência em 6 (metade),
+número/booleano continuam no default de 3 (1/4 -- é o tipo mais comum
+em blocos de atributo, e o valor que já ficava visualmente parecido
+com o grid antigo).
+
+**`App\Models\Campo`:** 6 constantes `LARGURA_*` (quarto=3, terço=4,
+metade=6, dois_terços=8, três_quartos=9, inteira=12) -- só um conjunto
+fechado de frações "redondas" é oferecido no seletor do criador
+(evita combinações tortas tipo largura=5 ou =7, que não se alinham
+bem com o resto). `larguras()` (mapa valor => rótulo, pro `<select>`)
+e `larguraPadraoParaTipo()` (sugestão ao trocar de tipo -- o criador
+pode sobrescrever).
+
+**`CamposManager`:** `novaLargura`/`editLargura` (default
+`LARGURA_QUARTO`), resetados pra sugestão do tipo em
+`updatedNovoTipo()`/`updatedEditTipo()` (mesmo padrão já usado pros
+outros campos "extras" dependentes de tipo), validados com
+`in:3,4,6,8,9,12`, persistidos em `adicionar()`/`salvarEdicao()`. Novo
+`<select>` de "Largura" nos dois formulários (novo campo e edição
+inline), ao lado do checkbox "Obrigatório".
+
+**`ficha-editor.blade.php` (só módulos papel=ficha -- catálogo não
+muda):** grid trocou de `auto-fill,minmax(180px,1fr)` (sem controle
+nenhum) pra `grid-cols-12` fixo, com cada campo envolto num `<div>`
+cuja classe de `col-span` vem de um `match($campo->largura)` --
+DELIBERADAMENTE um `match` com os 6 valores escritos por extenso
+(`'col-span-6 sm:col-span-3'` etc.), não uma classe montada por
+concatenação (`"col-span-{$largura}"`). Motivo: o scanner de conteúdo
+do Tailwind lê o TEXTO LITERAL dos arquivos pra decidir quais classes
+gerar -- uma classe montada em tempo de execução a partir de um valor
+vindo do banco nunca aparece como texto no arquivo fonte, então o
+Tailwind não gera CSS nenhum pra ela e o elemento fica sem estilo
+nenhum. Essa é EXATAMENTE a mesma causa raiz do bug da "borda branca"
+do painel do jogador corrigido mais cedo hoje (`border-accent/12` não
+é um degrau válido da escala padrão -- ver seção anterior); aqui o
+risco era pior ainda, porque `largura` É um valor dinâmico vindo do
+banco por campo, não um número fixo escrito no Blade. Resolvido
+escrevendo as 6 classes por extenso dentro do `match`, garantindo que
+o scanner as veja como texto de verdade. Responsivo: abaixo do
+breakpoint `sm` (640px) tudo colapsa pra no máximo metade da linha
+(`col-span-6`), exceto o que já era linha inteira -- evita um campo de
+1/4 (3 colunas de 12) virar ~90px de largura numa tela de celular.
+
+**Verificação:** 5 testes novos em `LarguraDeCampoTest.php` -- campo
+novo nasce com a largura padrão do tipo, criador sobrescreve a largura
+sugerida, editar um campo muda a largura salva, largura fora do
+conjunto permitido (`5`) é rejeitada na validação, e a ficha renderiza
+o `col-span` certo pra cada largura (`col-span-12 sm:col-span-6` pra
+metade, `col-span-6 sm:col-span-3` pra quarto, `col-span-12` pra
+inteira). `php artisan test` completo -- 516 passed (1486 assertions).
+Aplicado ao banco de dev via `php artisan migrate` -- conferido que o
+backfill por tipo bateu certo (`texto=12, numero=3, lista=4,
+booleano=3, dado=4, referencia=6` em todos os 258 campos). Conferido
+também num browser de verdade (Playwright, sistema D&D, ficha do
+Aldric): grid de 4 colunas por linha em tela de desktop (1280px),
+colapsando pra 2 colunas em tela de celular (375px) sem nenhum campo
+espremido.
+
+Editor visual completo (arrastar/soltar, posição x/y livre) continua
+fora do escopo desta rodada -- usuário confirmou que é só uma
+possibilidade futura, não um pedido agora.
+
+## 2026-09-25 -- CamposManager ganha Prévia da Ficha ao vivo (pra editar largura/ordem vendo o resultado)
+
+Pedido do usuário logo depois da largura por campo: "teria como fazer
+na tela de criador ter uma prévia da ficha para conseguir editar
+melhor?" -- até aqui o criador escolhia a largura de cada campo às
+cegas, sem ver o grid resultando de verdade, precisando abrir uma
+Ficha de jogador de verdade (se existisse alguma) só pra conferir.
+
+**Novo parcial `resources/views/livewire/criador/_ficha-preview.blade.php`:**
+mesmo grid de 12 colunas e o mesmo mapa `largura -> col-span` de
+`ficha-editor.blade.php` (literal, não montado por concatenação --
+motivo documentado na seção anterior: o Tailwind precisa ver a classe
+como texto no arquivo fonte). Cada campo aparece como uma caixa
+"fantasma" (rótulo + placeholder do tipo: "0" pra número, "1d6" pra
+dado, toggle cinza pra booleano, "Selecione..." pra lista/referência,
+"texto" pro resto) -- não é uma ficha funcional, é só um espelho visual
+do TAMANHO/POSIÇÃO de cada campo, já que não existe uma Ficha de
+verdade sendo editada aqui (é o Criador desenhando o MÓDULO). Só
+aparece pra módulo `papel=ficha` -- catálogo não usa esse grid.
+
+**`CamposManager::previewCampos()`:** monta a lista campo a campo, na
+mesma ordem de `camposQuery()`. Diferença importante: um campo em
+edição inline usa os valores AO VIVO do formulário
+(`editNome`/`editTipo`/`editLargura`), não os que já estão salvos no
+banco -- assim o Criador vê o efeito de mudar a largura ANTES de
+clicar em "Salvar". O formulário de "novo campo" também entra na
+prévia (como uma caixa extra, com borda tracejada e "· novo" no
+rótulo) assim que ganha um nome, permitindo comparar a largura
+escolhida com os campos que já existem antes mesmo de criar o campo.
+
+**Reatividade:** `novaLargura`/`editLargura` (já existiam da rodada
+anterior) e `novoNome`/`editNome` passaram de `wire:model` deferido pra
+`wire:model.live`/`wire:model.live.debounce.300ms` -- sem isso a
+prévia só atualizaria no próximo request disparado por OUTRA coisa
+(ex: trocar o tipo), não a cada letra digitada ou toda vez que a
+largura muda. Mesmo padrão de debounce já usado nos campos de busca
+(`NotasIndex`, `CampanhasIndex`).
+
+**Verificação:** 4 testes novos em `LarguraDeCampoTest.php` -- prévia
+mostra os campos já salvos na largura/ordem certas, só aparece pra
+módulo papel=ficha (não catálogo), reflete ao vivo o campo novo sendo
+composto (com o nome/largura escolhidos, sem nada salvo no banco
+ainda), e reflete ao vivo a largura sendo editada de um campo já
+salvo (banco continua com o valor antigo até confirmar). `php artisan
+test` completo -- 520 passed (1496 assertions). Conferido também num
+browser de verdade (Playwright, módulo "Combate" do D&D): a prévia já
+mostra os 6 campos existentes no grid de 4-por-linha; digitar "Sorte"
++ escolher tipo Texto + largura Metade faz aparecer instantaneamente
+uma caixa tracejada "SORTE · NOVO" de meia-linha na prévia, antes de
+clicar em "Adicionar".
+
+Continua fora do escopo: reordenar campos ARRASTANDO direto na prévia
+(hoje só dá pra reordenar pelas setas ↑/↓ na lista abaixo, e a prévia
+só reflete a ordem já salva) -- isso seria parte do editor visual
+completo (drag-and-drop) que ficou registrado como possibilidade
+futura, não pedido ainda.
+
+## 2026-09-25 -- Editor visual completo da ficha (arrastar/redimensionar) substitui a largura por dropdown
+
+Usuário, depois de ver a largura por campo funcionando: "acho que faz
+do outro jeito livre que você tinha falado antes que era mais
+complexo" -- a opção "Editor visual completo (arrastar e soltar)" da
+pergunta de mais cedo hoje, registrada como possibilidade em aberto.
+Substitui o `<select>` de largura (2026-09-25, "1º passo") por um
+editor de arrastar/redimensionar de verdade.
+
+**GridStack.js** (`npm install gridstack`, MIT, sem dependência de
+jQuery/framework) -- biblioteca nova no projeto, escolhida por ser
+literalmente feita pra isso (dashboard de widgets arrastáveis/
+redimensionáveis num grid), com resolução de colisão embutida e um
+formato de dado ({x,y,w,h} por item) que já bate com o modelo que a
+"largura por campo" já tinha começado.
+
+**Migration `add_posicao_a_campos`:** `campos.largura` (já existia)
+continua sendo a LARGURA; somam `posicao_x`, `posicao_y` (onde o campo
+começa no grid de 12 colunas) e `altura` (quantas linhas ocupa -- novo,
+não existia antes, precisa pra um campo poder ficar mais alto, não só
+mais largo). Backfill reproduz o fluxo visual que já existia (esquerda
+pra direita, quebra de linha) como ponto de partida do editor livre,
+rastreando a MAIOR altura entre os campos da linha corrente pra saber
+quanto pular ao quebrar (não um "+1" fixo -- ver bug do rastreia_atual
+abaixo).
+
+**`CamposManager`**: `novaLargura`/`editLargura` e os 2 `<select>`
+correspondentes foram REMOVIDOS -- quem controla posição/tamanho agora
+é só o grid arrastável. `adicionar()` posiciona o campo novo embaixo
+de tudo que já existe (`proximaPosicaoLivre()`, x=0, y=maior
+`posicao_y+altura` de todos, largura sugerida pelo tipo) -- o Criador
+arrasta pra posição final depois. `salvarEdicao()` (editar nome/tipo/
+fórmula/etc.) NÃO mexe mais em posição/tamanho -- isso evita uma
+mudança de nome resetar um layout já arrumado. Novo método
+`salvarLayout(array $posicoes)`: recebe a posição de TODOS os campos
+de uma vez (é o que `grid.save()` do JS devolve), valida posse via
+`$this->modulo->campos()->where('id', ...)` (um payload adulterado
+tentando mexer em campo de outro módulo é ignorado silenciosamente) e
+trava x/largura pra nunca ultrapassar as 12 colunas.
+
+**Integração Livewire + GridStack (`resources/js/ficha-layout-editor.js`
++ `_ficha-layout-editor.blade.php`)**: em vez de sincronizar add/remove/
+resize via eventos JS separados (complexo e frágil), o wrapper tem um
+`wire:key` que é um hash de `id:x:y:w:h:nome:tipo` de TODOS os campos
+-- muda sempre que algo relevante muda (arrastar, redimensionar, criar,
+editar nome/tipo, excluir), o que faz o Livewire SUBSTITUIR o nó
+inteiro (não só atualizar atributos), remontando o `x-data` do zero a
+partir do HTML mais novo do servidor. O Blade renderiza cada campo com
+`gs-x`/`gs-y`/`gs-w`/`gs-h`/`gs-id` -- o GridStack detecta e monta os
+itens sozinho ao inicializar em cima do container, sem precisar passar
+a lista de novo em JS.
+
+**3 bugs reais encontrados rodando um arrasto de verdade num browser**
+(nenhum foi pego só lendo o código -- só apareceram testando a
+interação de fato, por isso vale registrar):
+1. **`init()` chamado 2x**: `x-data="window.fichaLayoutEditor()"` no
+   MESMO elemento que `x-init="init()"` -- Alpine já chama sozinho
+   qualquer método chamado `init` que exista no objeto de `x-data`
+   (convenção documentada), então declarar os dois juntos inicializa o
+   GridStack DUAS vezes no mesmo elemento. Resultado: arrasto
+   quebrado/instável. Corrigido removendo o `x-init` explícito.
+2. **`this.$cleanup is not a function`**: a build do Alpine embutida
+   no bundle do Livewire (não o pacote `alpinejs` avulso do
+   `package.json`) não expõe esse magic nesta versão -- `if (typeof
+   this.$cleanup === 'function')` degrada pra "sem cleanup explícito"
+   em vez de quebrar o `init()` inteiro.
+3. **`h` sumindo do payload**: `grid.save(false)` OMITE x/y/w/h quando
+   o valor bate com o DEFAULT da biblioteca (x=0,y=0,w=1,h=1) -- como
+   nenhum campo tinha altura ≠ 1 ainda, TODO item chegava sem a chave
+   `h` nenhuma. `salvarLayout()` original exigia `isset($p['id'],
+   $p['x'], $p['y'], $p['w'], $p['h'])` -- SEMPRE falso, então TODO
+   arrasto era descartado em silêncio (sem erro nenhum, só não
+   salvava). Corrigido com `?? 0`/`?? 1` dos dois lados (JS ao montar
+   o payload, PHP ao ler) -- defesa dupla, não confia que o outro lado
+   sempre manda as 5 chaves completas.
+
+**4º bug, também só visível testando com dado real**: campo com
+`rastreia_atual` (ex: "Pontos de Vida") renderiza um bloco "Atual/
+Máximo" ABAIXO do input normal (ver `_campo-input-ficha.blade.php`) --
+com `altura=1` esse bloco extra vazava visualmente por cima da linha
+seguinte do grid. Corrigido em 2 lugares: `proximaPosicaoLivre()`
+(campo novo com rastreia_atual nasce com altura=2) e o backfill da
+migration (mesmo raciocínio, retroativo -- PV/PM de D&D e Tormenta20
+foram re-migrados com altura=2 depois de achar o bug).
+
+**Ficha do jogador (`ficha-editor.blade.php`)**: grid de 12 colunas
+fixo (`grid-cols-12`), cada campo com `style="grid-column: {x+1} / span
+{largura}; grid-row: {y+1} / span {altura};"` em `style` INLINE, não
+classe Tailwind -- x/y/largura/altura são genuinamente dinâmicos por
+campo (vindos do banco), diferente da largura sozinha (conjunto
+fechado de 6 valores) que dava pra resolver com um `match` de classes
+literais. `auto-rows-[70px]` casa com o `cellHeight:70` do GridStack,
+pra ficha real parecer com o que o Criador desenhou. Abaixo de 640px
+(`.ficha-grid-livre` em `app.css`, `!important` pra vencer o `style`
+inline) tudo empilha numa coluna só -- mesmo breakpoint do
+`oneColumnSize` do editor.
+
+**Verificação:** 10 testes em `LarguraDeCampoTest.php` (reescrito --
+os testes antigos do `<select>` de largura não existem mais):
+auto-posicionamento de campo novo (com e sem rastreia_atual),
+`salvarLayout` atualiza vários campos de uma vez / trava x+largura
+em 12 / ignora campo de outro módulo, editar nome não mexe em
+posição/tamanho, ficha do jogador usa grid-column/grid-row a partir
+da posição salva, editor só aparece em papel=ficha com os atributos
+gs-* certos. `php artisan test` completo -- 521 passed (1509
+assertions). Testado ao vivo num browser de verdade (Playwright,
+D&D "Combate"): arrastei "Pontos de Vida" de verdade com o mouse,
+conferido tanto o estado interno do GridStack (`engine.nodes`) quanto
+o banco de dados depois -- posição batendo exatamente com onde
+larguei o mouse, incluindo resolução de colisão empurrando o campo
+que já estava lá. Aplicado ao banco de dev (`php artisan migrate`,
+com rollback+remigração depois de corrigir o bug do rastreia_atual)
+-- conferido que os 258 campos existentes (D&D/Krigers/Tormenta) têm
+posição sã, e que os 3 campos rastreia_atual (Pontos de
+Vida/Vida/Mana) ficaram com altura=2.
+
+Reordenar campos na LISTA de edição (setas ↑/↓, `ordem`) continua
+existindo -- é uma sequência diferente e independente da posição
+visual no grid (afeta em que ordem os campos aparecem naquela lista
+administrativa, não onde aparecem na ficha).
+
+## 2026-09-25 -- "Layout da Ficha" vira tela própria, separada de Editar Módulo
+
+Usuário, logo depois do editor visual (GridStack) ficar pronto dentro de
+"Editar Módulo": "não coloque no módulo pra alterar, faça uma nova tela
+pra layout ficha que daí aparece como ficaria uma ficha e pode ser
+alterada". Duas mudanças: (1) tirar o grid de dentro de CamposManager/
+Editar Módulo, (2) uma tela nova que mostra a ficha COMPLETA (todos os
+módulos papel=ficha do sistema, um atrás do outro, igual a ficha de
+verdade do jogador already agrupa) em vez de um módulo isolado por vez.
+
+**Nova rota** `criador.sistemas.layout-ficha` (`GET
+sistemas/{sistema}/layout-ficha`) e `SistemaController::layoutFicha()`
+-- autorização dono OU colaborador (`Sistema::podeEditarConteudo()`,
+mesma régua de `ModuloController`), não a checagem mais estrita
+"só dono" que `SistemaController::autorizarCriador()` usa pra
+excluir/renomear o sistema em si.
+
+**Novo componente `App\Livewire\Criador\LayoutFichaEditor`** (recebe
+`Sistema`, não `Modulo`) -- busca TODOS os módulos papel=ficha do
+sistema com os campos já carregados, e `salvarLayout(array $posicoes)`
+mudou de escopo: antes validava posse contra UM módulo
+(`$this->modulo->campos()`), agora contra QUALQUER módulo papel=ficha
+DO SISTEMA (`Campo::whereIn('modulo_id', $idsModulosFicha)`) -- cada
+módulo tem seu próprio grid GridStack na tela (uma seção por módulo,
+mesmo agrupamento visual que `FichaEditor` do jogador já usa), então o
+payload de cada `change` só contém ids daquele módulo, mas a validação
+cobre o sistema inteiro por segurança.
+
+**`CamposManager`**: `salvarLayout()` REMOVIDO de lá (só a tela nova
+usa isso agora) -- `proximaPosicaoLivre()` continua (um campo novo
+ainda nasce com uma posição inicial sã, só não dá mais pra
+arrastar/redimensionar ALI; o Criador faz isso na tela nova depois).
+O que antes era o grid embutido virou um aviso/link: "Pra arrastar/
+redimensionar como estes campos aparecem na ficha, use a tela de
+Layout da Ficha" -- só aparece quando o módulo é papel=ficha E já tem
+algum campo (nada pra arrastar antes disso).
+
+**Partial `_ficha-layout-editor.blade.php`** virou reutilizável --
+antes assumia `$modulo`/`$campos` vindos implicitamente do escopo de
+CamposManager (um só por página); agora recebe os dois explicitamente
+e é incluído UMA VEZ POR MÓDULO dentro de
+`layout-ficha-editor.blade.php` (a view do componente novo), cada
+inclusão com seu próprio `wire:key`/grid GridStack independente. O
+título "Layout da Ficha" (antes fixo dentro do partial) virou o nome
+de cada MÓDULO (ex: "Atributos", "Combate", "Perícias"), já que agora
+tem vários na mesma tela; o título da página em si ("Layout da
+Ficha") subiu pra `criador/sistemas/layout-ficha.blade.php`.
+
+**Verificação:** `LarguraDeCampoTest.php` reorganizado -- os testes de
+`salvarLayout()` migraram de `Livewire::test(CamposManager::class,
+['modulo' => ...])` pra `Livewire::test(LayoutFichaEditor::class,
+['sistema' => ...])`; 2 testes novos confirmam que CamposManager
+mostra o link (não o grid) pra papel=ficha e nada pra papel=catalogo;
+2 testes novos confirmam que a tela nova mostra um grid POR módulo
+(seção com o nome certo) e ignora módulo catálogo; 1 teste confirma o
+aviso quando o sistema não tem nenhum módulo de ficha ainda; 3 testes
+de autorização (dono/colaborador entram, criador sem relação nenhuma
+toma 403). `php artisan test` completo -- 527 passed (1520
+assertions). Conferido também num browser de verdade: "Editar Módulo"
+(Combate, D&D) mostra só o aviso/link, sem grid nenhum; a tela nova
+(`/criador/sistemas/1/layout-ficha`) mostra as 3 seções papel=ficha do
+D&D (Atributos, Combate, Perícias) cada uma com seu próprio grid,
+"Pontos de Vida" corretamente com 2 linhas de altura dentro da seção
+Combate.
+
+## 2026-09-25 -- Bug real: backfill de largura por tipo quebrava a ficha de Krigers
+
+Usuário: "Reveja o layout de ficha ele está meio quebrado". Rodando a
+tela "Layout da Ficha" ao vivo pros 3 sistemas (D&D, Tormenta20,
+Krigers), D&D e Tormenta20 estavam certos, mas Krigers mostrava a
+seção "Perícias" como 23 linhas INTEIRAS empilhadas (uma por perícia),
+em vez do grid compacto de 4-por-linha que os outros sistemas têm.
+
+**Causa raiz**: a migration `add_largura_a_campos` (mais cedo hoje, 1º
+passo do "layout da ficha") dava largura=12 (linha inteira) de cara
+pra TODO campo `tipo=texto` já existente, com a lógica "texto tende a
+precisar de mais espaço (nome, descrição...)". Parecia razoável em
+teoria, mas Krigers modela as 23 perícias do módulo papel=ficha
+"pericias" como `tipo=texto` (guardam um valor livre tipo "+2", não um
+número) -- então TODAS viraram linha inteira de uma vez, transformando
+um grid compacto numa parede de campos empilhados. Conferido que
+NENHUM outro campo papel=ficha de D&D/Tormenta é `tipo=texto` (só
+Krigers tinha esse padrão) -- por isso só esse sistema quebrou.
+
+**A lição**: o TIPO de um campo não diz nada sobre se o VALOR dele
+costuma ser curto ou longo -- só o Criador sabe disso pro caso de uso
+dele. Uma heurística "por tipo" pode fazer sentido como SUGESTÃO pra
+CAMPO NOVO (o Criador vê o resultado na hora e corrige se achar
+errado, é exatamente o que `Campo::larguraPadraoParaTipo()` continua
+fazendo em `CamposManager::adicionar()` -- ISSO não mudou), mas é
+perigosa como mudança RETROATIVA em campos que o Criador nunca
+escolheu largura nenhuma pra começo de conversa -- ele nunca pediu
+aquele valor, só herdou de uma regra genérica que não sabia nada sobre
+o caso dele.
+
+**Corrigido**: `add_largura_a_campos` (a migration em si, já que ainda
+não tinha sido commitada) teve as 3 atualizações por tipo
+(texto→12, referencia→6, lista/dado→4) REMOVIDAS -- agora todo campo
+pré-existente nasce em 1/4 (`Campo::LARGURA_QUARTO`), sem exceção,
+igual ao grid auto-fill antigo (~180px por caixa, do mesmo jeito pra
+qualquer tipo). Rollback + remigração das duas migrations de layout
+(`add_largura_a_campos` + `add_posicao_a_campos`, nessa ordem -- a
+segunda lê a largura já definida pela primeira pra calcular x/y)
+aplicada ao banco de dev.
+
+**Verificação:** nenhum teste quebrou (a suposição por tipo nunca foi
+coberta por Pest -- `RefreshDatabase` roda as migrations num banco
+vazio, então o backfill nunca tinha linha nenhuma pra atualizar durante
+os testes; só aparecia rodando contra dado de verdade). `php artisan
+test` completo -- 527 passed (1520 assertions), sem mudança. Conferido
+ao vivo nos 3 sistemas depois da remigração: D&D e Tormenta20
+continuam idênticos a antes (não tinham campo texto nenhum em
+papel=ficha pra começo de conversa); Krigers agora mostra as 23
+perícias no mesmo grid compacto de 4-por-linha que os outros dois já
+tinham.
+
+## 2026-09-28 -- Bug real: mexer num módulo colapsava os campos dos OUTROS módulos na tela
+
+Usuário: "Quando eu vou mexer em um módulo o outro esconde porém ele
+parece agrupar todos os campos daquele módulo e deixar um em cima do
+outro acredito que deva ser apenas visual o bug" -- correto, era só
+visual (o banco nunca corrompia nada), mas o bug era real e sério:
+reproduzido de propósito num browser antes de mexer em qualquer
+código (arrastar "Iniciativa" no módulo "Combate" do D&D), os módulos
+"Atributos" e "Perícias" (que eu nem toquei) tiveram TODOS os campos
+deles colapsados uns em cima dos outros na tela.
+
+**Causa raiz**: a tela "Layout da Ficha" (2026-09-25) tem um grid
+GridStack POR módulo na mesma página, cada um dentro de um
+`wire:key="layout-editor-{id}-{hash}"` que muda quando aquele módulo
+específico é alterado -- a ideia era: módulo que mudou, o Livewire
+troca o nó inteiro (o `x-data` reinicializa o GridStack do zero);
+módulo que não mudou, o `wire:key` bate igual e o Livewire "não mexe".
+Só que `salvarLayout()` de QUALQUER módulo re-renderiza o componente
+INTEIRO (`LayoutFichaEditor`), que inclui TODOS os módulos de novo --
+e pra módulos com `wire:key` IGUAL ao anterior, o Livewire não troca o
+nó, mas ainda ENTRA nele pra comparar atributo por atributo contra o
+HTML puro recém-renderizado. Como o GridStack tinha adicionado estilo
+inline (`transform`/posição) que o Blade puro nunca gera, o Livewire
+"corrigia" isso removendo o estilo -- todos os campos daquele módulo
+perdiam a posição calculada e colapsavam pro canto superior esquerdo,
+uns em cima dos outros.
+
+**Corrigido**: `wire:ignore` no wrapper de cada grid de módulo (em
+`_ficha-layout-editor.blade.php`) -- impede o Livewire de sequer olhar
+pra dentro do elemento depois do primeiro render. Continua
+coexistindo com o `wire:key` que já existia: quando o PRÓPRIO módulo
+muda, a chave diferente faz o Livewire trocar o nó inteiro (criação
+de um elemento novo, não uma correção dentro de um existente --
+`wire:ignore` não impede isso, só impede PATCH dentro de um nó cuja
+identidade não mudou).
+
+**Verificação:** reproduzido ANTES da correção com Playwright de
+verdade (arrastar um campo de "Combate", conferir visualmente que
+"Atributos"/"Perícias" colapsaram) e confirmado CORRIGIDO depois
+(mesmo arrasto, os outros 2 módulos continuam intactos, e o campo
+arrastado persistiu certo no banco). 1 teste novo (trava que
+`wire:ignore` continua no HTML -- o comportamento dinâmico de verdade
+só dá pra confirmar num browser, documentado no próprio teste). `php
+artisan test` completo -- 528 passed (1521 assertions).
+
+## 2026-09-28 -- Puxador de redimensionar invisível por padrão (bug de descoberta, não de funcionamento)
+
+Usuário: "Não estou conseguindo redimensionar só arrastar as coisas".
+Investigado num browser de verdade: o redimensionamento em si FUNCIONA
+(GridStack já suportava, sem nenhum código extra necessário) -- o
+problema é que o puxador (canto inferior direito) usa o comportamento
+padrão `autohide` do GridStack: fica com `display:none` o tempo
+inteiro, e só vira visível com o mouse parado exatamente em cima do
+pixel dele (uma área de ~20x20px, sem nenhuma pista visual de que
+existe ali) -- na prática, indistinguível de "não existir".
+
+**Corrigido**: `alwaysShowResizeHandle: true` nas opções do
+`GridStack.init()` (`resources/js/ficha-layout-editor.js`) -- o
+puxador fica sempre visível, não só no hover preciso. Também
+restilizado (`_ficha-layout-editor.blade.php`) -- o ícone cinza padrão
+do GridStack (feito pra um fundo claro) virou um quadradinho pequeno
+na cor de destaque do tema, com uma seta em vez do ícone original,
+pra ficar claramente clicável sem competir visualmente com o resto da
+caixa.
+
+**Verificação:** só dá pra confirmar num browser de verdade (é
+puramente JS/CSS, Pest não executa nada disso) -- testado ANTES da
+correção (handle só aparecia com hover pixel-perfeito, confirmado via
+`getComputedStyle().display` mudando de `none` pra `block` só depois
+de posicionar o mouse exatamente ali) e DEPOIS (handle já `visible:
+true` assim que a página carrega, redimensionar funciona de primeira
+sem precisar de hover nenhum antes -- testado arrastando o puxador de
+"Classe de Armadura" de w=3,h=1 pra w=5,h=2 direto). `php artisan
+test` completo -- 528 passed (1521 assertions), sem mudança (nada
+aqui é testável por Pest).
+
+## 2026-09-28 -- "Layout da Ficha" mostra TODOS os módulos, com setas pra reordenar
+
+Usuário: "No layout da ficha quero que apareça também os outro módulos
+e o criador possa alterar qual aparece primeiro" -- até aqui a tela só
+mostrava os módulos papel=ficha (Atributos/Combate/Perícias); os de
+catálogo (Classes, Raças, Magias, Antecedentes etc.) ficavam de fora,
+e não existia nenhum jeito de mudar a ORDEM das seções direto dali
+(precisava ir em "Módulos" separadamente).
+
+**`LayoutFichaEditor`**: `modulosFicha()` virou `modulos()`, sem o
+filtro `where('papel', ...)` -- agora traz TODOS os módulos do
+sistema, na mesma ordem (`Sistema::modulos()` já ordena por `ordem`)
+que a ficha de verdade do jogador usa pra mostrar as seções. Novo
+`mover(int $id, string $direcao)` -- CÓPIA do mesmo mecanismo de
+`ModulosIndex::mover()` (troca a `ordem` com o vizinho na lista
+completa), só que acessível direto desta tela, e operando nos módulos
+de ficha E catálogo juntos (reordenar um de catálogo em relação a um
+de ficha é válido -- ambos aparecem na mesma tela do jogador, só o
+CONTEÚDO de cada seção é diferente).
+
+**`layout-ficha-editor.blade.php`**: cada seção ganhou as mesmas
+setas ↑/↓ que `ModulosIndex`/`CamposManager` já usam (desabilitadas
+nas pontas via `$loop->first`/`$loop->last`), e um selo "atributos da
+ficha"/"catálogo" pra deixar claro o tipo de cada uma. Módulo
+papel=ficha continua mostrando o grid GridStack de sempre; módulo
+papel=catalogo agora mostra uma PRÉVIA (não funcional -- não existe
+Ficha nenhuma aqui) com a contagem de itens públicos e um mockup do
+"Selecione.../Adicionar" que a ficha de verdade usa, só pra dar noção
+do formato/tamanho da seção -- o que dá pra mexer ali é só a ORDEM,
+não o conteúdo (isso continua em "Catálogo de Itens").
+
+**Por que reaproveitar `wire:key`/`wire:ignore` sem problema**: cada
+seção já tinha `wire:key="modulo-{{ $modulo->id }}"` (chave estável,
+baseada só no id, não muda quando a ORDEM muda) -- reordenar só faz o
+Livewire REPOSICIONAR o nó existente na lista (mesma chave = mesmo
+elemento, só troca de lugar), não recriar nem repatchar o conteúdo. O
+`wire:ignore` que já protegia o grid de cada módulo (ver a correção
+de 2026-09-28 mais cedo) continua funcionando igual, porque mover um
+módulo de posição nunca dispara um patch de ATRIBUTOS dentro dele.
+
+**Verificação:** testes atualizados em `LarguraDeCampoTest.php` -- o
+teste que antes afirmava "não mostra módulo de catálogo" foi reescrito
+pra "mostra módulo de catálogo com prévia, sem grid" (contagem de
+itens públicos, só os módulos de ficha têm `grid-stack`); novo teste
+confirma que `mover()` troca a ordem de um módulo de catálogo com um
+de ficha; teste do "sistema vazio" ajustado pro texto genérico ("nenhum
+módulo", não mais "nenhum módulo de ficha"). `php artisan test`
+completo -- 529 passed (1524 assertions). Conferido também ao vivo
+(D&D): as 3 seções de ficha + as 8 de catálogo aparecem todas juntas,
+na sequência certa; clicar "mover pra cima" em "Classes" troca de
+lugar com "Antecedentes" corretamente, e os 3 grids de ficha acima
+continuam intactos (nenhuma regressão da correção anterior de
+`wire:ignore`).
+
+## 2026-09-28 -- Layout da Ficha esconde módulo inativo/só-pro-mestre, igual a ficha de verdade
+
+Usuário, logo depois de "mostrar todos os módulos": "Faltou esconder
+os módulos que é só para o mestre ver". Correto -- a versão anterior
+mostrava TODOS os módulos do sistema, sem levar em conta `ativo` nem
+`visivel_para_jogador` (flag que `ModulosIndex::
+alternarVisivelParaJogador()` já deixava o Criador marcar num módulo
+de catálogo, tipo "Criaturas" sendo um bestiário só de referência do
+mestre) -- inconsistente com a PRÓPRIA proposta da tela ("é assim que
+a ficha vai aparecer pra quem estiver jogando"), já que
+`Ficha::modulosFicha()`/`FichaEditor::modulosCatalogo()` (a ficha de
+verdade) sempre filtraram por esses 2 campos.
+
+**`LayoutFichaEditor::modulos()`**: ganhou `where('ativo',
+true)->where('visivel_para_jogador', true)` -- as mesmas 2 condições
+que a ficha de verdade já aplicava, unificadas numa query só (papel=
+ficha nunca tem `visivel_para_jogador=false` de qualquer jeito, esse
+flag só é alternável em módulo papel=catalogo, então não precisa de
+`if` separado por papel).
+
+**`mover()`**: passou a operar na lista JÁ FILTRADA (`$this->
+modulos()`), não mais na lista completa do sistema -- senão "subir" um
+módulo visível poderia trocar de `ordem` com um vizinho OCULTO
+(inativo ou só-mestre) sem nenhuma mudança aparecer na tela, parecendo
+que o botão não fez nada.
+
+**Aviso novo**: quando existe módulo escondido, aparece uma linha no
+fim da tela ("N módulo(s) inativo(s) ou só pro mestre não aparece(m)
+aqui -- o jogador também não veria"), com link pra "Módulos" --
+evita o Criador estranhar "cadê meu módulo de Criaturas?" sem
+explicação nenhuma.
+
+**Verificação:** 3 testes novos em `LarguraDeCampoTest.php` -- módulo
+inativo some da tela (com o aviso aparecendo), módulo catálogo
+"visivel_para_jogador=false" some da tela, e `mover()` PULA um módulo
+oculto no meio da lista ao trocar de posição dois módulos visíveis.
+`php artisan test` completo -- 532 passed (1531 assertions).
+Conferido também ao vivo (D&D): marquei "criaturas" como só-mestre
+via tinker, confirmei que sumiu da tela com o aviso aparecendo, e
+desmarquei de novo depois.
+
+## 2026-09-28 -- Bug real: cada campo do editor de Layout da Ficha tinha uma barrinha de scroll própria, sempre visível
+
+Usuário reportou "fica com o negócio de scrollar do lado" nas caixas
+de campo da tela "Layout da Ficha" -- pedindo que só aparecesse
+quando realmente necessário.
+
+**Causa raiz:** o CSS do próprio GridStack.js (importado via
+`gridstack/dist/gridstack.min.css` em `ficha-layout-editor.js`) já
+define `.grid-stack>.grid-stack-item>.grid-stack-item-content` com
+`overflow-y: auto` -- 3 classes de especificidade. A regra própria
+deste projeto, em `_ficha-layout-editor.blade.php`, usava
+`.ficha-layout-grid .grid-stack-item-content { overflow: hidden; }`
+-- só 2 classes, MENOS específica -- então a regra do GridStack
+sempre ganhava, mesmo o código dando a entender que `overflow:
+hidden` estava valendo. Resultado: como o mockup de cada campo
+(rótulo + placeholder) é uns 14px mais alto do que a caixa de altura
+1 linha (52px de área útil depois de descontar margin/border do
+GridStack), TODO campo de altura 1 (ou seja, a maioria) mostrava
+uma barra de scroll vertical embutida -- sem nenhuma necessidade real
+de rolar nada, era só o conteúdo levemente maior que a caixa.
+Confirmado ao vivo via Playwright: os 28 campos de Krigers (Atributos
++ Perícias) tinham `overflow-y: auto` computado e `scrollHeight` 14px
+maior que `clientHeight`.
+
+**Fix em 2 partes** (mesmo arquivo,
+`_ficha-layout-editor.blade.php`): (1) `overflow: hidden !important`
+na regra -- mesmo padrão que esse arquivo já usa pra vencer outros
+estilos padrão do GridStack (`.grid-stack-placeholder-content` e
+`.ui-resizable-se` já usavam `!important` por esse mesmo motivo). (2)
+Como `!important` sozinho trocava "scroll" por "conteúdo cortado"
+(a caixa "0"/"texto" aparecia com o rodapé cortado -- print
+confirmado pelo usuário), enxuguei o espaçamento vertical do mockup
+pra caber sem cortar nada: padding do wrapper `.5rem`->`.375rem`,
+margem do rótulo `mb-1`->`mb-0.5`, padding vertical da caixa de valor
+`py-1.5`->`py-1`, e `leading-tight` no rótulo e na caixa de valor
+(ambos usavam `leading` normal do navegador, que sobra espaço
+desnecessário numa fonte pequena de uma linha só).
+
+**Verificação:** reconferido ao vivo via Playwright -- os mesmos 28
+campos de Krigers agora têm `scrollHeight === clientHeight` (nenhum
+overflow, logo nenhuma barra e nenhum corte), print comparado antes/
+depois confirmando visualmente que "0"/"texto" aparecem completos.
+`php artisan test --filter=LarguraDeCampoTest` -- 21 passed (56
+assertions), sem mudança de comportamento funcional (fix é 100%
+visual/CSS).
+

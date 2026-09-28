@@ -119,6 +119,31 @@ class CamposManager extends Component
         $this->editDadoCombinadoId = null;
     }
 
+    /**
+     * Onde um campo recém-criado nasce no grid da ficha: embaixo de tudo
+     * que já existe (maior posicao_y + altura de todos os campos do
+     * módulo), começando na coluna 0, com a largura sugerida pro tipo
+     * (ver Campo::larguraPadraoParaTipo()) -- o Criador arrasta/redimensiona
+     * pra posição final depois na tela separada "Layout da Ficha" (ver
+     * App\Livewire\Criador\LayoutFichaEditor). Só módulo papel=ficha usa
+     * isso de verdade (é onde aquele grid aparece); em papel=catalogo o
+     * valor fica gravado mas sem efeito visual nenhum.
+     */
+    protected function proximaPosicaoLivre(string $tipo, bool $rastreiaAtual = false): array
+    {
+        $proximoY = $this->camposQuery()->reduce(
+            fn (?int $carry, Campo $c) => max($carry ?? 0, $c->posicao_y + $c->altura),
+            0
+        );
+
+        // rastreia_atual renderiza um bloco "Atual/Máximo" ABAIXO do input
+        // normal (ver _campo-input-ficha.blade.php) -- precisa de 2 linhas,
+        // senão o conteúdo vaza por cima do que vier na linha seguinte.
+        $altura = $rastreiaAtual ? 2 : 1;
+
+        return ['posicao_x' => 0, 'posicao_y' => $proximoY, 'altura' => $altura, 'largura' => Campo::larguraPadraoParaTipo($tipo)];
+    }
+
     protected function camposQuery()
     {
         return $this->modulo->campos()->orderBy('ordem')->get();
@@ -210,6 +235,7 @@ class CamposManager extends Component
         $this->validarDadoCombinado('novoDadoCombinadoId', $this->novoDadoCombinadoId, $this->novoTipo, null);
 
         $proximaOrdem = ($this->modulo->campos()->max('ordem') ?? 0) + 1;
+        $posicao = $this->proximaPosicaoLivre($this->novoTipo, $this->novoTipo === Campo::TIPO_NUMERO && $this->novoRastreiaAtual);
 
         Campo::create([
             'modulo_id'   => $this->modulo->id,
@@ -220,6 +246,10 @@ class CamposManager extends Component
             'multiplo'    => $this->novoTipo === 'referencia' ? $this->novoMultiplo : false,
             'necessario'  => $this->novoNecessario,
             'ordem'       => $proximaOrdem,
+            'largura'     => $posicao['largura'],
+            'posicao_x'   => $posicao['posicao_x'],
+            'posicao_y'   => $posicao['posicao_y'],
+            'altura'      => $posicao['altura'],
             'modo'        => $this->novoModo,
             'formula'     => $this->novoModo === 'formula' ? $this->novoFormula : null,
             'formula_travada' => $this->novoModo === 'formula' ? $this->novoFormulaTravada : true,
@@ -616,8 +646,12 @@ class CamposManager extends Component
         $campo->delete();
     }
 
-    // Sem drag-and-drop por enquanto (exigiria uma lib JS tipo SortableJS) --
-    // subir/descer troca a "ordem" com o vizinho, suficiente pra reorganizar.
+    // Sem drag-and-drop na LISTA de edição por enquanto (exigiria uma lib JS
+    // tipo SortableJS) -- subir/descer troca a "ordem" com o vizinho,
+    // suficiente pra reorganizar em que sequência os campos aparecem nessa
+    // lista (independente de POSIÇÃO visual na ficha, que é controlada pela
+    // tela separada "Layout da Ficha" -- ver App\Livewire\Criador\
+    // LayoutFichaEditor).
     public function mover(int $id, string $direcao): void
     {
         $campos = $this->camposQuery();

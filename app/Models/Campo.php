@@ -38,6 +38,20 @@ class Campo extends Model
     // App\Support\TabelaPorNivel e docs/decisoes-estruturais.md).
     const MODO_TABELA = 'tabela';
 
+    // Largura do campo na ficha, em colunas de um grid de 12 -- primeiro
+    // passo do "layout da ficha" (ver docs/decisoes-estruturais.md,
+    // 2026-09-21 e 2026-09-25). Desde o editor visual (arrastar/redimensionar,
+    // mesmo dia) quem MEXE na largura é o próprio grid -- estas constantes
+    // continuam valendo só como sugestão de largura inicial pra um campo
+    // recém-criado (ver larguraPadraoParaTipo()), não como opções de um
+    // <select> (removido).
+    const LARGURA_QUARTO       = 3;
+    const LARGURA_TERCO        = 4;
+    const LARGURA_METADE       = 6;
+    const LARGURA_DOIS_TERCOS  = 8;
+    const LARGURA_TRES_QUARTOS = 9;
+    const LARGURA_INTEIRA      = 12;
+
     protected $fillable = [
         'modulo_id',
         'nome',
@@ -47,6 +61,10 @@ class Campo extends Model
         'multiplo',
         'necessario',
         'ordem',
+        'largura',
+        'posicao_x',
+        'posicao_y',
+        'altura',
         'modo',
         'formula',
         'formula_travada',
@@ -66,7 +84,43 @@ class Campo extends Model
             'formula_travada' => 'boolean',
             'rastreia_atual'  => 'boolean',
             'quantificavel'   => 'boolean',
+            'largura'         => 'integer',
+            'posicao_x'       => 'integer',
+            'posicao_y'       => 'integer',
+            'altura'          => 'integer',
         ];
+    }
+
+    /**
+     * @return array<int, string> largura => rótulo -- usado só de referência
+     *                            (não existe mais um <select> pra isso).
+     */
+    public static function larguras(): array
+    {
+        return [
+            self::LARGURA_QUARTO       => '1/4 da linha',
+            self::LARGURA_TERCO        => '1/3 da linha',
+            self::LARGURA_METADE       => 'Metade da linha',
+            self::LARGURA_DOIS_TERCOS  => '2/3 da linha',
+            self::LARGURA_TRES_QUARTOS => '3/4 da linha',
+            self::LARGURA_INTEIRA      => 'Linha inteira',
+        ];
+    }
+
+    /**
+     * Sugestão de largura ao CRIAR um campo (posição/tamanho inicial no
+     * editor visual -- o criador arrasta/redimensiona depois à vontade).
+     * Evita todo campo novo nascer apertado em 1/4 quando o tipo pede mais
+     * espaço (ex: texto livre).
+     */
+    public static function larguraPadraoParaTipo(string $tipo): int
+    {
+        return match ($tipo) {
+            self::TIPO_TEXTO => self::LARGURA_INTEIRA,
+            self::TIPO_REFERENCIA => self::LARGURA_METADE,
+            self::TIPO_LISTA, self::TIPO_DADO => self::LARGURA_TERCO,
+            default => self::LARGURA_QUARTO, // numero, booleano
+        };
     }
 
     public function ehFormula(): bool

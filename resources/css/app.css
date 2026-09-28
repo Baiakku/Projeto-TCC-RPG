@@ -22,6 +22,22 @@
 }
 
 @layer components {
+    /*
+        Ficha do jogador (layout visual livre, ver ficha-editor.blade.php e
+        _ficha-layout-editor.blade.php do Criador): abaixo de 640px (mesmo
+        breakpoint do oneColumnSize do GridStack no editor), empilha tudo
+        numa coluna só -- sem isso, um campo estreito posicionado lá no
+        editor (ex: 1/4 da linha) ficaria espremido numa tela de celular.
+        !important pra vencer o `style` inline com grid-column/grid-row de
+        cada campo.
+    */
+    @media (max-width: 640px) {
+        .ficha-grid-livre > * {
+            grid-column: 1 / -1 !important;
+            grid-row: auto !important;
+        }
+    }
+
     /* textura de ruído usada no ::after do fundo — repetida em toda tela, então vira uma classe utilitária */
     .bg-noise::after {
         content: '';

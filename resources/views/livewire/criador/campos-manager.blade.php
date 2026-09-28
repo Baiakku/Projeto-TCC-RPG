@@ -62,7 +62,18 @@
             'orcamento' => 'Orçamento de pontos',
             'tabela'    => 'Tabela por nível',
         ];
+
     @endphp
+
+    @if ($modulo->ehFicha() && $campos->isNotEmpty())
+        <a href="{{ route('criador.sistemas.layout-ficha', $modulo->sistema) }}"
+            class="mb-5 flex items-center justify-between rounded border border-accent/20 bg-accent/[.04] px-4 py-3 no-underline transition-colors hover:border-accent/40">
+            <span class="text-[.85rem] text-parchment/70">
+                Pra arrastar/redimensionar como estes campos aparecem na ficha, use a tela de <strong class="text-accent">Layout da Ficha</strong>.
+            </span>
+            <span class="font-heading text-[.65rem] uppercase tracking-wider text-accent">Abrir →</span>
+        </a>
+    @endif
 
     @if ($campos->isEmpty())
         <p class="mb-5 rounded border border-dashed border-parchment/10 p-5 text-center text-[.9rem] italic text-parchment/30">

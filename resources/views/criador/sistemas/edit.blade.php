@@ -136,6 +136,10 @@
                    class="mt-4 block rounded border border-accent/40 px-4 py-2 text-center font-heading text-[.68rem] uppercase tracking-wider text-accent no-underline transition-colors hover:bg-accent/10">
                     Ver Módulos →
                 </a>
+                <a href="{{ route('criador.sistemas.layout-ficha', $sistema) }}"
+                   class="mt-2 block rounded border border-accent/40 px-4 py-2 text-center font-heading text-[.68rem] uppercase tracking-wider text-accent no-underline transition-colors hover:bg-accent/10">
+                    Layout da Ficha →
+                </a>
                 <a href="{{ route('criador.sistemas.colaboradores', $sistema) }}"
                    class="mt-2 block rounded border border-white/15 px-4 py-2 text-center font-heading text-[.68rem] uppercase tracking-wider text-parchment/60 no-underline transition-colors hover:text-parchment">
                     Colaboradores ({{ $sistema->colaboradores()->count() }}) →

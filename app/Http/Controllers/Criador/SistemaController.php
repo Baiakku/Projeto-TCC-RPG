@@ -158,6 +158,19 @@ class SistemaController extends Controller
         return back()->with('success', 'Colaborador removido.');
     }
 
+    // ── Layout visual da ficha (arrastar/redimensionar campos) ───────────────
+
+    public function layoutFicha(Sistema $sistema)
+    {
+        // dono OU colaborador -- mesma régua de ModuloController (editar
+        // conteúdo do sistema, não é uma configuração exclusiva do dono
+        // como excluir/renomear o sistema em si).
+        $criadorId = Auth::user()->criador?->id;
+        abort_unless($sistema->podeEditarConteudo($criadorId), 403, 'Acesso não autorizado.');
+
+        return view('criador.sistemas.layout-ficha', ['sistema' => $sistema]);
+    }
+
     private function sistemasBaseDisponiveis(?int $exceto = null)
     {
         return Sistema::where('publico', true)

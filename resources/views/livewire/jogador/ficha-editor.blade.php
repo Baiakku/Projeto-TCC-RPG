@@ -50,9 +50,29 @@
                     @if ($modulo->campos->isEmpty())
                         <p class="text-[.8rem] italic text-parchment/25">Nenhum campo definido nesse módulo ainda.</p>
                     @else
-                        <div class="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
+                        {{-- posição/tamanho vêm do editor visual do Criador
+                             (posicao_x/posicao_y/largura/altura -- ver
+                             CamposManager::salvarLayout() e
+                             _ficha-layout-editor.blade.php). `grid-column`/
+                             `grid-row` em `style` inline de propósito, não
+                             classe Tailwind -- x/y/largura/altura são valores
+                             GENUINAMENTE dinâmicos por campo (vindos do banco,
+                             não um conjunto fechado como largura sozinha
+                             era), então não têm como aparecer como texto
+                             literal no arquivo fonte pro scanner do Tailwind
+                             enxergar (mesma causa-raiz do bug da "borda
+                             branca" do painel do jogador -- ver
+                             docs/decisoes-estruturais.md). `auto-rows-[70px]`
+                             casa com o cellHeight:70 do GridStack no editor,
+                             pra a ficha real parecer com o que o Criador viu
+                             lá. Abaixo de 640px (.ficha-grid-livre no
+                             rpg.css) tudo empilha numa coluna só, mesmo
+                             breakpoint do oneColumnSize do editor. --}}
+                        <div class="ficha-grid-livre grid grid-cols-12 auto-rows-[70px] gap-4">
                             @foreach ($modulo->campos as $campo)
-                                @include('livewire.jogador._campo-input-ficha', ['campo' => $campo])
+                                <div style="grid-column: {{ $campo->posicao_x + 1 }} / span {{ $campo->largura }}; grid-row: {{ $campo->posicao_y + 1 }} / span {{ $campo->altura }};">
+                                    @include('livewire.jogador._campo-input-ficha', ['campo' => $campo])
+                                </div>
                             @endforeach
                         </div>
                     @endif
