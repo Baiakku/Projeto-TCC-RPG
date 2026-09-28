@@ -175,6 +175,12 @@ class DatabaseSeeder extends Seeder
             $krigersModulos['antecedentes'],
         );
 
+        // Tabela de equipamento mundano (armas, armaduras/escudos, munições
+        // e poções) -- também transcrita de documento externo do usuário,
+        // mesma razão de separação da KrigersClassesAdicionaisSeeder acima.
+        // Ver database/seeders/KrigersItensSeeder.php.
+        (new KrigersItensSeeder())->seed($krigers, $criador, $krigersModulos['itens']);
+
         // ═══════════════════════════════════════════════════════════════════════
         //  PERSONAGENS DO JOGADOR DE TESTE (alimenta o Painel do Jogador)
         // ═══════════════════════════════════════════════════════════════════════

@@ -181,17 +181,33 @@ class KrigersSistemaSeeder extends Seeder
         return $modulo;
     }
 
+    /**
+     * "Preço"/"Mecânica"/"Detalhes" vieram junto com a tabela de
+     * equipamento mundano (armas, armaduras, munições, poções) transcrita
+     * de um documento do usuário (ver KrigersItensSeeder) -- os 3 campos
+     * originais (Tipo/Raridade/Valor (PO)) foram pensados pra item MÁGICO
+     * avulso (mesmo modelo de DndSistemaSeeder::seedItens()), não davam
+     * conta de "1d8 cortante", "13 + Agilidade Máx (+2)" ou "Acuidade,
+     * Leve" -- valores não-numéricos, não previstos em Valor (PO)
+     * (Campo::TIPO_NUMERO). "Preço" fica em texto de propósito: a tabela
+     * usa 2 moedas diferentes lado a lado ("5 PP", "1 PO"), não dá pra
+     * forçar num único Campo::TIPO_NUMERO sem inventar uma taxa de
+     * conversão que o documento original não define.
+     */
     private function seedItens(Sistema $sistema): Modulo
     {
         $modulo = $this->moduloCatalogo($sistema, 'itens');
 
         $this->campo($modulo, 'Tipo', Campo::TIPO_LISTA, 1, [
-            'opcoes_json' => ['Arma', 'Armadura', 'Poção', 'Anel', 'Pergaminho', 'Outro'],
+            'opcoes_json' => ['Arma', 'Armadura', 'Munição', 'Poção', 'Anel', 'Pergaminho', 'Outro'],
         ]);
         $this->campo($modulo, 'Raridade', Campo::TIPO_LISTA, 2, [
             'opcoes_json' => ['Comum', 'Incomum', 'Raro', 'Muito Raro', 'Lendário'],
         ]);
         $this->campo($modulo, 'Valor (PO)', Campo::TIPO_NUMERO, 3);
+        $this->campo($modulo, 'Preço', Campo::TIPO_TEXTO, 4);
+        $this->campo($modulo, 'Mecânica', Campo::TIPO_TEXTO, 5);
+        $this->campo($modulo, 'Detalhes', Campo::TIPO_TEXTO, 6);
 
         return $modulo;
     }

@@ -5374,3 +5374,69 @@ depois confirmando visualmente que "0"/"texto" aparecem completos.
 assertions), sem mudança de comportamento funcional (fix é 100%
 visual/CSS).
 
+## 2026-09-28 -- Krigers ganha a tabela de equipamento mundano (armas, armaduras, munições, poções)
+
+Usuário mandou um documento HTML (itens.html) com a tabela de
+equipamento do Krigers -- armas corpo-a-corpo e à distância, armaduras
+leves/médias/pesadas, escudos, munições e poções, cada categoria com
+mecânica própria (dano/CA/efeito) -- pedindo pra cadastrar no sistema
+(banco de dev) e no seeder.
+
+**Por que os 3 campos de `itens` (Tipo/Raridade/Valor (PO)) não
+bastavam**: esse conjunto foi pensado pra ITEM MÁGICO avulso (mesmo
+modelo usado em `DndSistemaSeeder::seedItens()` -- "Espada Longa +1",
+"Anel de Proteção" etc., cada um só com um valor em PO e uma
+raridade). A tabela nova é OUTRA COISA -- equipamento mundano de
+combate, onde o que importa é a MECÂNICA (dano de cada arma, CA de
+cada armadura, efeito de cada poção), não characteristics de item
+mágico raro.
+
+**`KrigersSistemaSeeder::seedItens()`** ganhou 3 campos novos, todos
+`Campo::TIPO_TEXTO` de propósito (mesma decisão já tomada em
+2026-09-22 pra "Perícias treinadas" -- não compensa o esforço de um
+campo estruturado à parte quando o valor já é auto-suficiente como
+texto):
+- **Preço** -- substitui `Valor (PO)` (`Campo::TIPO_NUMERO`) pra estes
+  itens porque o documento usa 2 moedas diferentes lado a lado ("5
+  PP", "1 PO") sem definir taxa de conversão entre elas -- forçar tudo
+  num único número exigiria inventar uma taxa que a fonte não dá.
+- **Mecânica** -- dano de arma ("1d8 cortante"), fórmula de CA de
+  armadura ("14 + Agilidade (máx. +2)") ou efeito de poção ("Recupera
+  2d4+2 Pontos de Vida") -- 3 conceitos diferentes, mas todos "o
+  número/dado que esse item concede", por isso um campo só.
+- **Detalhes** -- características de arma ("Acuidade, Leve"),
+  propriedades de armadura ("Força 1"), ou pra qual arma serve uma
+  munição ("Para: Arcos") -- peso da arma, quando informado no
+  documento, foi embutido no fim deste campo ("... Peso: 3 T.") em vez
+  de virar uma coluna própria só pra isso (a maioria das linhas do
+  documento não informa peso -- "-").
+
+`Tipo` ganhou a opção **"Munição"** (não existia -- as 3 opções mais
+próximas, "Arma"/"Outro", não descrevem bem flecha/bala).
+
+**Novo arquivo `database/seeders/KrigersItensSeeder.php`** (conteúdo,
+mesma separação estrutura/conteúdo de sempre -- este seeder só usa
+`item()` com os ids de Campo que `KrigersSistemaSeeder::seedItens()`
+já criou, não define nenhum Campo novo): as 54 entradas da tabela
+(21 armas corpo-a-corpo, 13 à distância, 3 armaduras leves, 5 médias,
+4 pesadas, 3 escudos, 3 munições, 2 poções), com pequenas
+normalizações de nomenclatura na hora de transcrever pra "Detalhes"
+(ex: "2M" virou "Duas Mãos", "D.Longa" virou "Distância Longa",
+"D-F" virou "Desvantagem em Furtividade") -- mais legível sem mudar o
+efeito mecânico.
+
+`database/seeders/DatabaseSeeder.php`: nova chamada
+`(new KrigersItensSeeder())->seed($krigers, $criador, $krigersModulos['itens'])`,
+logo depois de `KrigersClassesAdicionaisSeeder`.
+
+**Verificação:** 7 testes novos em `KrigersItensSeederTest.php` --
+estrutura ganha os 3 campos novos + opção "Munição", as 54 entradas
+existem, arma grava dano/características certos (sem tentar usar
+`Valor (PO)`), armadura grava a fórmula de CA mesmo não sendo um
+número puro, munição grava pra qual arma serve, poção grava o
+efeito, idempotência (rodar duas vezes não duplica). `php artisan
+test` completo -- 539 passed (1568 assertions). Aplicado ao sistema
+"Krigers" já existente no banco de dev (id=26) via tinker -- conferido
+que os 54 itens aparecem certos na tela "Catálogo de Itens" do
+Criador (`/criador/sistemas/26/modulos/24/conteudos`), com "54 itens
+no catálogo" no topo da lista.
