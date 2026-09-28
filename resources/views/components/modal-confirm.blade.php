@@ -10,10 +10,16 @@
     ".window" no listener (@confirm-delete.window) faz o Alpine escutar esse evento em
     qualquer lugar da página, não só dentro deste componente — por isso um card
     dentro de um @foreach consegue "chamar" este modal que fica fora do loop.
+
+    "modulos"/"itens" são opcionais (ficam 0 se quem disparou o evento não mandar
+    nada) -- só a tela de excluir Sistema usa isso, pra avisar quantos módulos/itens
+    de catálogo somem junto (ver criador/sistemas/edit.blade.php); as outras telas
+    que reaproveitam este modal (módulo, campanha, conteúdo) continuam do jeito que
+    sempre foram, sem esse aviso extra.
 --}}
 <div
-    x-data="{ open: false, action: '', nome: '' }"
-    @confirm-delete.window="open = true; action = $event.detail.action; nome = $event.detail.nome ?? ''"
+    x-data="{ open: false, action: '', nome: '', modulos: 0, itens: 0 }"
+    @confirm-delete.window="open = true; action = $event.detail.action; nome = $event.detail.nome ?? ''; modulos = $event.detail.modulos ?? 0; itens = $event.detail.itens ?? 0"
     x-show="open"
     x-cloak
     x-transition.opacity
@@ -28,9 +34,17 @@
     >
         <div class="mb-3 font-heading text-base text-gold-light">{{ $title }}</div>
 
-        <p class="mb-6 text-[.95rem] leading-relaxed text-parchment/60">
+        <p class="mb-3 text-[.95rem] leading-relaxed text-parchment/60">
             {{ $slot }}
         </p>
+
+        <template x-if="modulos > 0 || itens > 0">
+            <p class="mb-6 rounded border border-ember/30 bg-ember/10 px-3 py-2 text-[.82rem] leading-relaxed text-ember/90">
+                Isso também vai excluir permanentemente
+                <strong x-text="modulos"></strong> módulo(s) e
+                <strong x-text="itens"></strong> item(ns) de catálogo cadastrados nele.
+            </p>
+        </template>
 
         <form :action="action" method="POST" class="flex justify-end gap-3">
             @csrf

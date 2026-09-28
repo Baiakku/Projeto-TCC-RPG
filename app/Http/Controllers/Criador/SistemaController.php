@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Criador;
 use App\Models\Sistema;
 use App\Support\ClonadorDeSistema;
+use App\Support\ExcluidorDeSistema;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -124,12 +125,12 @@ class SistemaController extends Controller
     {
         $this->autorizarCriador($sistema);
 
-        if ($sistema->modulos()->exists() || $sistema->campanhas()->exists()) {
-            return back()->with('erro', 'Não é possível excluir um sistema que já tem módulos ou campanhas vinculadas.');
-        }
-
         $nome = $sistema->nome;
-        $sistema->delete();
+        $erro = ExcluidorDeSistema::excluir($sistema);
+
+        if ($erro !== null) {
+            return back()->with('erro', $erro);
+        }
 
         return redirect()
             ->route('criador.sistemas.index')

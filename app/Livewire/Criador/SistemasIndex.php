@@ -3,6 +3,7 @@
 namespace App\Livewire\Criador;
 
 use App\Models\Sistema;
+use App\Support\ExcluidorDeSistema;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Url;
 use Livewire\Component;
@@ -20,6 +21,8 @@ class SistemasIndex extends Component
 
     public ?int $confirmandoExclusaoId = null;
     public string $confirmandoExclusaoNome = '';
+    public int $confirmandoExclusaoModulos = 0;
+    public int $confirmandoExclusaoItens = 0;
 
     public string $codigoColaboracao = '';
     public ?string $erroColaborar = null;
@@ -35,10 +38,12 @@ class SistemasIndex extends Component
         $this->resetPage();
     }
 
-    public function confirmarExclusao(int $id, string $nome): void
+    public function confirmarExclusao(int $id, string $nome, int $modulos = 0, int $itens = 0): void
     {
         $this->confirmandoExclusaoId = $id;
         $this->confirmandoExclusaoNome = $nome;
+        $this->confirmandoExclusaoModulos = $modulos;
+        $this->confirmandoExclusaoItens = $itens;
     }
 
     public function cancelarExclusao(): void
@@ -88,18 +93,15 @@ class SistemasIndex extends Component
         $criador = Auth::user()->criador;
         $sistema = $criador->sistemas()->findOrFail($this->confirmandoExclusaoId);
 
-        // mesma regra do SistemaController::destroy -- não deixa apagar um sistema
-        // que já tem módulo ou campanha vinculada (a FK é restrictOnDelete).
-        if ($sistema->modulos()->exists() || $sistema->campanhas()->exists()) {
-            $this->confirmandoExclusaoId = null;
-            session()->flash('erro', 'Não é possível excluir um sistema que já tem módulos ou campanhas vinculadas.');
+        $nome = $sistema->nome;
+        $erro = ExcluidorDeSistema::excluir($sistema);
+        $this->confirmandoExclusaoId = null;
+
+        if ($erro !== null) {
+            session()->flash('erro', $erro);
             return;
         }
 
-        $nome = $sistema->nome;
-        $sistema->delete();
-
-        $this->confirmandoExclusaoId = null;
         session()->flash('success', "Sistema \"{$nome}\" excluído.");
     }
 

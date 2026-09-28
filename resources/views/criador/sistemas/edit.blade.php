@@ -13,6 +13,9 @@
     @if (session('success'))
         <x-alert type="success">{{ session('success') }}</x-alert>
     @endif
+    @if (session('erro'))
+        <x-alert type="error">{{ session('erro') }}</x-alert>
+    @endif
 
     <h1 class="mb-7 bg-gradient-to-br from-[rgb(var(--accent-light))] to-accent bg-clip-text font-heading text-2xl tracking-wide text-transparent">
         Editar Sistema
@@ -142,13 +145,15 @@
             <div class="rounded border border-ember/25 bg-ember/[.04] p-5">
                 <div class="mb-1 font-heading text-[.7rem] uppercase tracking-wider text-ember/80">Zona de Perigo</div>
                 <p class="mb-3 text-[.8rem] text-parchment/40">
-                    Só é possível excluir sistemas sem módulos ou campanhas vinculadas.
+                    Excluir aqui apaga os módulos, campos e itens de catálogo junto. Só é bloqueado se já houver campanha ou ficha de personagem usando este sistema.
                 </p>
                 <button
                     type="button"
                     @click="$dispatch('confirm-delete', {
                         action: '{{ route('criador.sistemas.destroy', $sistema) }}',
-                        nome: '{{ addslashes($sistema->nome) }}'
+                        nome: '{{ addslashes($sistema->nome) }}',
+                        modulos: {{ $sistema->modulos()->count() }},
+                        itens: {{ $sistema->conteudos()->count() }}
                     })"
                     class="w-full rounded border border-ember/40 px-4 py-2 font-heading text-[.7rem] uppercase tracking-wider text-ember transition-colors hover:bg-ember/10"
                 >

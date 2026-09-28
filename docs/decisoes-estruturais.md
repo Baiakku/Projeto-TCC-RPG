@@ -4638,3 +4638,104 @@ idempotência existente foi atualizado (12 módulos em vez de 11).
 regressão em nenhum sistema. Aplicado ao vivo no sistema "Tormenta20"
 já existente no banco de dev (id=2) via tinker: 20 origens confirmadas
 na contagem, módulo "origens" aparece na lista de módulos do sistema.
+
+## 2026-09-25 -- Excluir Sistema agora avisa e permite apagar módulos/itens junto (em vez de bloquear tudo)
+
+Pedido do usuário: a tela de excluir Sistema bloqueava qualquer
+exclusão se já existisse módulo cadastrado (`modulo_conteudos.modulo_id`
+é `restrictOnDelete`) -- na prática, quase todo sistema de verdade tem
+módulo, então a exclusão nunca era usável. Pedido: avisar que módulos e
+itens serão apagados, e permitir a exclusão mesmo assim.
+
+**Continua bloqueando** quando o sistema tem CAMPANHA ou FICHA de
+personagem vinculada -- isso é dado de jogo jogado, bem diferente de
+estrutura/conteúdo de catálogo, e `campanhas.sistema_id`/
+`fichas.sistema_id` são `restrictOnDelete` de propósito. A checagem de
+`fichas()` é NOVA: o código antigo só olhava `modulos()`/`campanhas()`,
+então um sistema sem módulo/campanha mas com uma Ficha órfã vinculada
+(personagem criado fora de qualquer campanha) já ia estourar um
+`QueryException` cru na hora do `$sistema->delete()` -- bug latente,
+corrigido de graça por já estar mexendo nessa mesma lógica.
+
+**Novo `app/Support/ExcluidorDeSistema.php`** (`excluir(Sistema):
+?string`, `null`=sucesso): dentro de uma transação, zera as
+autorreferências `restrictOnDelete` (`campos.referencia_modulo_id`,
+`campos.orcamento_campo_custo_id`) antes de apagar em massa -- não
+depende de nenhum comportamento específico do motor de banco pra
+autorreferência dentro do mesmo `DELETE`. Apaga
+`ModuloConteudoPrerequisito` que toquem qualquer conteúdo do sistema
+(nas duas direções: `conteudo_id` e `prerequisito_conteudo_id`, esse
+segundo também `restrictOnDelete`), depois `ModuloConteudo`, depois
+`Modulo` (campos vão junto via `cascadeOnDelete`), depois o próprio
+`Sistema` (colaboradores vão junto via `cascadeOnDelete`). Confirmado
+em `CamposManager::modulosDisponiveis()` e
+`ConteudoController::regrasPrerequisitos()` que essas 3 referências só
+podem apontar pra dentro do MESMO sistema -- por isso zerar tudo do
+próprio sistema antes de apagar é suficiente, nunca existe referência
+vinda de fora que precisaria ser preservada.
+
+`SistemaController::destroy()` e `SistemasIndex::excluir()` (Livewire)
+agora só chamam `ExcluidorDeSistema::excluir()` e repassam a mensagem
+de erro quando ela vier, em vez de duplicar a mesma checagem
+`modulos()->exists() || campanhas()->exists()` nos dois lugares (como
+era antes).
+
+**Aviso na UI antes de confirmar**: `x-modal-confirm` (componente
+compartilhado por sistemas/módulos/campanhas/conteúdos) ganhou 2
+campos opcionais no `x-data` (`modulos`, `itens`, default 0) e um
+`<template x-if="modulos > 0 || itens > 0">` mostrando quantos módulos
+e itens somem junto -- só aparece pra quem disparar o evento
+`confirm-delete` passando esses campos (só a tela de Sistema faz isso
+por enquanto); os outros usos do modal continuam idênticos, sem o
+aviso extra. A versão Livewire da lista "Meus Sistemas"
+(`sistemas-index.blade.php`) ganhou o mesmo aviso no modal próprio dela
+(não usa `x-modal-confirm`), usando os `modulos_count`/`conteudos_count`
+que a query já carregava via `withCount()`.
+
+**Verificação:** 13 testes novos em `ExcluirSistemaTest.php` -- caso
+simples sem módulo (baseline), cascata apaga módulo+campo+item,
+CASO CRÍTICO: campo tipo=referencia de um módulo pro outro do mesmo
+sistema (exatamente o padrão real de D&D/Krigers/Tormenta, "classes"
+referenciando "magias") não trava por FK, pré-requisito tipo=item
+entre dois conteúdos do catálogo não trava por FK, bloqueio por
+campanha vinculada (nada é apagado), bloqueio por ficha vinculada
+mesmo sem módulo/campanha (cobre o bug latente), colaboradores somem
+junto, fluxo HTTP completo (dono exclui com módulos/itens, bloqueio
+por campanha mostra erro, não-dono recebe 403), fluxo Livewire
+completo (contagens guardadas pro aviso, exclusão com módulos/itens,
+bloqueio por ficha). `php artisan test` completo -- 508 passed (1464
+assertions), sem regressão em nenhum sistema. Verificado também ao
+vivo no banco de dev via tinker, com um sistema descartável replicando
+o padrão real de referência cruzada (criado e apagado só pra esse
+teste, sem tocar nos sistemas D&D/Tormenta/Krigers de verdade): exclui
+sem erro de FK; e um segundo sistema descartável com campanha
+vinculada confirma o bloqueio com a mensagem certa.
+
+## 2026-09-25 -- Mensagem de bloqueio de exclusão (campanha/ficha vinculada) agora aparece de verdade na tela
+
+Pedido do usuário logo depois da mudança acima: "só quando tiver
+personagem ou campanha vinculada faça ter uma mensagem avisando
+porque o sistema não pode ser excluído". A mensagem já existia e já
+era específica (`ExcluidorDeSistema::excluir()` retorna o motivo
+certo), mas `resources/views/criador/sistemas/edit.blade.php` só
+tinha o bloco `@if (session('success'))` -- faltava o `@if
+(session('erro'))` correspondente. Resultado: quem tentava excluir um
+sistema com campanha/ficha vinculada a partir da tela de edição via o
+`back()->with('erro', ...)` acontecer, mas a mensagem nunca aparecia
+em lugar nenhum (a versão Livewire da lista "Meus Sistemas" já exibia
+`session('erro')` corretamente, só a tela de edição individual estava
+faltando isso).
+
+Corrigido acrescentando o bloco que faltava, no mesmo padrão do
+`success` logo acima.
+
+**Verificação:** novo teste em `ExcluirSistemaTest.php` --
+`exclusão bloqueada por campanha ou ficha aparece de verdade na tela
+de edição do sistema` -- cobre os 2 motivos de bloqueio (campanha E
+ficha), fazendo o fluxo HTTP completo com `->from()` pra simular vir
+da própria tela de edição, e depois um `GET` de verdade na página
+confirmando que o texto da mensagem aparece no HTML (`assertSee`) --
+esse teste teria pego o bug (antes dele, só existia
+`assertSessionHas('erro')`, que passa mesmo se a mensagem nunca for
+exibida). `php artisan test` completo -- 509 passed (1470 assertions).
+

@@ -126,7 +126,7 @@
                      class="group relative overflow-hidden rounded border border-accent/15 bg-ink/70 p-5 transition-all hover:-translate-y-0.5 hover:border-accent/40 hover:shadow-[0_10px_36px_rgb(var(--accent)/0.12)]">
 
                     <button type="button" title="Excluir"
-                        wire:click="confirmarExclusao({{ $sistema->id }}, '{{ addslashes($sistema->nome) }}')"
+                        wire:click="confirmarExclusao({{ $sistema->id }}, '{{ addslashes($sistema->nome) }}', {{ $sistema->modulos_count }}, {{ $sistema->conteudos_count }})"
                         class="absolute right-2.5 top-2.5 z-10 flex h-7 w-7 items-center justify-center rounded text-parchment/0 transition-colors group-hover:text-parchment/30 hover:!bg-ember/15 hover:!text-ember">
                         <svg class="h-3.5 w-3.5" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5">
                             <path d="M2 4h9M4.5 4V2.5h4V4M4 4l.7 6.5h3.6L9 4"/>
@@ -183,9 +183,20 @@
              class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4">
             <div class="w-full max-w-sm rounded border border-accent/30 bg-[#14141c] p-7 shadow-2xl">
                 <div class="mb-3 font-heading text-base text-[rgb(var(--accent-light))]">Excluir Sistema</div>
-                <p class="mb-6 text-[.95rem] leading-relaxed text-parchment/60">
+                <p class="mb-3 text-[.95rem] leading-relaxed text-parchment/60">
                     Tem certeza que deseja excluir <strong class="text-parchment">{{ $confirmandoExclusaoNome }}</strong>?
                 </p>
+                @if ($confirmandoExclusaoModulos > 0 || $confirmandoExclusaoItens > 0)
+                    <p class="mb-6 rounded border border-ember/30 bg-ember/10 px-3 py-2 text-[.82rem] leading-relaxed text-ember/90">
+                        Isso também vai excluir permanentemente
+                        <strong>{{ $confirmandoExclusaoModulos }} {{ Str::plural('módulo', $confirmandoExclusaoModulos) }}</strong>
+                        e
+                        <strong>{{ $confirmandoExclusaoItens }} {{ Str::plural('item', $confirmandoExclusaoItens) }}</strong>
+                        de catálogo cadastrados nele. Essa ação não pode ser desfeita.
+                    </p>
+                @else
+                    <p class="mb-6 text-[.82rem] text-parchment/40">Essa ação não pode ser desfeita.</p>
+                @endif
                 <div class="flex justify-end gap-3">
                     <button wire:click="cancelarExclusao"
                         class="rounded border border-white/15 px-4 py-2 font-heading text-[.66rem] uppercase tracking-wider text-parchment/50 transition-colors hover:text-parchment">
