@@ -5753,3 +5753,93 @@ removido, módulo voltado pra `selecao_unica=false`) depois do teste,
 já que a escolha de QUAL módulo do Krigers vira único não foi pedida,
 só a capacidade em si.
 
+## 2026-09-29 -- Habilidades do Krigers ganham o Pré-requisito de classe -- e um bug real de perda de dado foi corrigido no caminho
+
+Usuário: "Nas habilidades que foram criadas faltou colocar o requisito
+da classe ajeite isso e no seeder tbm". "habilidades" é um catálogo
+independente (visivel_para_jogador=true, igual qualquer outro),
+exposto direto ao jogador -- nada impedia escolher uma habilidade de
+uma classe que a ficha nem tinha.
+
+**Descoberta no caminho (não fazia parte do pedido original, mas
+bloqueava resolvê-lo direito)**: `ModuloConteudo` é único por NOME
+dentro do módulo, não por classe. As 18 classes do Krigers (Caçador +
+17 adicionais) foram escritas por transcrição de documentos
+separados, e ~22 nomes de habilidade se repetem em mais de uma classe
+(ex: "Ataque Extra", "Resistência em Agilidade") -- `updateOrCreate`
+faz a SEGUNDA classe com aquele nome SOBRESCREVER a primeira. Pra
+maioria desses 22 nomes isso era inofensivo (a mesma habilidade
+universal, texto idêntico, em várias classes -- "Ataque Extra" nível
+5 é igual e palavra-por-palavra nas 18). Mas pelo menos 2 casos
+perdiam dado de verdade: "Armadura Natural" do Furioso (CA baseada em
+Vigor) e a do Lutador (CA baseada em Agilidade) são mecanicamente
+DIFERENTES -- uma vinha apagando a outra silenciosamente, sem log,
+sem erro, há quem sabe quanto tempo.
+
+Perguntado como tratar isso, usuário escolheu a opção recomendada:
+separar TODA habilidade colidida por classe (não só as com mecânica
+diferente) -- consistente e sem precisar inventar um mecanismo de
+Pré-requisito "OU" (um item só aceita hoje uma lista de pré-requisitos
+em E, não em OU -- deixar "Ataque Extra" como uma linha só, exigindo
+UMA classe específica, deixaria as outras 16 sem acesso a uma
+habilidade que é delas por direito).
+
+**`nomeUnicoHabilidade(string $nome, string $classe)`** (duplicado nos
+2 arquivos de seeder, mesma convenção já estabelecida de não
+compartilhar helper entre eles): "Nome" -> "Nome (Classe)" só pros ~22
+nomes na constante `NOMES_HABILIDADE_COLIDENTES` -- a esmagadora
+maioria das ~767 habilidades já tinha nome único, não precisa do
+sufixo. Aplicado em `KrigersSistemaSeeder::seedHabilidades()`
+(Caçador) e via `itemClasse()` em `KrigersClassesAdicionaisSeeder.php`
+(lendo `$dados['Habilidades']`, já montado por cada `seedXXX()` --
+zero mudança nos 17 pontos de chamada além de passar o nome da classe
+pra `seedListaHabilidades()`).
+
+**`exigirClasseNasHabilidades(array $idsHabilidades, ModuloConteudo
+$classe)`** (idem, duplicado): pra cada id de habilidade, cria/
+atualiza um `ModuloConteudoPrerequisito` tipo=item apontando pra
+classe -- mesmo mecanismo já existente/testado (a "Condição" de
+atributo mínimo pra pegar a classe já usava isso, só que tipo=
+atributo em cima da classe em si; agora as habilidades DELA também
+ganham o próprio, tipo=item, em cima da classe). Chamado de dentro de
+`itemClasse()`/logo depois de criar `$cacador`, então acontece
+automaticamente pra toda classe nova, sem precisar lembrar de chamar
+em cada uma.
+
+**Bug lateral também corrigido**: `KrigersSistemaSeeder::seedClasses()`
+montava a lista de ids do campo "Habilidades" do Caçador com
+`ModuloConteudo::where('modulo_id', $habilidades->id)->pluck('id')`
+sozinho -- pegava TODAS as habilidades do catálogo inteiro (de
+qualquer classe), não só as do Caçador. Inofensivo só enquanto Caçador
+era a única classe seedada antes desse método rodar (seed inicial,
+banco vazio); rodar este seeder de novo depois das outras 17 classes
+já cadastradas (ex: pra aplicar este mesmo fix) faria o campo
+"Habilidades" do Caçador vazar 700+ ids alheios. Agora filtra por
+`whereIn('nome', ...)` usando os nomes (já desambiguados) de
+`habilidadesDoCacador()`.
+
+**Verificação**: 4 testes novos + 1 teste existente ajustado em
+`KrigersClassesAdicionaisSeederTest.php` (12 no arquivo agora) --
+cada habilidade ganha o Pré-requisito tipo=item certo, Caçador não
+vaza habilidade de outra classe (e seu campo "Habilidades" tem menos
+itens que o total do catálogo), as duas "Armadura Natural" sobrevivem
+INTACTAS com suas mecânicas distintas (Vigor vs Agilidade) depois da
+desambiguação, jogador só consegue escolher uma habilidade depois de
+ter a classe dona dela (`prerequisitosNaoAtendidosPor()` -- vai de 1
+pra 0 depois de adicionar a classe na ficha), idempotência (rodar duas
+vezes não duplica o pré-requisito). `php artisan test` completo -- 559
+passed (1624 assertions).
+
+Aplicado ao vivo no sistema Krigers já existente (id=26): apaguei as
+23 linhas antigas ainda com nome colidido (nenhuma delas estava
+escolhida em ficha nenhuma nem referenciada como pré-requisito de
+outra coisa -- conferido antes de apagar) e rodei os dois seeders de
+novo por cima do banco real. Catálogo "habilidades" foi de 659 pra 767
+itens (a diferença = as habilidades que estavam mescladas
+desmembradas certas). Testado ao vivo via Playwright na ficha do
+personagem "Nihil" (que já tem a classe Caçador): tentar adicionar
+"Armadura Natural (Furioso)" mostrou "Pré-requisito não atendido:
+Furioso." na hora; adicionar "Fôlego do Caçador" (habilidade da
+classe que ele TEM) funcionou normalmente -- revertido depois do
+teste.
+

@@ -228,6 +228,39 @@ class KrigersSistemaSeeder extends Seeder
     }
 
     /**
+     * Nomes de habilidade que se repetem em mais de uma classe (ex: "Ataque
+     * Extra", "Resistência em Agilidade") -- descoberto ao adicionar o
+     * Pré-requisito de classe (pedido do usuário, 2026-09-29): como
+     * ModuloConteudo é único por nome DENTRO do módulo (não por classe),
+     * cadastrar a mesma "habilidade" pra uma segunda classe SOBRESCREVIA a
+     * da primeira (`updateOrCreate` bate no mesmo nome) -- bug real de
+     * verdade, não só cosmético: "Armadura Natural" do Furioso (CA baseada
+     * em Vigor) e a do Lutador (CA baseada em Agilidade) são mecanicamente
+     * DIFERENTES, e uma vinha apagando a outra silenciosamente havia quem
+     * sabe quanto tempo. Ver nomeUnicoHabilidade() -- cada nome aqui vira
+     * "Nome (Classe)" pra nunca mais colidir, em vez de resolver só o caso
+     * do Caçador e deixar a bomba armada pras próximas 17 classes.
+     */
+    private const NOMES_HABILIDADE_COLIDENTES = [
+        'Ataque Extra', 'Resistência Treinada', 'Mais Habilidoso 2', 'Mais Habilidoso 1', 'Habilidades Aprimoradas',
+        'Resistência em Espírito', 'Resistência em Agilidade', 'Resistência em Precisão', 'Escapada Ágil',
+        'Conjurador Iniciante', 'Combate com Duas Armas', 'Resistência em Vigor', 'Resistência em Força',
+        'Escudo Arcano', 'Crítico Aprimorado', 'Combate com duas Armas', 'Silêncio', 'Mobilidade Ágil', 'Luz',
+        'Escudo da Fé', 'Desintegração Necrótica', 'Contra-Golpe Instintivo', 'Armadura Natural',
+    ];
+
+    /**
+     * "Habilidades Aprimoradas" -> "Habilidades Aprimoradas (Caçador)" só
+     * pros nomes que colidem entre classes (ver NOMES_HABILIDADE_COLIDENTES
+     * acima) -- a esmagadora maioria das habilidades já tem nome único, não
+     * precisa desse sufixo (ficaria repetitivo à toa).
+     */
+    private function nomeUnicoHabilidade(string $nome, string $classe): string
+    {
+        return in_array($nome, self::NOMES_HABILIDADE_COLIDENTES, true) ? "{$nome} ({$classe})" : $nome;
+    }
+
+    /**
      * "habilidades" -- catálogo de features de classe (ativas/passivas/
      * restritas), referenciado pelo campo "Habilidades" de "classes". Cada
      * item é uma habilidade nomeada de uma classe (ex: Caçador) com seus
@@ -260,7 +293,7 @@ class KrigersSistemaSeeder extends Seeder
 
             $descricao .= $h['descricao'];
 
-            $this->item($modulo, $criador, $h['nome'], [
+            $this->item($modulo, $criador, $this->nomeUnicoHabilidade($h['nome'], 'Caçador'), [
                 $nivel->id   => $h['nivel'],
                 $tipo->id    => $h['tipo'],
                 $gasto->id   => $h['gasto'],
@@ -308,12 +341,23 @@ class KrigersSistemaSeeder extends Seeder
         // TabelaPorNivel::valorNoNivel() equivale a uma busca exata mesmo.
         $maestriasDeAtaques  = $this->campo($modulo, 'Maestrias de Ataques', Campo::TIPO_NUMERO, 12, ['modo' => Campo::MODO_TABELA, 'necessario' => true]);
 
-        // ids de TODAS as habilidades cadastradas (o campo "Habilidades" da
+        // ids das habilidades do CAÇADOR, por nome (não
+        // `where('modulo_id', $habilidades->id)->pluck('id')` sozinho --
+        // bug real: isso pegava TODAS as habilidades do módulo, de
+        // QUALQUER classe -- inofensivo só enquanto Caçador era a única
+        // classe seedada antes deste método rodar; rodar este seeder de
+        // novo depois de KrigersClassesAdicionaisSeeder já ter cadastrado
+        // as outras 17 classes faria o campo "Habilidades" do Caçador
+        // "vazar" as 600+ habilidades alheias). O campo "Habilidades" da
         // classe não distingue nível aqui -- cada habilidade já carrega o
         // próprio nível em Campo "Nivel"; a progressão de quando cada uma
         // fica disponível é responsabilidade de quem lê a ficha, não desse
-        // campo de referência).
-        $idsHabilidades = ModuloConteudo::where('modulo_id', $habilidades->id)->pluck('id')->all();
+        // campo de referência.
+        $nomesHabilidadesCacador = collect($this->habilidadesDoCacador())
+            ->map(fn (array $h) => $this->nomeUnicoHabilidade($h['nome'], 'Caçador'));
+        $idsHabilidades = ModuloConteudo::where('modulo_id', $habilidades->id)
+            ->whereIn('nome', $nomesHabilidadesCacador)
+            ->pluck('id')->all();
 
         $descricaoCacador = <<<'TEXT'
 O Caçador é o mestre das trilhas, o senhor dos bosques, o guerreiro que nunca se perde, e que nunca perde um alvo.
@@ -366,8 +410,30 @@ TEXT;
         ], $descricaoCacador);
 
         $this->condicao($cacador, 'Precisão', 2);
+        $this->exigirClasseNasHabilidades($idsHabilidades, $cacador);
 
         return $modulo;
+    }
+
+    /**
+     * Pedido do usuário: "habilidades" é um catálogo independente, exposto
+     * direto ao jogador (visivel_para_jogador=true, igual qualquer outro) --
+     * sem isso, nada impedia escolher uma habilidade de uma classe que a
+     * ficha nem tem. Cada habilidade ganha um Pré-requisito tipo=item
+     * apontando pra classe -- mesmo mecanismo já existente/testado de
+     * ModuloConteudoPrerequisito (ver "Condição" acima, que usa tipo=
+     * atributo pro mesmo fim em cima da classe em si). Checado ao vivo por
+     * ModuloConteudo::prerequisitosNaoAtendidosPor() sempre que o jogador
+     * tenta adicionar uma habilidade na ficha.
+     */
+    private function exigirClasseNasHabilidades(array $idsHabilidades, ModuloConteudo $classe): void
+    {
+        foreach ($idsHabilidades as $habilidadeId) {
+            ModuloConteudoPrerequisito::updateOrCreate(
+                ['conteudo_id' => $habilidadeId, 'tipo' => ModuloConteudoPrerequisito::TIPO_ITEM],
+                ['prerequisito_conteudo_id' => $classe->id, 'ordem' => 0]
+            );
+        }
     }
 
     /**

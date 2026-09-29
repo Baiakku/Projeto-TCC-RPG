@@ -78,6 +78,109 @@ test('Furioso e Guerreiro referenciam suas próprias listas de habilidades, sem 
     expect($nomesFurioso)->toContain('Crescimento Colossal / Reuzen')->not->toContain('Sequência Letal / Mestre de Armas');
 });
 
+test('cada habilidade ganha um Pré-requisito tipo=item apontando pra classe dona dela', function () {
+    // usuário: "Nas habilidades que foram criadas faltou colocar o
+    // requisito da classe" -- "habilidades" é um catálogo independente,
+    // exposto direto ao jogador (não só uma lista dentro da classe) --
+    // sem esse Pré-requisito, nada impedia escolher uma habilidade de
+    // classe que a ficha nem tem.
+    [$criador, $sistema] = criarCriadorESistemaKrigers();
+    $modulos = seedKrigersCompleto($sistema, $criador);
+
+    $furioso = ModuloConteudo::where('modulo_id', $modulos['classes']->id)->where('nome', 'Furioso')->first();
+    $armaduraNatural = ModuloConteudo::where('modulo_id', $modulos['habilidades']->id)->where('nome', 'Armadura Natural (Furioso)')->first();
+
+    $prereq = $armaduraNatural->prerequisitos->firstWhere('tipo', ModuloConteudoPrerequisito::TIPO_ITEM);
+    expect($prereq)->not->toBeNull();
+    expect($prereq->prerequisito_conteudo_id)->toBe($furioso->id);
+});
+
+test('habilidade do Caçador exige o Caçador -- e o campo Habilidades dele não vaza as das outras 17 classes (bug real corrigido)', function () {
+    [$criador, $sistema] = criarCriadorESistemaKrigers();
+    $modulos = seedKrigersCompleto($sistema, $criador);
+
+    $cacador = ModuloConteudo::where('modulo_id', $modulos['classes']->id)->where('nome', 'Caçador')->first();
+    $rastreioAvancado = ModuloConteudo::where('modulo_id', $modulos['habilidades']->id)->where('nome', 'Rastreio Avançado')->first();
+
+    $prereq = $rastreioAvancado->prerequisitos->firstWhere('tipo', ModuloConteudoPrerequisito::TIPO_ITEM);
+    expect($prereq->prerequisito_conteudo_id)->toBe($cacador->id);
+
+    // bug real corrigido: `where('modulo_id', ...)->pluck('id')` sozinho
+    // pegava TODAS as habilidades do catálogo (de qualquer classe), não só
+    // as do Caçador -- inofensivo só enquanto ele era a única classe
+    // seedada; rodar este seeder de novo depois das outras 17 já
+    // cadastradas faria o campo "Habilidades" do Caçador vazar 600+ ids
+    // alheios.
+    $campoHabilidades = $modulos['classes']->campos->firstWhere('nome', 'Habilidades');
+    $idsCacador = $cacador->data_json[$campoHabilidades->id];
+    $totalHabilidades = ModuloConteudo::where('modulo_id', $modulos['habilidades']->id)->count();
+    expect(count($idsCacador))->toBeLessThan($totalHabilidades);
+
+    $armaduraNaturalId = ModuloConteudo::where('modulo_id', $modulos['habilidades']->id)->where('nome', 'Armadura Natural (Furioso)')->value('id'); // habilidade do Furioso
+    expect($idsCacador)->not->toContain($armaduraNaturalId);
+});
+
+test('nome de habilidade repetido entre classes (ex: "Armadura Natural") não sobrescreve mais uma a outra (bug real corrigido)', function () {
+    // bug real descoberto ao implementar o Pré-requisito de classe: como
+    // ModuloConteudo é único por nome DENTRO do módulo (não por classe),
+    // "Armadura Natural" do Furioso (CA baseada em Vigor) e a do Lutador
+    // (CA baseada em Agilidade) -- duas habilidades mecanicamente
+    // DIFERENTES que só coincidem no nome -- vinham se sobrescrevendo
+    // silenciosamente (`updateOrCreate` bate no mesmo nome). Corrigido
+    // desambiguando todo nome colidente com "(Classe)" -- ver
+    // nomeUnicoHabilidade()/NOMES_HABILIDADE_COLIDENTES.
+    [$criador, $sistema] = criarCriadorESistemaKrigers();
+    $modulos = seedKrigersCompleto($sistema, $criador);
+
+    $doFurioso = ModuloConteudo::where('modulo_id', $modulos['habilidades']->id)->where('nome', 'Armadura Natural (Furioso)')->first();
+    $doLutador = ModuloConteudo::where('modulo_id', $modulos['habilidades']->id)->where('nome', 'Armadura Natural (Lutador)')->first();
+
+    expect($doFurioso)->not->toBeNull();
+    expect($doLutador)->not->toBeNull();
+    expect($doFurioso->id)->not->toBe($doLutador->id);
+
+    // as duas mecânicas sobrevivem intactas -- nenhuma foi apagada pela outra.
+    expect($doFurioso->descricao)->toContain('Vigor');
+    expect($doLutador->descricao)->toContain('Agilidade');
+
+    $furioso = ModuloConteudo::where('modulo_id', $modulos['classes']->id)->where('nome', 'Furioso')->first();
+    $lutador = ModuloConteudo::where('modulo_id', $modulos['classes']->id)->where('nome', 'Lutador')->first();
+
+    expect($doFurioso->prerequisitos->firstWhere('tipo', ModuloConteudoPrerequisito::TIPO_ITEM)->prerequisito_conteudo_id)->toBe($furioso->id);
+    expect($doLutador->prerequisitos->firstWhere('tipo', ModuloConteudoPrerequisito::TIPO_ITEM)->prerequisito_conteudo_id)->toBe($lutador->id);
+});
+
+test('jogador só consegue escolher uma habilidade depois de ter a classe dona dela na ficha', function () {
+    [$criador, $sistema] = criarCriadorESistemaKrigers();
+    $modulos = seedKrigersCompleto($sistema, $criador);
+
+    $furioso = ModuloConteudo::where('modulo_id', $modulos['classes']->id)->where('nome', 'Furioso')->first();
+    $armaduraNatural = ModuloConteudo::where('modulo_id', $modulos['habilidades']->id)->where('nome', 'Armadura Natural (Furioso)')->first();
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Teste']);
+
+    expect($armaduraNatural->prerequisitosNaoAtendidosPor($ficha))->toHaveCount(1);
+
+    $ficha->conteudos()->attach($furioso->id);
+    expect($armaduraNatural->prerequisitosNaoAtendidosPor($ficha->fresh()))->toHaveCount(0);
+});
+
+test('rodar duas vezes não duplica o Pré-requisito de classe nas habilidades', function () {
+    [$criador, $sistema] = criarCriadorESistemaKrigers();
+    $modulos = seedKrigersCompleto($sistema, $criador);
+
+    $armaduraNatural = ModuloConteudo::where('modulo_id', $modulos['habilidades']->id)->where('nome', 'Armadura Natural (Furioso)')->first();
+    expect($armaduraNatural->prerequisitos)->toHaveCount(1);
+
+    (new KrigersClassesAdicionaisSeeder())->seed(
+        $sistema, $criador,
+        $modulos['classes'], $modulos['habilidades'], $modulos['magias'], $modulos['antecedentes'],
+    );
+
+    expect($armaduraNatural->fresh()->prerequisitos)->toHaveCount(1);
+});
+
 test('Mago cadastra as magias no módulo magias, não no módulo habilidades', function () {
     [$criador, $sistema] = criarCriadorESistemaKrigers();
     $modulos = seedKrigersCompleto($sistema, $criador);
@@ -91,8 +194,8 @@ test('Mago cadastra as magias no módulo magias, não no módulo habilidades', f
     expect($missilMagico->data_json[$campoOrigem->id])->toBe('Arcana');
 
     // "Conjurador Iniciante" é habilidade de classe genérica do Mago, não um feitiço.
-    expect(ModuloConteudo::where('modulo_id', $modulos['habilidades']->id)->where('nome', 'Conjurador Iniciante')->exists())->toBeTrue();
-    expect(ModuloConteudo::where('modulo_id', $modulos['magias']->id)->where('nome', 'Conjurador Iniciante')->exists())->toBeFalse();
+    expect(ModuloConteudo::where('modulo_id', $modulos['habilidades']->id)->where('nome', 'Conjurador Iniciante (Mago)')->exists())->toBeTrue();
+    expect(ModuloConteudo::where('modulo_id', $modulos['magias']->id)->where('nome', 'Conjurador Iniciante (Mago)')->exists())->toBeFalse();
 });
 
 test('Condição vira Pré-requisito tipo=atributo, não texto solto na descrição', function () {

@@ -130,16 +130,46 @@ class KrigersClassesAdicionaisSeeder extends Seeder
     }
 
     /**
+     * Nomes de habilidade que se repetem em mais de uma classe (ex: "Ataque
+     * Extra", "Resistência em Agilidade") -- descoberto ao adicionar o
+     * Pré-requisito de classe (pedido do usuário, 2026-09-29): como
+     * ModuloConteudo é único por nome DENTRO do módulo (não por classe),
+     * cadastrar a mesma "habilidade" pra uma segunda classe SOBRESCREVIA a
+     * da primeira (`updateOrCreate` bate no mesmo nome) -- bug real de
+     * verdade, não só cosmético: "Armadura Natural" do Furioso (CA baseada
+     * em Vigor) e a do Lutador (CA baseada em Agilidade) são mecanicamente
+     * DIFERENTES, e uma vinha apagando a outra silenciosamente. Ver
+     * nomeUnicoHabilidade() -- cada nome aqui vira "Nome (Classe)" pra
+     * nunca mais colidir (duplicado de KrigersSistemaSeeder pela mesma
+     * convenção de não compartilhar helpers entre arquivos de seeder
+     * diferentes -- MESMA lista nos dois arquivos, exatamente pra cobrir
+     * colisão ENTRE Caçador e as 17 classes daqui).
+     */
+    private const NOMES_HABILIDADE_COLIDENTES = [
+        'Ataque Extra', 'Resistência Treinada', 'Mais Habilidoso 2', 'Mais Habilidoso 1', 'Habilidades Aprimoradas',
+        'Resistência em Espírito', 'Resistência em Agilidade', 'Resistência em Precisão', 'Escapada Ágil',
+        'Conjurador Iniciante', 'Combate com Duas Armas', 'Resistência em Vigor', 'Resistência em Força',
+        'Escudo Arcano', 'Crítico Aprimorado', 'Combate com duas Armas', 'Silêncio', 'Mobilidade Ágil', 'Luz',
+        'Escudo da Fé', 'Desintegração Necrótica', 'Contra-Golpe Instintivo', 'Armadura Natural',
+    ];
+
+    private function nomeUnicoHabilidade(string $nome, string $classe): string
+    {
+        return in_array($nome, self::NOMES_HABILIDADE_COLIDENTES, true) ? "{$nome} ({$classe})" : $nome;
+    }
+
+    /**
      * Cadastra a lista de habilidades de uma classe no módulo "habilidades"
      * -- cada entrada de $lista é ['nome','nivel','tipo','gasto','acao',
      * 'alcance','duracao','descricao', 'requisito'?, 'tipoOriginal'?, 'notas'?].
      * Habilidade com todos os campos mecânicos vazios no documento original
      * (rascunho inacabado) simplesmente NÃO deve estar em $lista -- filtrado
-     * na montagem de cada classe, não aqui.
+     * na montagem de cada classe, não aqui. $nomeClasse desambigua nome
+     * colidente (ver nomeUnicoHabilidade()).
      *
      * @return array<int, int> ids dos ModuloConteudo criados, na ordem de $lista
      */
-    private function seedListaHabilidades(Modulo $habilidades, Criador $criador, \Illuminate\Support\Collection $camposHabilidades, array $lista): array
+    private function seedListaHabilidades(Modulo $habilidades, Criador $criador, \Illuminate\Support\Collection $camposHabilidades, array $lista, string $nomeClasse): array
     {
         $nivel = $camposHabilidades['Nivel'];
         $tipo = $camposHabilidades['Tipo'];
@@ -151,7 +181,7 @@ class KrigersClassesAdicionaisSeeder extends Seeder
         $ids = [];
 
         foreach ($lista as $h) {
-            $conteudo = $this->item($habilidades, $criador, $h['nome'], [
+            $conteudo = $this->item($habilidades, $criador, $this->nomeUnicoHabilidade($h['nome'], $nomeClasse), [
                 $nivel->id => $h['nivel'] ?? null,
                 $tipo->id => $h['tipo'],
                 $gasto->id => $h['gasto'],
@@ -213,7 +243,9 @@ class KrigersClassesAdicionaisSeeder extends Seeder
      * campos ('Pontos de Vida', 'Pontos de Mana', etc.) como chave, e $c é
      * a Collection de Campo do módulo classes (keyBy nome). Campos
      * omitidos em $dados ficam de fora do data_json (equivalente a "não
-     * preenchido").
+     * preenchido"). $dados['Habilidades'] (lista de ids, já montada por
+     * seedListaHabilidades() em cada seedXXX()) também vira o Pré-requisito
+     * de cada uma dessas habilidades -- ver exigirClasseNasHabilidades().
      */
     private function itemClasse(Modulo $classes, Criador $criador, \Illuminate\Support\Collection $c, string $nome, array $dados, string $descricao, string $condicaoAtributo, int $condicaoValorMinimo): ModuloConteudo
     {
@@ -225,8 +257,33 @@ class KrigersClassesAdicionaisSeeder extends Seeder
         $conteudo = $this->item($classes, $criador, $nome, $dataJson, $descricao);
 
         $this->condicao($conteudo, $condicaoAtributo, $condicaoValorMinimo);
+        $this->exigirClasseNasHabilidades($dados['Habilidades'] ?? [], $conteudo);
 
         return $conteudo;
+    }
+
+    /**
+     * Pedido do usuário: "habilidades" é um catálogo independente, exposto
+     * direto ao jogador (visivel_para_jogador=true, igual qualquer outro) --
+     * sem isso, nada impedia escolher uma habilidade de uma classe que a
+     * ficha nem tem. Cada habilidade ganha um Pré-requisito tipo=item
+     * apontando pra classe -- mesmo mecanismo já existente/testado de
+     * ModuloConteudoPrerequisito (ver "Condição" acima, que usa tipo=
+     * atributo pro mesmo fim em cima da classe em si; duplicado de
+     * KrigersSistemaSeeder::exigirClasseNasHabilidades() pela mesma
+     * convenção de não compartilhar helpers entre arquivos de seeder
+     * diferentes). Checado ao vivo por ModuloConteudo::
+     * prerequisitosNaoAtendidosPor() sempre que o jogador tenta adicionar
+     * uma habilidade na ficha.
+     */
+    private function exigirClasseNasHabilidades(array $idsHabilidades, ModuloConteudo $classe): void
+    {
+        foreach ($idsHabilidades as $habilidadeId) {
+            ModuloConteudoPrerequisito::updateOrCreate(
+                ['conteudo_id' => $habilidadeId, 'tipo' => ModuloConteudoPrerequisito::TIPO_ITEM],
+                ['prerequisito_conteudo_id' => $classe->id, 'ordem' => 0]
+            );
+        }
     }
 
     /**
@@ -289,7 +346,7 @@ class KrigersClassesAdicionaisSeeder extends Seeder
 
     private function seedFurioso(Criador $criador, Modulo $classes, Modulo $habilidades, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h): void
     {
-        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesFurioso());
+        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesFurioso(), 'Furioso');
 
         $descricao = <<<'TEXT'
 O Furioso é a força bruta em sua forma mais pura. Não luta por técnica, honra ou disciplina, luta porque algo dentro dele desperta, algo visceral, primitivo e impossível de conter.
@@ -427,7 +484,7 @@ TEXT;
 
     private function seedBardo(Criador $criador, Modulo $classes, Modulo $habilidades, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h): void
     {
-        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesBardo());
+        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesBardo(), 'Bardo');
 
         $descricao = <<<'TEXT'
 O Bardo é a voz que vence o silêncio, o ritmo que move corações e o encanto vivo que transforma simples momentos em lendas eternas.
@@ -557,7 +614,7 @@ TEXT;
 
     private function seedGuerreiro(Criador $criador, Modulo $classes, Modulo $habilidades, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h): void
     {
-        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesGuerreiro());
+        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesGuerreiro(), 'Guerreiro');
 
         $descricao = <<<'TEXT'
 O Guerreiro é a base de toda tropa, o combatente versátil que transforma disciplina, técnica e coragem em pura eficiência no campo de batalha.
@@ -742,7 +799,7 @@ TEXT;
 
     private function seedLider(Criador $criador, Modulo $classes, Modulo $habilidades, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h): void
     {
-        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesLider());
+        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesLider(), 'Líder');
 
         $descricao = <<<'TEXT'
 Uma voz forte que inspira os outros, um guerreiro forte e resistente.
@@ -830,7 +887,7 @@ TEXT;
 
     private function seedMetamorfo(Criador $criador, Modulo $classes, Modulo $habilidades, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h): void
     {
-        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesMetamorfo());
+        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesMetamorfo(), 'Metamorfo');
 
         $descricao = <<<'TEXT'
 Possui a habilidade de mudar partes do corpo pelas de animais.
@@ -947,7 +1004,7 @@ TEXT;
 
     private function seedPaladino(Criador $criador, Modulo $classes, Modulo $habilidades, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h): void
     {
-        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesPaladino());
+        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesPaladino(), 'Paladino');
 
         $descricao = <<<'TEXT'
 Um poderoso combatente forte e resistente, que tem um propósito mais forte que si mesmo chamado de juramento.
@@ -1066,7 +1123,7 @@ TEXT;
 
     private function seedPolvora(Criador $criador, Modulo $classes, Modulo $habilidades, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h): void
     {
-        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesPolvora());
+        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesPolvora(), 'Pólvora');
 
         $descricao = <<<'TEXT'
 O caminho do Pólvora o torna mestre em armas de fogo e explosivos, sendo seguido apenas por aqueles que ousam desafiar os limites de engenhosidade e da destruição. Esses engenhoqueiros dedicam suas vidas a entender e dominar a arte da pólvora, transformando simples chamas em poderosas tempestades de fogo e aço.
@@ -1252,7 +1309,7 @@ TEXT;
 
     private function seedPsionico(Criador $criador, Modulo $classes, Modulo $habilidades, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h): void
     {
-        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesPsionico());
+        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesPsionico(), 'Psiônico');
 
         $descricao = <<<'TEXT'
 Possuidor de poderes mentais, um telepata.
@@ -1378,7 +1435,7 @@ TEXT;
 
     private function seedNecromante(Criador $criador, Modulo $classes, Modulo $habilidades, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h): void
     {
-        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesNecromante());
+        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesNecromante(), 'Necromante');
 
         $descricao = <<<'TEXT'
 O Necromante é o estudioso do proibido, o mensageiro do véu e o manipulador das forças que residem entre a vida e a morte.
@@ -1592,7 +1649,7 @@ TEXT;
 
     private function seedDruida(Criador $criador, Modulo $classes, Modulo $habilidades, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h): void
     {
-        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesDruida());
+        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesDruida(), 'Druida');
 
         $descricao = <<<'TEXT'
 O Druida é o guardião vivo do equilíbrio, a ponte entre o selvagem e o sagrado, entre a terra antiga e o presente em mudança.
@@ -1721,7 +1778,7 @@ TEXT;
 
     private function seedAlquimista(Criador $criador, Modulo $classes, Modulo $habilidades, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h): void
     {
-        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesAlquimista());
+        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesAlquimista(), 'Alquimista');
 
         $descricao = <<<'TEXT'
 O Alquimista é o estudioso da transformação, aquele que enxerga nas substâncias do mundo o segredo da criação e da destruição.
@@ -1879,7 +1936,7 @@ TEXT;
      */
     private function seedMago(Criador $criador, Modulo $classes, Modulo $habilidades, Modulo $magias, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h, \Illuminate\Support\Collection $m): void
     {
-        $idsHabilidades = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesMago());
+        $idsHabilidades = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesMago(), 'Mago');
         $this->seedListaMagias($magias, $criador, $m, $this->magiasMago());
 
         $descricao = <<<'TEXT'
@@ -1983,7 +2040,7 @@ TEXT;
 
     private function seedLutador(Criador $criador, Modulo $classes, Modulo $habilidades, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h): void
     {
-        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesLutador());
+        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesLutador(), 'Lutador');
 
         $descricao = <<<'TEXT'
 Mestre na porrada, tanto desarmada como com certas armas.
@@ -2108,7 +2165,7 @@ TEXT;
 
     private function seedLadino(Criador $criador, Modulo $classes, Modulo $habilidades, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h): void
     {
-        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesLadino());
+        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesLadino(), 'Ladino');
 
         $descricao = <<<'TEXT'
 Especialista em matar e ser sorrateiro nisso.
@@ -2290,7 +2347,7 @@ TEXT;
 
     private function seedFeiticeiro(Criador $criador, Modulo $classes, Modulo $habilidades, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h): void
     {
-        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesFeiticeiro());
+        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesFeiticeiro(), 'Feiticeiro');
 
         $descricao = <<<'TEXT'
 Nasceu com o dom mágico em seu sangue; ele tem uma facilidade para lançar magias e pode usá-las mais livremente.
@@ -2411,7 +2468,7 @@ TEXT;
 
     private function seedClerigo(Criador $criador, Modulo $classes, Modulo $habilidades, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h): void
     {
-        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesClerigo());
+        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesClerigo(), 'Clérigo');
 
         $descricao = <<<'TEXT'
 Um excelente suporte e guerreiro; fiel a suas crenças, usa da sua ligação com o divino.
@@ -2612,7 +2669,7 @@ TEXT;
 
     private function seedArtifice(Criador $criador, Modulo $classes, Modulo $habilidades, \Illuminate\Support\Collection $c, \Illuminate\Support\Collection $h): void
     {
-        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesArtifice());
+        $ids = $this->seedListaHabilidades($habilidades, $criador, $h, $this->habilidadesArtifice(), 'Artífice');
 
         $descricao = <<<'TEXT'
 Inventor nato, usa magia através de sinapses mágicas com sua tecnologia.
