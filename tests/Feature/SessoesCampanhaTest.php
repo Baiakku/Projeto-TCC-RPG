@@ -2241,6 +2241,63 @@ test('painel do token personagem mostra atributo calculado por formula ao vivo',
     expect($mesa->viewData('dadosFichaToken')['valores'][$modificador->id]['maximo'])->toBe(3.0);
 });
 
+test('painel do token personagem também mostra os módulos catálogo (habilidades, itens...) que ele já escolheu', function () {
+    // usuário: "poderia fazer aparecer os outros modulos tbm como
+    // habilidades, itens, etc..." -- até aqui o painel só mostrava
+    // Atributos da ficha (papel=ficha), nada de catálogo nenhum.
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $habilidades = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Habilidades', 'papel' => 'catalogo']);
+    $campoDano = Campo::create(['modulo_id' => $habilidades->id, 'nome' => 'Dano', 'tipo' => 'texto', 'ordem' => 1]);
+    $bolaDeFogo = ModuloConteudo::create([
+        'modulo_id' => $habilidades->id, 'criador_id' => $campanha->sistema->criador_id, 'nome' => 'Bola de Fogo',
+        'visibilidade' => 'publico', 'descricao' => 'Uma explosão de fogo numa área.', 'data_json' => [$campoDano->id => '8d6'],
+    ]);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    $ficha->conteudos()->attach($bolaDeFogo->id);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)
+        ->assertSee('Habilidades')
+        ->assertSee('Bola de Fogo')
+        ->assertSee('Uma explosão de fogo numa área.') // painel "ver tudo", já no HTML (só escondido via x-cloak)
+        ->assertSee('8d6');
+});
+
+test('painel do token personagem não mostra módulo catálogo sem nenhum item escolhido (sem poluir o painel)', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Magias', 'papel' => 'catalogo']);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)->assertDontSee('Magias');
+});
+
+test('painel do token personagem não mostra módulo catálogo marcado "só pro mestre" (mesma regra da ficha de verdade)', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $segredos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Segredos do Mestre', 'papel' => 'catalogo', 'visivel_para_jogador' => false]);
+    $conteudo = ModuloConteudo::create(['modulo_id' => $segredos->id, 'criador_id' => $campanha->sistema->criador_id, 'nome' => 'Pacto Sombrio', 'visibilidade' => 'publico']);
+    $ficha = criarFichaVinculadaNaCampanha($campanha, $jogadorUser);
+    $ficha->conteudos()->attach($conteudo->id);
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenTipo', 'jogador')->set('novoTokenFichaId', $ficha->id)->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+
+    $mesa->call('abrirToken', $token->id)->assertDontSee('Segredos do Mestre')->assertDontSee('Pacto Sombrio');
+});
+
 test('ajustar recurso pelo token reflete na FichaEditor da mesma ficha', function () {
     [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
     $atributos = Modulo::create(['sistema_id' => $campanha->sistema_id, 'nome' => 'Atributos', 'papel' => 'ficha']);

@@ -22,6 +22,7 @@ use App\Models\MesaLayout;
 use App\Models\MesaParede;
 use App\Models\MesaToken;
 use App\Models\MesaVirtual;
+use App\Models\Modulo;
 use App\Models\ModuloConteudo;
 use App\Models\Sessao;
 use App\Models\SessaoJogador;
@@ -2011,9 +2012,32 @@ class MesaVirtualBoard extends Component
                 ];
             }
 
+            // módulos papel=catalogo (habilidades, itens, magias, classes,
+            // antecedentes...) com os itens que o PERSONAGEM já escolheu --
+            // pedido do usuário ("fazer aparecer os outros módulos também")
+            // depois de ver que o painel só mostrava Atributos. Só leitura
+            // aqui (sem Selecione.../Adicionar) -- escolher/remover item
+            // continua sendo coisa da ficha de verdade, este painel é
+            // referência rápida durante a sessão. Mesmas 2 regras de
+            // visibilidade que FichaEditor::modulosCatalogo() já usa.
+            $modulosCatalogo = $ficha->sistema->modulos()
+                ->where('papel', Modulo::PAPEL_CATALOGO)
+                ->where('ativo', true)
+                ->where('visivel_para_jogador', true)
+                ->orderBy('ordem')
+                ->get();
+
+            $conteudosEscolhidosPorModulo = $ficha->conteudos()
+                ->with(['modulo.campos', 'modulo.ordenarConteudoPorCampo'])
+                ->get()
+                ->groupBy('modulo_id')
+                ->map(fn ($grupo) => $grupo->first()->modulo->ordenarConteudos($grupo));
+
             $dadosFichaToken = [
                 'modulosFicha' => $modulosFicha,
                 'valores' => $valoresPorCampo,
+                'modulosCatalogo' => $modulosCatalogo,
+                'conteudosEscolhidosPorModulo' => $conteudosEscolhidosPorModulo,
             ];
         }
 

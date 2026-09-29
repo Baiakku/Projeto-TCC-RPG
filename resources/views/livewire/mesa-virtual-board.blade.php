@@ -2831,6 +2831,42 @@
                                 @endforeach
                             </div>
                         </div>
+
+                        {{-- módulos papel=catalogo (habilidades, itens, magias,
+                             classes, antecedentes...) -- só leitura, mostra os
+                             itens que o personagem já tem escolhidos na ficha
+                             de verdade. Nenhum módulo aqui (sem item escolhido
+                             nenhum) simplesmente não aparece, pra não poluir
+                             este painel de referência rápida. --}}
+                        @foreach ($dadosFichaToken['modulosCatalogo'] as $moduloCatalogo)
+                            @php $escolhidos = $dadosFichaToken['conteudosEscolhidosPorModulo'][$moduloCatalogo->id] ?? collect(); @endphp
+                            @continue($escolhidos->isEmpty())
+                            <div class="mt-2 border-t border-white/10 pt-3" wire:key="mesa-modulo-catalogo-{{ $moduloCatalogo->id }}">
+                                <span class="mb-2 block font-heading text-[.7rem] uppercase tracking-[.15em] text-accent/50">{{ $moduloCatalogo->nome }}</span>
+
+                                <div class="flex flex-col gap-1.5">
+                                    @foreach ($escolhidos as $conteudo)
+                                        <div wire:key="mesa-escolhido-{{ $conteudo->id }}" x-data="{ expandido: false }" class="rounded border border-white/10 bg-white/[.03] px-3 py-1.5">
+                                            <button type="button" @click="expandido = !expandido" class="flex w-full items-center gap-2 text-left">
+                                                <svg class="h-3 w-3 flex-shrink-0 text-parchment/35 transition-transform" :class="{ 'rotate-90': expandido }" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 1l4 4-4 4"/></svg>
+                                                <span class="flex-1 truncate text-[.85rem] text-parchment/85">{{ $conteudo->nome }}</span>
+                                            </button>
+
+                                            {{-- mesma partial "somente leitura" que a tela do Criador e
+                                                 a ficha de verdade do jogador já usam pra "ver tudo". --}}
+                                            <div x-show="expandido" x-cloak x-transition class="mt-2 border-t border-white/10 pt-2">
+                                                @if ($conteudo->descricao)
+                                                    <p class="mb-2 text-[.82rem] leading-relaxed text-parchment/55">{{ $conteudo->descricao }}</p>
+                                                @endif
+                                                @foreach ($moduloCatalogo->campos as $campo)
+                                                    @include('criador.conteudos.campo-valor', ['campo' => $campo])
+                                                @endforeach
+                                            </div>
+                                        </div>
+                                    @endforeach
+                                </div>
+                            </div>
+                        @endforeach
                     @endif
                 </div>
 

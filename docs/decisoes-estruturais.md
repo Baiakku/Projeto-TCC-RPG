@@ -5843,3 +5843,45 @@ Furioso." na hora; adicionar "Fôlego do Caçador" (habilidade da
 classe que ele TEM) funcionou normalmente -- revertido depois do
 teste.
 
+## 2026-09-29 -- Painel do token "Personagem" na Mesa Virtual ganha os módulos catálogo (Habilidades, Itens, Classes...)
+
+Usuário, depois de conferir que o painel só mostrava "Atributos da
+ficha": "Poderia fazer aparecer os outros modulos tbm como
+habilidades, itens, etc...". Até então `$dadosFichaToken` só calculava
+os campos de módulo papel=ficha (Atributos) -- nada de papel=catalogo.
+
+**Escopo: só leitura, mesma regra de visibilidade da ficha de
+verdade.** Este painel é referência rápida de combate (rolar dado,
+ajustar PV), não um editor -- escolher/remover item de catálogo
+continua sendo coisa exclusiva da ficha de verdade
+(`Jogador\FichaEditor`). Por isso nenhum "Selecione.../Adicionar" foi
+replicado aqui, só a lista do que o personagem JÁ tem escolhido, com
+o mesmo "ver tudo" expansível (descrição + campos, reaproveitando
+`criador.conteudos.campo-valor`, a mesma partial que a ficha de
+verdade e a tela do Criador já usam). Módulo sem NENHUM item
+escolhido não aparece (evita poluir o painel com 6 seções vazias);
+módulo catálogo marcado "só pro mestre"
+(`visivel_para_jogador=false`) também não aparece -- mesmas 2 regras
+que `FichaEditor::modulosCatalogo()` já usa, pra esse painel mostrar
+exatamente o que a ficha de verdade mostraria.
+
+**`MesaVirtualBoard::render()`**: `$dadosFichaToken` ganhou
+`modulosCatalogo` (módulos papel=catalogo ativos e visíveis ao
+jogador, na ordem de `ordem`) e `conteudosEscolhidosPorModulo`
+(conteúdos que a ficha já tem, agrupados por módulo e ordenados com
+`Modulo::ordenarConteudos()` -- mesmo critério de ordenação que a
+ficha de verdade usa, ex: Habilidades por Nível quando configurado).
+
+**Verificação**: 3 testes novos em `SessoesCampanhaTest.php` -- painel
+mostra módulo catálogo com item escolhido (nome + descrição + campo
+no HTML, já que o "ver tudo" só fica escondido por CSS/x-cloak, não
+sai do DOM), módulo sem item escolhido nenhum não aparece, módulo "só
+pro mestre" não aparece mesmo com item escolhido. `php artisan test`
+completo -- 562 passed (1631 assertions).
+
+Testado ao vivo (Krigers, personagem "Nihil", que tem Antecedente/
+Classe/Caminho/Habilidade escolhidos de verdade): painel mostrou as 4
+seções (Antecedentes, Classes, Caminhos, Habilidades) certinhas,
+"Itens"/"Magias" ficaram de fora por não terem nada escolhido; cliquei
+pra expandir "Predador" (Caminhos) e a descrição completa + o campo
+"Classe: Caçador" (referência resolvida) apareceram corretamente.
