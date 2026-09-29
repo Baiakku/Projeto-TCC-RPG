@@ -5440,3 +5440,316 @@ test` completo -- 539 passed (1568 assertions). Aplicado ao sistema
 que os 54 itens aparecem certos na tela "Catálogo de Itens" do
 Criador (`/criador/sistemas/26/modulos/24/conteudos`), com "54 itens
 no catálogo" no topo da lista.
+
+## 2026-09-28 -- Layout da Ficha: o próprio MÓDULO ganha posição/tamanho livres, não só os campos dentro dele
+
+Usuário: "Teria como o criador controlar quanto de espaço cada modulo
+vai ocupar exemplo deixar as pericias do lado direito de atributos e
+deixar ela mais comprida do que larga?" -- até aqui, "Layout da Ficha"
+só deixava arrastar/redimensionar CAMPOS dentro de um módulo; os
+MÓDULOS entre si só podiam ser reordenados verticalmente (setas pra
+cima/baixo), sempre um embaixo do outro, sempre largura inteira.
+Perguntado se queria posição livre pros módulos (igual já existe pra
+campo) ou só um controle de largura simples com encaixe automático
+por ordem -- escolheu **livre**.
+
+**Escopo: só módulo papel=ficha entre si.** Um módulo papel=catalogo
+(classes, magias, itens...) é um SELETOR de item, não um grid de
+campo -- não tem "conteúdo interno" que ganhe algum sentido novo ao
+virar mais largo/estreito/alto. Unificar os dois tipos no mesmo
+mecanismo de arrasto seria um retrabalho bem maior (a tela de
+catálogo do jogador tem fluxo de adicionar/remover totalmente
+diferente da seção de atributos, um formulário só com "Salvar
+Atributos") sem ganho real pro pedido feito -- o exemplo do próprio
+usuário (Perícias do lado de Atributos) já é 100% papel=ficha.
+Catálogo continua exatamente como estava (setas pra cima/baixo,
+`LayoutFichaEditor::mover()`).
+
+**Migration `add_layout_a_modulos.php`**: `modulos` ganha
+`layout_x`/`layout_y`/`layout_largura`/`layout_altura` -- MESMO grid
+de 12 colunas e MESMA unidade de altura (cellHeight 70px) que o grid
+de campo já usa, de propósito: 1 linha de módulo vale visualmente o
+mesmo que 1 linha de campo, uma unidade mental só pra tela inteira.
+Backfill: reproduz o empilhamento vertical de largura inteira que já
+existia (um módulo embaixo do outro, na ordem de `ordem`) -- ponto de
+partida idêntico ao visual de antes; altura de cada módulo = o quanto
+os campos dele já ocupavam (`MAX(posicao_y + altura)` dos seus
+campos) + 1 linha pro cabeçalho da seção.
+
+**`App\Models\Modulo`**: 4 colunas novas em `$fillable`+casts;
+`layout_x`/`layout_largura`/`layout_altura` (mas não `layout_y`)
+entram em `$attributes` (mesmo gotcha do Eloquent já documentado ali
+pra `papel`/`visivel_para_jogador` -- um `create()` que omite a coluna
+fica `null` em memória até um refresh, e `null` vira `gs-x=""` no
+HTML, quebrando o GridStack). `layout_y` fica de fora dos defaults
+estáticos de propósito -- `ModuloController::store()` sempre calcula
+e passa esse explicitamente (`MAX(layout_y + layout_altura)` dos
+módulos ficha já existentes), pra um módulo novo nascer EMBAIXO dos
+que já existem, não sobrepondo em y=0. `ClonadorDeSistema` também
+passou a copiar os 4 campos ao duplicar um Sistema (preserva o layout
+que o criador já tinha desenhado).
+
+**`LayoutFichaEditor`**: `modulos()` virou 2 métodos --
+`modulosFicha()` (só papel=ficha) e `modulosCatalogo()` (só
+papel=catalogo). `mover()` agora só opera em `modulosCatalogo()` (não
+existe mais pra ficha). Novo `salvarLayoutModulos(array $posicoes)`
+-- exatamente o mesmo formato/limites de `salvarLayout()` (campo):
+clampa x/largura pra nunca passar de 12 colunas, escopado a
+`papel=ficha` DESTE sistema (ignora payload adulterado tentando
+mexer em módulo catálogo ou de outro sistema).
+
+**Grid dentro de grid**: `layout-ficha-editor.blade.php` ganhou um
+GridStack EXTERNO (`layoutModulosEditor()`, novo
+`resources/js/layout-modulos-editor.js`) que arranja os MÓDULOS entre
+si; o grid de CAMPOS de cada módulo (já existente,
+`_ficha-layout-editor.blade.php`) continua exatamente igual, só que
+agora incluído DENTRO de cada item do grid externo. GridStack suporta
+isso nativamente (".grid-stack" aninhado dentro de
+".grid-stack-item-content", cada instância só enxerga
+".grid-stack-item" filho DIRETO do seu próprio container) --
+confirmado ao vivo que os dois níveis não competem pelo mesmo gesto
+de arrastar. `handle: '.modulo-drag-handle'` no grid externo restringe
+o arraste de módulo ao cabeçalho da seção (nome + badge) -- sem isso,
+o mousedown pra arrastar um CAMPO lá dentro seria capturado pelo grid
+de fora também, já que os dois ocupam a mesma região da tela.
+
+`wire:ignore` no item do grid EXTERNO também (mesmo raciocínio já
+documentado pro grid de campo, 2026-09-28 mais cedo: sem isso, mexer
+NUM módulo re-renderiza o componente inteiro e o Livewire entra nos
+módulos que não mudaram pra "corrigir" atributos, apagando o estilo
+inline que o GridStack aplicou). Como o wire:key do módulo (hash de
+`id:layout_x:layout_y:layout_largura:layout_altura:nome`) só muda
+quando o PRÓPRIO módulo se move/redimensiona -- nunca quando um CAMPO
+dele se move -- o wire:ignore externo não atrapalha o mecanismo já
+existente do grid de campo (que segue reagindo normalmente a mudanças
+nos seus próprios campos; só fica "adormecido" nesse cenário
+específico, que de qualquer forma só importava pra uma navegação nova
+de página, não pra uma ação ao vivo na mesma sessão).
+
+**Overflow do módulo: diferente do campo, de propósito.** Os
+MOCKUPS de campo (na tela de layout) usam `overflow: hidden` -- são
+só placeholders visuais, não tem nada de real pra esconder. O MÓDULO
+guarda um grid de campo de VERDADE lá dentro -- se o Criador deixar
+um módulo baixo/estreito demais pro que cabe (ex: "Perícias" apertada
+com muitos campos), esconder sem aviso faria parecer que um campo
+sumiu. Por isso o módulo usa `overflow-y: auto` (o próprio default do
+GridStack, deixado de propósito) -- aparece uma barra de rolagem
+DENTRO da caixa do módulo nesse caso, sinalizando "precisa de mais
+altura" em vez de esconder dado de verdade.
+
+**Ficha de verdade do jogador** (`ficha-editor.blade.php`): a seção
+de atributos (que antes só empilhava `@foreach ($modulosFicha ...)`)
+virou um grid `.ficha-grid-livre grid grid-cols-12` também, com cada
+módulo posicionado via `grid-column`/`grid-row` inline a partir de
+`layout_x/y/largura/altura` -- mesmo raciocínio de estilo inline (não
+dá pra virar classe Tailwind, valores genuinamente dinâmicos) já
+usado um nível abaixo pro grid de CAMPO dentro de cada módulo. Um
+módulo catálogo continua renderizando exatamente como antes (card
+próprio, empilhado, com seletor/adicionar funcional).
+
+**Verificação**: 8 testes novos em `LarguraDeCampoTest.php` (total
+agora 28 nesse arquivo) -- grid externo mostra gs-x/gs-y/gs-w/gs-h
+certos pros módulos, `salvarLayoutModulos` atualiza múltiplos módulos
+de uma vez / clampa em 12 colunas / ignora módulo catálogo / ignora
+módulo de outro sistema, `mover()` só mexe em catálogo (novo teste
+confirma que um id de módulo ficha não faz nada), ficha do jogador
+usa grid-column/grid-row a partir do layout do módulo (Perícias
+literalmente do lado de Atributos, mais alta que larga, no teste),
+módulo novo nasce embaixo dos que já existem via
+`ModuloController::store()`. `php artisan test` completo -- 546
+passed (1587 assertions).
+
+Testado ao vivo (Krigers, sistema id=26) via Playwright: redimensionar
+um módulo (arrastando o canto) e mover outro (arrastando o cabeçalho)
+persistem corretamente no banco a cada ação, sem erro de console.
+Depois de posicionar "pericias" ao lado de "Atributos" (mais estreita
+e bem mais alta) diretamente no banco pra um print limpo, conferido
+que TANTO a tela "Layout da Ficha" quanto a ficha de verdade do
+personagem "Nihil" (jogador/personagens/11) mostram o mesmo arranjo
+lado a lado -- a ficha real com os campos funcionais (inputs de
+verdade, com os valores salvos do personagem), a tela do criador com
+os mockups. Revertido pro empilhamento padrão (largura inteira, um
+embaixo do outro) depois do teste, pra não deixar uma decisão de
+layout arbitrária no sistema Krigers sem o usuário ter pedido.
+
+## 2026-09-28 -- Layout da Ficha: módulo catálogo também vira arrastável/redimensionável (não só ficha)
+
+Usuário, logo depois de ganhar posição livre pros módulos papel=ficha:
+"Faça poder alterar os outros módulos" -- pedindo pra estender o MESMO
+mecanismo (arrastar/redimensionar no grid de 12 colunas) pros módulos
+papel=catalogo (classes, magias, itens...), que até aqui continuavam só
+reordenáveis por setas pra cima/baixo.
+
+**Por que topar isso agora e não antes**: na primeira rodada (mesmo dia,
+mais cedo), catálogo tinha ficado de fora de propósito -- "é um seletor
+de item, não um grid de campo, não tem conteúdo interno que ganhe
+sentido novo ficando mais largo/estreito". Isso continua verdade (o
+CONTEÚDO de um catálogo não é arrastável), mas o usuário deixou claro
+que quer controlar aonde CADA seção cai na página, catálogo incluso --
+não só as de atributos. `layout_x/y/largura/altura` já existiam no
+schema pra TODO módulo (a migration de mais cedo criou a coluna sem
+filtrar por papel, só o backfill é que era só pra ficha) -- não precisou
+mexer em schema, só terminar o backfill e ligar o mecanismo.
+
+**Migration `backfill_layout_catalogo_a_modulos.php`** (pura de dados,
+não mexe em coluna): até aqui todo módulo catálogo estava com
+`layout_x=0, layout_y=0` (o default cru da coluna, nunca populado) --
+juntar todos no MESMO grid livre sem corrigir isso faria todos os
+catálogos nascerem exatamente empilhados um em cima do outro (x=0,y=0).
+Empilha cada catálogo (largura inteira, um embaixo do outro, na ordem
+de `ordem`) começando logo ABAIXO de onde os módulos ficha daquele
+sistema já terminam -- mesmo ponto de partida visual que a tela já
+tinha (ficha primeiro, catálogo depois), só que agora como coordenadas
+de verdade em vez de fluxo automático.
+
+**`LayoutFichaEditor`**: `mover()` foi REMOVIDO (não sobrou nenhum tipo
+de módulo que ainda precise de "subir"/"descer" por seta -- os dois
+usam posição livre agora). `salvarLayoutModulos()` perdeu o
+`->where('papel', Modulo::PAPEL_FICHA)` -- passa a aceitar qualquer
+módulo do sistema, ficha ou catálogo.
+
+**`layout-ficha-editor.blade.php`**: as 2 seções separadas (grid livre
+só pra ficha + lista com setas só pra catálogo) viraram UMA seção só --
+um único `.grid-stack.layout-modulos-grid` com TODOS os módulos
+visíveis, ficha e catálogo, cada um com seu próprio cabeçalho-alça
+("arraste pra mover, puxe o canto pra redimensionar"). O que difere
+dentro de cada caixa continua sendo só o CONTEÚDO: papel=ficha mostra o
+grid de campo (arrastável, já existia); papel=catalogo mostra a mesma
+prévia de mentirinha de antes (nota + Selecione.../Adicionar
+desabilitados), só que agora dentro de uma caixa que TAMBÉM se arrasta/
+redimensiona.
+
+**Ficha de verdade do jogador também precisou mudar** (não só o
+editor) -- senão vira uma promessa quebrada ("é exatamente assim que a
+ficha vai aparecer", texto que já existe na tela do Criador desde o
+início desta feature). Antes, `ficha-editor.blade.php` tinha DOIS
+blocos bem separados: um card só pra atributos (grid livre, com
+"Salvar Atributos" no rodapé DELE) e uma lista de cards individuais
+empilhados pro catálogo (cada um com seu próprio seletor/adicionar).
+Unificados num SÓ grid livre (`.ficha-grid-livre`) com um módulo POR
+caixa (ficha e catálogo agora ficam visualmente idênticos -- borda,
+fundo, padding -- só o conteúdo interno muda), posicionados por
+`layout_x/y/largura/altura` igual o editor. "Salvar Atributos" SAIU de
+dentro do grid -- não faz mais sentido "no fim da seção de atributos"
+quando um módulo ficha pode estar em QUALQUER canto da página,
+intercalado com catálogo -- virou uma barra fixa logo ACIMA do grid,
+sempre visível (ação global, salva todos os campos de todos os módulos
+ficha de uma vez, independente de onde cada um foi desenhado).
+
+**Verificação**: testes atualizados/novos em `LarguraDeCampoTest.php`
+(total 27 nesse arquivo -- os 2 testes de `mover()` que dependiam do
+método removido viraram 1 teste confirmando que módulo catálogo entra
+no MESMO grid externo com gs-x/gs-y/gs-w/gs-h próprios; o teste que
+confirmava "catálogo é ignorado por salvarLayoutModulos" foi invertido
+pra confirmar o oposto; 2 testes novos pra ficha do jogador --
+catálogo ao lado de um ficha, com grid-column/grid-row certos E
+continuando 100% funcional, select com item de verdade escolhível).
+`php artisan test` completo -- 546 passed (1594 assertions).
+
+Testado ao vivo (Krigers) via Playwright: confirmado que nenhum botão
+de mover() sobrou na tela; redimensionar um módulo catálogo ("Caminhos",
+de largura inteira pra 7 colunas) persiste no banco imediatamente,
+restaurado pra largura inteira depois do teste. Ficha de verdade do
+personagem "Nihil" conferida com screenshot -- "Salvar Atributos" numa
+barra fixa no topo, "Classes" (catálogo, com "Caçador" já escolhido)
+renderizando 100% funcional na nova estrutura de grid, mesmo visual de
+caixa que os módulos de atributos.
+
+## 2026-09-29 -- Bug real: expandir um item de catálogo na ficha do jogador quebrava o layout
+
+Usuário: "Quando o jogador mexe na ficha e coloca para expandir um item
+esta expandindo fora da coisa e esta quebrando o layout".
+
+**Causa raiz**: o grid de MÓDULOS da ficha do jogador (`ficha-editor.
+blade.php`, unificado no dia anterior pra caber ficha+catálogo lado a
+lado) usava `auto-rows-[70px]` -- linha de altura FIXA, mesma unidade
+do grid de CAMPO um nível abaixo (onde faz sentido, casa com o
+cellHeight do editor GridStack do Criador). Só que um módulo catálogo
+tem conteúdo que EXPANDE em tempo real -- o botão "ver tudo" de um item
+escolhido (`x-show="expandido"`) mostra descrição + todos os campos do
+item, crescendo a altura de verdade da caixa. Como a linha do grid
+CSS ficava travada em 70px e a caixa não tinha nenhum `overflow`
+definido (default `visible`), o conteúdo expandido vazava por cima do
+que vinha depois na página -- exatamente o que o usuário relatou.
+
+**Fix**: só a linha do grid de MÓDULOS virou `[grid-auto-rows:
+minmax(70px,auto)]` (sintaxe de propriedade arbitrária do Tailwind,
+suportada desde 3.1 -- projeto usa 3.4.19). Uma linha do CSS Grid com
+`minmax(min,auto)` cresce pra caber o maior conteúdo que a toca, e
+como os módulos são posicionados por NÚMERO DE LINHA (não por pixel
+fixo), tudo que vem em linhas seguintes automaticamente desce pra dar
+espaço -- sem sobrepor nada. O grid de CAMPO (dentro de um módulo
+ficha) continua fixo em 70px, de propósito -- não tem esse tipo de
+conteúdo que expande, então não precisa desse comportamento (e mudar
+lá poderia fazer a altura de um módulo ficha divergir do que o
+Criador viu no editor GridStack, que usa cellHeight fixo).
+
+**Verificação**: teste novo em `LarguraDeCampoTest.php` confirma a
+classe `[grid-auto-rows:minmax(70px,auto)]` no grid de módulos e
+`auto-rows-[70px]` continuando fixo no de campo. `php artisan test`
+completo -- 554 passed. Testado ao vivo (Krigers, personagem "Nihil"):
+expandi o "ver tudo" de "Caçador" (12 campos, texto longo) e conferi
+via JS que nenhuma caixa de módulo do grid externo colide com outra
+depois -- tudo que vinha após "Classes" desceu ~5600px pra dar espaço,
+sem sobreposição nenhuma.
+
+## 2026-09-29 -- Módulo catálogo ganha "escolha única" (o jogador só pode ter 1 item por vez)
+
+Usuário: "faça com que no modulo o criador pode colocar a opção de
+escolher apenas um". Até aqui TODO módulo catálogo deixava o jogador
+escolher quantos itens quisesse, sem limite -- correto pra "Classes"
+(multiclasse é uma feature de propósito, ver `Ficha::classesAtuais()`
+e a soma de nível de todas as classes escolhidas), mas sem sentido
+nenhum pra algo como "Raça" ou "Antecedente", onde só faz sentido ter
+um só -- e nada impedia o jogador de escolher dois hoje.
+
+**Migration**: `modulos` ganha `selecao_unica` (boolean, default
+false). Opt-in por módulo, decisão do Criador -- não é automático por
+`papel_catalogo` (raça/classe), porque mesmo "genérico" pode ser
+único (Antecedente) ou múltiplo (Magias, Itens) dependendo do
+sistema.
+
+**`Modulo`**: `selecao_unica` em `$fillable`+cast+`$attributes`
+(mesmo gotcha do Eloquent já documentado ali -- `create()` que omite
+a coluna fica `null` em memória até um refresh).
+
+**`ModuloController::update()`**: mesma trava de `visivel_para_
+jogador` -- só módulo papel=catalogo pode ser `selecao_unica`;
+marcar como papel=ficha via update sempre volta pra `false` (um
+módulo ficha nem tem o conceito de "item escolhido").
+
+**Tela de edição do módulo + lista de módulos**: novo toggle "Escolha
+única (só 1 item por ficha)" no form de editar módulo (visível só
+quando papel=catalogo, mesmo padrão do toggle de visibilidade ao
+lado) e um badge de troca rápida na listagem de módulos
+(`ModulosIndex::alternarSelecaoUnica()`, mesmo mecanismo de
+`alternarVisivelParaJogador()`).
+
+**`FichaEditor::adicionarConteudo()`**: se o módulo é `selecao_unica`
+e a ficha já tem QUALQUER item dele, a chamada não faz nada (return
+cedo) -- trava de verdade no servidor, não só na tela (a tela já
+esconde o seletor, ver abaixo, mas isso sozinho não impede um
+wire:click reenviado ou uma chamada direta via devtools).
+
+**`ficha-editor.blade.php`**: com `selecao_unica` e já tendo 1 item
+escolhido, o bloco "Selecione.../Adicionar" desse módulo some, no
+lugar aparece "Escolha única -- remova o item acima pra escolher
+outro." -- pra trocar de escolha, o jogador remove o atual primeiro
+(mesmo padrão de qualquer seletor único: desmarcar antes de marcar
+outro). A prévia do Criador na tela "Layout da Ficha" também reflete
+isso ("o jogador escolhe só 1 item daqui" em vez de "um ou mais").
+
+**Verificação**: 7 testes novos em `ModuloReferenciaEFichaTest.php`
+(default false, volta a false ao virar papel=ficha, toggle não
+funciona em módulo ficha, toggle liga/desliga em catálogo, bloqueia
+um segundo item mesmo chamando `adicionarConteudo` direto, permite
+escolher outro DEPOIS de remover o atual, tela esconde o seletor com
+1 item já escolhido). `php artisan test` completo -- 554 passed
+(1608 assertions). Testado ao vivo: liguei "Escolha única" no módulo
+"antecedentes" do Krigers via a tela de editar módulo (persistiu após
+reload), escolhi "Acolito" pra "Nihil" na ficha de verdade e conferi
+que o seletor sumiu com a mensagem certa -- revertido (antecedente
+removido, módulo voltado pra `selecao_unica=false`) depois do teste,
+já que a escolha de QUAL módulo do Krigers vira único não foi pedida,
+só a capacidade em si.
+

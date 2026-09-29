@@ -15,9 +15,10 @@
         Layout da Ficha
     </h1>
     <p class="mb-7 text-parchment/40">
-        Use as setas pra decidir em que ordem cada seção aparece. Nas seções de atributos, arraste um campo pra mover e
-        puxe o canto inferior direito pra redimensionar. As mudanças salvam sozinhas, na hora -- é exatamente assim que
-        a ficha vai aparecer pra quem estiver jogando com o sistema "{{ $sistema->nome }}".
+        Arraste o cabeçalho de uma seção pra mover, ou puxe o canto inferior direito pra redimensionar -- vale pra
+        qualquer módulo, de atributos ou de catálogo. Nas seções de atributos dá pra arrastar os campos também, um por
+        um. As mudanças salvam sozinhas, na hora -- é exatamente assim que a ficha vai aparecer pra quem estiver
+        jogando com o sistema "{{ $sistema->nome }}".
     </p>
 
     <livewire:criador.layout-ficha-editor :sistema="$sistema" />

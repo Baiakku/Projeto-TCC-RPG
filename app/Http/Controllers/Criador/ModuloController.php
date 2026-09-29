@@ -45,12 +45,24 @@ class ModuloController extends Controller
             'nome.max'      => 'O nome não pode ultrapassar 80 caracteres.',
         ]);
 
+        // módulo ficha novo nasce embaixo dos que já existem no Layout da
+        // Ficha (não em y=0, que sobreporia o que já está lá) -- mesmo
+        // raciocínio de Campo::proximaPosicaoLivre() pra campo novo.
+        $layoutY = 0;
+        if ($validated['papel'] === Modulo::PAPEL_FICHA) {
+            $layoutY = (int) ($sistema->modulos()
+                ->where('papel', Modulo::PAPEL_FICHA)
+                ->selectRaw('MAX(layout_y + layout_altura) as m')
+                ->value('m') ?? 0);
+        }
+
         $modulo = $sistema->modulos()->create([
             'nome'  => $validated['nome'],
             'ordem' => ($sistema->modulos()->max('ordem') ?? 0) + 1,
             'papel' => $validated['papel'],
             'papel_catalogo' => $validated['papel_catalogo'] ?? null,
             'ativo' => true,
+            'layout_y' => $layoutY,
         ]);
 
         return redirect()
@@ -77,6 +89,7 @@ class ModuloController extends Controller
             'papel_catalogo' => ['nullable', 'in:classe,raca', 'prohibited_unless:papel,catalogo'],
             'ativo' => ['boolean'],
             'visivel_para_jogador' => ['boolean'],
+            'selecao_unica' => ['boolean'],
         ]);
 
         $modulo->update([
@@ -90,6 +103,9 @@ class ModuloController extends Controller
             // escondê-lo do dono dela. Trava aqui, não só na tela, porque
             // o form envia o campo sempre, independente do papel escolhido.
             'visivel_para_jogador' => $validated['papel'] === 'catalogo' ? $request->boolean('visivel_para_jogador') : true,
+            // mesma trava -- só módulo catálogo tem "itens que o jogador
+            // escolhe" pra limitar a 1; papel=ficha nem usa esse conceito.
+            'selecao_unica' => $validated['papel'] === 'catalogo' ? $request->boolean('selecao_unica') : false,
         ]);
 
         return redirect()

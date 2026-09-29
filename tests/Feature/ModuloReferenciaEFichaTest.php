@@ -2709,6 +2709,115 @@ test('dois pre-requisitos, so um nao atendido, ainda bloqueia', function () {
     expect($ficha->conteudos()->where('modulo_conteudo_id', $avancado->id)->exists())->toBeFalse();
 });
 
+// ── Modulo::selecao_unica ────────────────────────────────────────────────────
+
+test('novo modulo nasce com selecao_unica=false por padrao', function () {
+    [, $sistema] = criarSistemaComCriador();
+
+    $modulo = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Magias', 'papel' => 'catalogo']);
+
+    expect($modulo->selecao_unica)->toBeFalse();
+});
+
+test('marcar modulo como papel=ficha via update sempre volta selecao_unica pra false', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $this->actingAs($criadorUser);
+    $modulo = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Raça', 'papel' => 'catalogo', 'selecao_unica' => true]);
+
+    $this->put(route('criador.sistemas.modulos.update', [$sistema, $modulo]), [
+        'nome' => 'Raça', 'papel' => 'ficha',
+    ]);
+
+    expect($modulo->fresh()->selecao_unica)->toBeFalse();
+});
+
+test('alternarSelecaoUnica nao faz nada em modulo papel=ficha', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $modulo = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Atributos', 'papel' => 'ficha']);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(ModulosIndex::class, ['sistema' => $sistema])
+        ->call('alternarSelecaoUnica', $modulo->id);
+
+    expect($modulo->fresh()->selecao_unica)->toBeFalse();
+});
+
+test('alternarSelecaoUnica liga e desliga em modulo papel=catalogo', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $modulo = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Raça', 'papel' => 'catalogo']);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(ModulosIndex::class, ['sistema' => $sistema])->call('alternarSelecaoUnica', $modulo->id);
+    expect($modulo->fresh()->selecao_unica)->toBeTrue();
+
+    Livewire::test(ModulosIndex::class, ['sistema' => $sistema])->call('alternarSelecaoUnica', $modulo->id);
+    expect($modulo->fresh()->selecao_unica)->toBeFalse();
+});
+
+test('modulo selecao_unica bloqueia escolher um segundo item, mesmo chamando adicionarConteudo direto', function () {
+    // usuário: "faça com que no modulo o criador pode colocar a opção de
+    // escolher apenas um" -- ex: Raça só pode ter 1, diferente de Classes
+    // (multiclasse, ver Ficha::classesAtuais()) ou Magias/Itens.
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $racas = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Raça', 'papel' => 'catalogo', 'selecao_unica' => true]);
+    $humano = ModuloConteudo::create(['modulo_id' => $racas->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Humano', 'visibilidade' => 'publico']);
+    $elfo = ModuloConteudo::create(['modulo_id' => $racas->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Elfo', 'visibilidade' => 'publico']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $this->actingAs($jogadorUser);
+
+    $editor = Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->set("novoConteudoId.{$racas->id}", $humano->id)
+        ->call('adicionarConteudo', $racas->id);
+
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $humano->id)->exists())->toBeTrue();
+
+    // tenta escolher um SEGUNDO item do mesmo módulo -- selecao_unica barra,
+    // mesmo que o jogador force a chamada (devtools/wire:click reenviado).
+    $editor->set("novoConteudoId.{$racas->id}", $elfo->id)
+        ->call('adicionarConteudo', $racas->id);
+
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $elfo->id)->exists())->toBeFalse();
+    expect($ficha->conteudos()->where('modulo_id', $racas->id)->count())->toBe(1);
+});
+
+test('modulo selecao_unica permite escolher outro item DEPOIS de remover o atual', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $racas = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Raça', 'papel' => 'catalogo', 'selecao_unica' => true]);
+    $humano = ModuloConteudo::create(['modulo_id' => $racas->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Humano', 'visibilidade' => 'publico']);
+    $elfo = ModuloConteudo::create(['modulo_id' => $racas->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Elfo', 'visibilidade' => 'publico']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($humano->id);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->call('removerConteudo', $humano->id)
+        ->set("novoConteudoId.{$racas->id}", $elfo->id)
+        ->call('adicionarConteudo', $racas->id);
+
+    expect($ficha->conteudos()->where('modulo_conteudo_id', $elfo->id)->exists())->toBeTrue();
+});
+
+test('ficha do jogador esconde o seletor de um modulo selecao_unica assim que tem 1 item escolhido', function () {
+    [$criadorUser, $sistema] = criarSistemaComCriador();
+    $racas = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Raça', 'papel' => 'catalogo', 'selecao_unica' => true]);
+    $humano = ModuloConteudo::create(['modulo_id' => $racas->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Humano', 'visibilidade' => 'publico']);
+    ModuloConteudo::create(['modulo_id' => $racas->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Elfo', 'visibilidade' => 'publico']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = $jogadorUser->jogador->fichas()->create(['sistema_id' => $sistema->id, 'nome' => 'Herói']);
+    $ficha->conteudos()->attach($humano->id);
+    $this->actingAs($jogadorUser);
+
+    Livewire::test(FichaEditor::class, ['ficha' => $ficha])
+        ->assertSee('Humano')
+        ->assertDontSee('Elfo') // seletor sumiu -- Elfo nem aparece como opção
+        ->assertSee('Escolha única');
+});
+
 // ── Campo::dado_combinado_id (dado combinado ao rolar) ──────────────────────
 
 test('criador combina um campo dado com outro campo dado do mesmo sistema', function () {

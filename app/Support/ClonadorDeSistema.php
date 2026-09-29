@@ -51,6 +51,10 @@ class ClonadorDeSistema
                 'ativo' => $moduloBase->ativo,
                 'visivel_para_jogador' => $moduloBase->visivel_para_jogador,
                 'config_json' => $moduloBase->config_json,
+                'layout_x' => $moduloBase->layout_x,
+                'layout_y' => $moduloBase->layout_y,
+                'layout_largura' => $moduloBase->layout_largura,
+                'layout_altura' => $moduloBase->layout_altura,
             ]);
 
             $mapaModulos[$moduloBase->id] = $moduloNovo->id;

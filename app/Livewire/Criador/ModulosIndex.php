@@ -60,6 +60,19 @@ class ModulosIndex extends Component
         $modulo->update(['visivel_para_jogador' => ! $modulo->visivel_para_jogador]);
     }
 
+    // Mesma trava/motivo de alternarVisivelParaJogador() acima -- só
+    // módulo catálogo tem "itens que o jogador escolhe" pra limitar a 1.
+    public function alternarSelecaoUnica(int $id): void
+    {
+        $modulo = $this->sistema->modulos()->findOrFail($id);
+
+        if (! $modulo->ehCatalogo()) {
+            return;
+        }
+
+        $modulo->update(['selecao_unica' => ! $modulo->selecao_unica]);
+    }
+
     /**
      * Sem drag-and-drop por enquanto (mesmo motivo/limitação de
      * CamposManager::mover()) -- subir/descer troca a "ordem" com o

@@ -135,6 +135,27 @@ test('layout da ficha mostra um grid por módulo papel=ficha, com os atributos g
     expect($html)->toContain('gs-h="2"');
 });
 
+test('layout da ficha mostra um grid EXTERNO pros módulos ficha entre si, com gs-x/gs-y/gs-w/gs-h certos', function () {
+    // pedido do usuário (2026-09-28): poder colocar um módulo do lado do
+    // outro (ex: "Perícias" do lado de "Atributos") e redimensionar --
+    // grid de fora arranja os MÓDULOS, grid de dentro (teste acima)
+    // continua arranjando os CAMPOS de cada um.
+    [$criadorUser, $sistema, $atributos] = criarSistemaComModuloFicha();
+    $atributos->update(['layout_x' => 0, 'layout_y' => 0, 'layout_largura' => 6, 'layout_altura' => 4]);
+    $pericias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Perícias', 'papel' => Modulo::PAPEL_FICHA, 'ativo' => true, 'layout_x' => 6, 'layout_y' => 0, 'layout_largura' => 4, 'layout_altura' => 9]);
+    $this->actingAs($criadorUser);
+
+    $html = Livewire::test(LayoutFichaEditor::class, ['sistema' => $sistema])->html();
+
+    expect($html)->toContain('layout-modulos-grid');
+    expect($html)->toContain('gs-id="' . $atributos->id . '"');
+    expect($html)->toContain('gs-w="6"');
+    expect($html)->toContain('gs-h="4"');
+    expect($html)->toContain('gs-id="' . $pericias->id . '"');
+    expect($html)->toContain('gs-x="6"');
+    expect($html)->toContain('gs-h="9"'); // mais alta (comprida) que larga
+});
+
 test('cada grid de módulo tem wire:ignore, senão mexer num módulo derruba a posição visual dos outros', function () {
     // bug real relatado pelo usuário: sem wire:ignore, salvarLayout() de UM
     // módulo re-renderiza o componente inteiro; o Livewire então entra nos
@@ -205,33 +226,23 @@ test('módulo de catálogo marcado "só pro mestre" (visivel_para_jogador=false)
     expect($html)->toContain('1 módulo inativo ou só pro mestre não aparece aqui');
 });
 
-test('mover() pula módulo oculto -- subir um módulo visível troca com o vizinho VISÍVEL, não com um oculto no meio', function () {
+test('módulo catálogo também aparece no grid EXTERNO, com gs-x/gs-y/gs-w/gs-h próprios', function () {
+    // usuário pediu (2026-09-28, "faça poder alterar os outros módulos")
+    // pra também poder arrastar/redimensionar módulo catálogo, não só
+    // ficha -- mover()/setas foram removidos, tudo entra no mesmo grid
+    // livre agora.
     [$criadorUser, $sistema, $atributos] = criarSistemaComModuloFicha();
-    $atributos->update(['ordem' => 1]);
-    $oculto = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Oculto', 'papel' => Modulo::PAPEL_FICHA, 'ativo' => false, 'ordem' => 2]);
-    $combate = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Combate', 'papel' => Modulo::PAPEL_FICHA, 'ativo' => true, 'ordem' => 3]);
+    Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Força', 'tipo' => Campo::TIPO_NUMERO, 'ordem' => 1]);
+    $magias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'magias', 'papel' => Modulo::PAPEL_CATALOGO, 'ativo' => true, 'layout_x' => 6, 'layout_y' => 3, 'layout_largura' => 5, 'layout_altura' => 4]);
     $this->actingAs($criadorUser);
 
-    Livewire::test(LayoutFichaEditor::class, ['sistema' => $sistema])->call('mover', $combate->id, 'up');
+    $html = Livewire::test(LayoutFichaEditor::class, ['sistema' => $sistema])->html();
 
-    // combate assume a ordem que Atributos tinha, e vice-versa -- o oculto
-    // no meio (ordem=2) nunca entra na troca.
-    expect($combate->fresh()->ordem)->toBe(1);
-    expect($atributos->fresh()->ordem)->toBe(3);
-    expect($oculto->fresh()->ordem)->toBe(2);
-});
-
-test('setas de mover reordenam módulo de ficha e de catálogo juntos, na mesma sequência', function () {
-    [$criadorUser, $sistema, $atributos] = criarSistemaComModuloFicha();
-    $atributos->update(['ordem' => 1]);
-    $magias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'magias', 'papel' => Modulo::PAPEL_CATALOGO, 'ativo' => true, 'ordem' => 2]);
-    $this->actingAs($criadorUser);
-
-    expect($atributos->fresh()->ordem)->toBeLessThan($magias->fresh()->ordem);
-
-    Livewire::test(LayoutFichaEditor::class, ['sistema' => $sistema])->call('mover', $magias->id, 'up');
-
-    expect($magias->fresh()->ordem)->toBeLessThan($atributos->fresh()->ordem);
+    expect($html)->toContain('gs-id="' . $magias->id . '"');
+    expect($html)->toContain('gs-x="6"');
+    expect($html)->toContain('gs-y="3"');
+    expect($html)->toContain('gs-w="5"');
+    expect($html)->toContain('gs-h="4"');
 });
 
 test('sistema sem nenhum módulo mostra aviso em vez de tela vazia', function () {
@@ -298,6 +309,73 @@ test('salvarLayout ignora id de campo de outro sistema, mesmo mandado no payload
     expect($campoDeOutroSistema->posicao_x)->toBe(0); // intocado
 });
 
+// ── salvarLayoutModulos() -- o grid de fora, pros módulos entre si ─────────
+
+test('salvarLayoutModulos atualiza posição e tamanho de vários módulos ficha de uma vez', function () {
+    [$criadorUser, $sistema, $atributos] = criarSistemaComModuloFicha();
+    $pericias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Perícias', 'papel' => Modulo::PAPEL_FICHA, 'ativo' => true]);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(LayoutFichaEditor::class, ['sistema' => $sistema])->call('salvarLayoutModulos', [
+        ['id' => $atributos->id, 'x' => 0, 'y' => 0, 'w' => 6, 'h' => 4],
+        ['id' => $pericias->id, 'x' => 6, 'y' => 0, 'w' => 4, 'h' => 9],
+    ]);
+
+    $atributos->refresh();
+    expect($atributos->layout_x)->toBe(0);
+    expect($atributos->layout_largura)->toBe(6);
+    expect($atributos->layout_altura)->toBe(4);
+
+    $pericias->refresh();
+    expect($pericias->layout_x)->toBe(6);
+    expect($pericias->layout_largura)->toBe(4);
+    expect($pericias->layout_altura)->toBe(9); // mais alta (comprida) que larga
+});
+
+test('salvarLayoutModulos limita x/largura pra nunca ultrapassar as 12 colunas', function () {
+    [$criadorUser, $sistema, $atributos] = criarSistemaComModuloFicha();
+    $this->actingAs($criadorUser);
+
+    Livewire::test(LayoutFichaEditor::class, ['sistema' => $sistema])->call('salvarLayoutModulos', [
+        ['id' => $atributos->id, 'x' => 10, 'y' => 0, 'w' => 8, 'h' => 3], // 10+8=18, estoura 12
+    ]);
+
+    $atributos->refresh();
+    expect($atributos->layout_x)->toBe(10);
+    expect($atributos->layout_largura)->toBe(2); // truncado pra caber (12 - 10)
+});
+
+test('salvarLayoutModulos também atualiza módulo papel=catalogo, não só ficha', function () {
+    // usuário pediu (2026-09-28) pra poder alterar os OUTROS módulos
+    // também -- salvarLayoutModulos() deixou de filtrar por papel.
+    [$criadorUser, $sistema] = criarSistemaComModuloFicha();
+    $catalogo = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'magias', 'papel' => Modulo::PAPEL_CATALOGO, 'ativo' => true, 'layout_x' => 0, 'layout_y' => 0, 'layout_largura' => 12, 'layout_altura' => 3]);
+    $this->actingAs($criadorUser);
+
+    Livewire::test(LayoutFichaEditor::class, ['sistema' => $sistema])->call('salvarLayoutModulos', [
+        ['id' => $catalogo->id, 'x' => 6, 'y' => 6, 'w' => 6, 'h' => 6],
+    ]);
+
+    $catalogo->refresh();
+    expect($catalogo->layout_x)->toBe(6);
+    expect($catalogo->layout_y)->toBe(6);
+    expect($catalogo->layout_largura)->toBe(6);
+    expect($catalogo->layout_altura)->toBe(6);
+});
+
+test('salvarLayoutModulos ignora id de módulo de outro sistema, mesmo mandado no payload', function () {
+    [$criadorUser, $sistema] = criarSistemaComModuloFicha();
+    [, , $moduloDeOutroSistema] = criarSistemaComModuloFicha();
+    $this->actingAs($criadorUser);
+
+    Livewire::test(LayoutFichaEditor::class, ['sistema' => $sistema])->call('salvarLayoutModulos', [
+        ['id' => $moduloDeOutroSistema->id, 'x' => 9, 'y' => 9, 'w' => 9, 'h' => 9],
+    ]);
+
+    $moduloDeOutroSistema->refresh();
+    expect($moduloDeOutroSistema->layout_x)->toBe(0); // intocado
+});
+
 // ── ficha do jogador renderiza a partir de x/y/w/h ──────────────────────────
 
 test('ficha do jogador posiciona cada campo com grid-column/grid-row a partir da posição salva', function () {
@@ -314,6 +392,86 @@ test('ficha do jogador posiciona cada campo com grid-column/grid-row a partir da
     expect($html)->toContain('ficha-grid-livre grid grid-cols-12');
     expect($html)->toContain('grid-column: 1 / span 12'); // Nome do Personagem
     expect($html)->toContain('grid-column: 4 / span 3; grid-row: 2 / span 2'); // Força (x=3 -> coluna 4, y=1 -> linha 2)
+});
+
+test('ficha do jogador posiciona cada MÓDULO ficha com grid-column/grid-row a partir do layout salvo', function () {
+    // pedido do usuário (2026-09-28): "Perícias" do lado de "Atributos",
+    // mais estreita e mais alta -- isso só vira realidade na ficha de
+    // verdade se o módulo (não só o campo dentro dele) também respeitar
+    // layout_x/y/largura/altura.
+    [$criadorUser, $sistema, $atributos] = criarSistemaComModuloFicha();
+    $atributos->update(['layout_x' => 0, 'layout_y' => 0, 'layout_largura' => 8, 'layout_altura' => 3]);
+    Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Força', 'tipo' => Campo::TIPO_NUMERO, 'ordem' => 1]);
+    $pericias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'Perícias', 'papel' => Modulo::PAPEL_FICHA, 'ativo' => true, 'layout_x' => 8, 'layout_y' => 0, 'layout_largura' => 4, 'layout_altura' => 9]);
+    Campo::create(['modulo_id' => $pericias->id, 'nome' => 'Furtividade', 'tipo' => Campo::TIPO_TEXTO, 'ordem' => 1]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = Ficha::create(['jogador_id' => $jogadorUser->jogador->id, 'nome' => 'Herói', 'sistema_id' => $sistema->id]);
+    $this->actingAs($jogadorUser);
+
+    $html = Livewire::test(FichaEditor::class, ['ficha' => $ficha])->html();
+
+    expect($html)->toContain('grid-column: 1 / span 8; grid-row: 1 / span 3'); // Atributos
+    expect($html)->toContain('grid-column: 9 / span 4; grid-row: 1 / span 9'); // Perícias -- lado a lado, mais alta que larga
+});
+
+test('ficha do jogador posiciona também um módulo CATÁLOGO com grid-column/grid-row, ao lado de um ficha', function () {
+    // usuário pediu (2026-09-28) pra poder alterar os OUTROS módulos
+    // (catálogo) também -- na ficha de verdade isso só é honesto se o
+    // módulo catálogo respeitar layout_x/y/largura/altura igual ficha,
+    // podendo ficar lado a lado de um módulo de atributos.
+    [$criadorUser, $sistema, $atributos] = criarSistemaComModuloFicha();
+    $atributos->update(['layout_x' => 0, 'layout_y' => 0, 'layout_largura' => 6, 'layout_altura' => 3]);
+    Campo::create(['modulo_id' => $atributos->id, 'nome' => 'Força', 'tipo' => Campo::TIPO_NUMERO, 'ordem' => 1]);
+    $magias = Modulo::create(['sistema_id' => $sistema->id, 'nome' => 'magias', 'papel' => Modulo::PAPEL_CATALOGO, 'ativo' => true, 'layout_x' => 6, 'layout_y' => 0, 'layout_largura' => 6, 'layout_altura' => 5]);
+    ModuloConteudo::create(['modulo_id' => $magias->id, 'criador_id' => $criadorUser->criador->id, 'nome' => 'Bola de Fogo', 'visibilidade' => 'publico']);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = Ficha::create(['jogador_id' => $jogadorUser->jogador->id, 'nome' => 'Herói', 'sistema_id' => $sistema->id]);
+    $this->actingAs($jogadorUser);
+
+    $html = Livewire::test(FichaEditor::class, ['ficha' => $ficha])->html();
+
+    expect($html)->toContain('grid-column: 1 / span 6; grid-row: 1 / span 3'); // Atributos
+    expect($html)->toContain('grid-column: 7 / span 6; grid-row: 1 / span 5'); // magias -- lado a lado de Atributos
+    expect($html)->toContain('Bola de Fogo'); // catálogo continua 100% funcional, só a posição mudou
+});
+
+test('grid de MÓDULOS da ficha do jogador usa linha dinâmica, não trava em 70px', function () {
+    // bug real relatado pelo usuário: expandir o "ver tudo" de um item de
+    // catálogo escolhido crescia o conteúdo da caixa, mas a linha do grid
+    // (fixa em 70px) não acompanhava -- sem overflow nenhum, o conteúdo
+    // vazava visualmente por cima do que vinha depois, quebrando o layout
+    // da página. Fix: a linha do grid de MÓDULOS vira "minmax(70px,auto)"
+    // -- cresce se precisar, empurrando o que vem depois pra baixo em vez
+    // de sobrepor. Só o grid de MÓDULOS muda -- o de CAMPO (dentro de um
+    // módulo ficha) continua fixo em 70px, de propósito (não tem esse
+    // tipo de conteúdo expansível).
+    [, $sistema, $modulo] = criarSistemaComModuloFicha();
+    Campo::create(['modulo_id' => $modulo->id, 'nome' => 'Força', 'tipo' => Campo::TIPO_NUMERO, 'ordem' => 1]);
+
+    $jogadorUser = User::factory()->create();
+    $ficha = Ficha::create(['jogador_id' => $jogadorUser->jogador->id, 'nome' => 'Herói', 'sistema_id' => $sistema->id]);
+    $this->actingAs($jogadorUser);
+
+    $html = Livewire::test(FichaEditor::class, ['ficha' => $ficha])->html();
+
+    expect($html)->toContain('[grid-auto-rows:minmax(70px,auto)]'); // grid de módulos
+    expect($html)->toContain('auto-rows-[70px]'); // grid de campo (dentro do módulo) continua fixo
+});
+
+test('módulo ficha novo nasce embaixo dos que já existem no Layout da Ficha, sem sobrepor', function () {
+    [$criadorUser, $sistema, $atributos] = criarSistemaComModuloFicha();
+    $atributos->update(['layout_x' => 0, 'layout_y' => 0, 'layout_largura' => 12, 'layout_altura' => 5]);
+    $this->actingAs($criadorUser);
+
+    $this->post(route('criador.sistemas.modulos.store', $sistema), [
+        'nome' => 'Combate',
+        'papel' => Modulo::PAPEL_FICHA,
+    ]);
+
+    $combate = Modulo::where('sistema_id', $sistema->id)->where('nome', 'Combate')->first();
+    expect($combate->layout_y)->toBe(5); // embaixo de Atributos (y=0, altura=5), não sobreposto em y=0
 });
 
 // ── autorização da tela dedicada ─────────────────────────────────────────────

@@ -110,6 +110,16 @@
                             ])>
                             {{ $modulo->visivel_para_jogador ? 'Visível ao Jogador' : 'Só Mestre' }}
                         </button>
+
+                        <button type="button" wire:click="alternarSelecaoUnica({{ $modulo->id }})"
+                            title="O jogador só pode ter 1 item deste catálogo por vez (ex: Raça, Antecedente)"
+                            @class([
+                                'rounded-full border px-3 py-1 font-heading text-[.6rem] uppercase tracking-wider transition-colors',
+                                'border-lore/25 bg-lore/10 text-lore' => $modulo->selecao_unica,
+                                'border-white/10 bg-white/5 text-parchment/40' => ! $modulo->selecao_unica,
+                            ])>
+                            {{ $modulo->selecao_unica ? 'Escolha Única' : 'Vários Itens' }}
+                        </button>
                     @endif
 
                     <div class="flex items-center gap-1.5">

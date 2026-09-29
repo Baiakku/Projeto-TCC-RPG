@@ -31,10 +31,17 @@ class Modulo extends Model
     // Eloquent não relê o default do banco num create() que omite a coluna
     // (fica null em memória até um refresh) -- declarar aqui evita esse
     // gotcha pra quem criar um Modulo sem passar 'papel'/'visivel_para_
-    // jogador' explicitamente.
+    // jogador'/layout_* explicitamente. layout_y fica de fora -- quem cria
+    // (ModuloController::store()) sempre calcula e passa esse explicitamente,
+    // pra empilhar embaixo dos módulos ficha que já existem (senão todo
+    // módulo novo nasceria em y=0, sobrepondo os outros no Layout da Ficha).
     protected $attributes = [
         'papel' => self::PAPEL_CATALOGO,
         'visivel_para_jogador' => true,
+        'selecao_unica' => false,
+        'layout_x' => 0,
+        'layout_largura' => 12,
+        'layout_altura' => 3,
     ];
 
     protected $fillable = [
@@ -45,8 +52,13 @@ class Modulo extends Model
         'papel_catalogo',
         'ativo',
         'visivel_para_jogador',
+        'selecao_unica',
         'ordenar_conteudo_por_campo_id',
         'config_json',
+        'layout_x',
+        'layout_y',
+        'layout_largura',
+        'layout_altura',
     ];
 
     protected function casts(): array
@@ -54,7 +66,12 @@ class Modulo extends Model
         return [
             'ativo'                => 'boolean',
             'visivel_para_jogador' => 'boolean',
+            'selecao_unica'        => 'boolean',
             'config_json'          => 'array',
+            'layout_x'             => 'integer',
+            'layout_y'             => 'integer',
+            'layout_largura'       => 'integer',
+            'layout_altura'        => 'integer',
         ];
     }
 

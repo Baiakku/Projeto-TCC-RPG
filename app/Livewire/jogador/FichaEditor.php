@@ -366,6 +366,15 @@ class FichaEditor extends Component
         $modulo = $this->ficha->sistema->modulos()->where('papel', Modulo::PAPEL_CATALOGO)->findOrFail($moduloId);
         $conteudo = $modulo->conteudos()->whereIn('visibilidade', $this->visibilidadesPermitidas())->findOrFail($conteudoId);
 
+        // "escolha única" (ex: Raça, Antecedente) -- a tela já esconde o
+        // seletor quando já tem 1 item deste módulo (ver ficha-editor.
+        // blade.php), mas quem garante de verdade é aqui: sem isso, um
+        // wire:click reenviado (ou devtools) ainda conseguiria acumular
+        // mais de um item num módulo marcado como único.
+        if ($modulo->selecao_unica && $this->ficha->conteudos()->where('modulo_id', $modulo->id)->exists()) {
+            return;
+        }
+
         if (! $this->ficha->conteudos()->where('modulo_conteudo_id', $conteudo->id)->exists()) {
             $faltando = $conteudo->prerequisitosNaoAtendidosPor($this->ficha);
 
