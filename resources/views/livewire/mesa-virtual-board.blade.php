@@ -2305,6 +2305,20 @@
                         {{ mb_strtoupper(mb_substr($token->nome, 0, 2)) }}
                     @endunless
 
+                    @if ($token->condicoes->isNotEmpty())
+                        {{-- faixa de bolinhas na base do círculo -- fica
+                             DENTRO do token (overflow-hidden do pai já
+                             recorta), sem precisar repetir a conta de
+                             zoom/pan de estiloToken() pra posicionar algo
+                             por fora dele. --}}
+                        <div class="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-center gap-0.5 bg-black/50 py-0.5"
+                            title="{{ $token->condicoes->pluck('nome')->implode(', ') }}">
+                            @foreach ($token->condicoes->take(4) as $condicao)
+                                <span class="h-1 w-1 rounded-full bg-ember"></span>
+                            @endforeach
+                        </div>
+                    @endif
+
                     @if ($papel === 'mestre')
                         <button type="button" @mousedown.stop wire:click.stop="removerToken({{ $token->id }})"
                             wire:confirm="Excluir esse token?"
@@ -2720,6 +2734,22 @@
                         @enderror
                         <p class="mt-1 text-[.72rem] italic text-parchment/30">Sem imagem, o token mostra as iniciais do nome numa bolinha colorida.</p>
                     </div>
+
+                    @if ($condicoesDisponiveis->isNotEmpty())
+                        <div class="border-t border-white/10 pt-3">
+                            <span class="mb-2 block font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Condições</span>
+                            <div class="flex flex-wrap gap-1.5">
+                                @foreach ($condicoesDisponiveis as $condicao)
+                                    @php $ligada = $tokenSelecionado->condicoes->contains('id', $condicao->id); @endphp
+                                    <button type="button" wire:click="alternarCondicaoToken({{ $condicao->id }})"
+                                        title="{{ $condicao->descricao }}"
+                                        class="rounded-full border px-2.5 py-1 text-[.72rem] transition-colors {{ $ligada ? 'border-ember/60 bg-ember/15 text-ember' : 'border-white/15 text-parchment/45 hover:border-white/30' }}">
+                                        {{ $condicao->nome }}
+                                    </button>
+                                @endforeach
+                            </div>
+                        </div>
+                    @endif
 
                     @if ($tokenSelecionado->ehCriatura())
                         @php $campos = $tokenSelecionado->moduloConteudo?->modulo?->campos ?? collect(); @endphp

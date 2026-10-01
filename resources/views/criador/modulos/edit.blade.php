@@ -62,6 +62,7 @@
                     <option value="" class="bg-ink" {{ old('papel_catalogo', $modulo->papel_catalogo) === null ? 'selected' : '' }}>Genérico</option>
                     <option value="classe" class="bg-ink" {{ old('papel_catalogo', $modulo->papel_catalogo) === 'classe' ? 'selected' : '' }}>Classe (concede nível)</option>
                     <option value="raca" class="bg-ink" {{ old('papel_catalogo', $modulo->papel_catalogo) === 'raca' ? 'selected' : '' }}>Raça / Linhagem</option>
+                    <option value="condicao" class="bg-ink" {{ old('papel_catalogo', $modulo->papel_catalogo) === 'condicao' ? 'selected' : '' }}>Condições (pode ser ligada num token da Mesa Virtual)</option>
                 </select>
             </div>
 

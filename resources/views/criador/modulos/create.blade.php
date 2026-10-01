@@ -101,6 +101,7 @@
                     <option value="" class="bg-ink" {{ old('papel_catalogo') === null ? 'selected' : '' }}>Genérico (magias, itens, talentos...)</option>
                     <option value="classe" class="bg-ink" {{ old('papel_catalogo') === 'classe' ? 'selected' : '' }}>Classe (concede nível ao personagem)</option>
                     <option value="raca" class="bg-ink" {{ old('papel_catalogo') === 'raca' ? 'selected' : '' }}>Raça / Linhagem</option>
+                    <option value="condicao" class="bg-ink" {{ old('papel_catalogo') === 'condicao' ? 'selected' : '' }}>Condições (pode ser ligada num token da Mesa Virtual)</option>
                 </select>
                 <p class="mt-2 text-[.8rem] italic text-parchment/30">
                     Marcar "Classe"/"Raça" identifica esse módulo pra ficha (nível do personagem, etc.)

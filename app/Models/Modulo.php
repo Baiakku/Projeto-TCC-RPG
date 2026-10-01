@@ -27,6 +27,7 @@ class Modulo extends Model
     // catálogo genérico (magias, itens, talentos...).
     const PAPEL_CATALOGO_CLASSE = 'classe';
     const PAPEL_CATALOGO_RACA   = 'raca';
+    const PAPEL_CATALOGO_CONDICAO = 'condicao';
 
     // Eloquent não relê o default do banco num create() que omite a coluna
     // (fica null em memória até um refresh) -- declarar aqui evita esse
@@ -134,6 +135,21 @@ class Modulo extends Model
     {
         return $this->papel_catalogo === self::PAPEL_CATALOGO_RACA
             || ($this->papel_catalogo === null && $this->nome === 'racas');
+    }
+
+    /**
+     * Mesmo mecanismo de ehClasse()/ehRaca() (marcação explícita vence;
+     * sem marcação, cai pro nome "condicoes" -- convenção já usada pelos
+     * seeders de D&D/Krigers/Tormenta desde antes desta marcação existir,
+     * por isso o fallback funciona sem precisar de backfill). Usado por
+     * App\Livewire\MesaVirtualBoard pra achar qual módulo do sistema lista
+     * as condições que podem ser "ligadas" num token (ver
+     * docs/decisoes-estruturais.md).
+     */
+    public function ehCondicao(): bool
+    {
+        return $this->papel_catalogo === self::PAPEL_CATALOGO_CONDICAO
+            || ($this->papel_catalogo === null && $this->nome === 'condicoes');
     }
 
     /**

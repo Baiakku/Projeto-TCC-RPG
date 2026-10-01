@@ -876,6 +876,30 @@ class MesaVirtualBoard extends Component
         }
     }
 
+    /**
+     * Liga ou desliga uma condição (Envenenado, Atordoado...) num token --
+     * mesma régua de autorização de enviarImagemToken() (mestre OU o
+     * jogador que controla aquele token especificamente, nunca um item
+     * qualquer do catálogo fora do sistema desta campanha).
+     */
+    public function alternarCondicaoToken(int $conteudoId): void
+    {
+        abort_unless($this->tokenSelecionadoId, 422);
+
+        $mesa = $this->mesa();
+        $token = MesaToken::where('mesa_id', $mesa->id)->findOrFail($this->tokenSelecionadoId);
+
+        abort_unless($token->podeSerMovidoPor(Auth::user()), 403);
+
+        $sistema = $this->sessao->campanha->sistema;
+        $conteudo = ModuloConteudo::whereHas('modulo', fn ($q) => $q->where('sistema_id', $sistema->id))
+            ->findOrFail($conteudoId);
+
+        abort_unless($conteudo->modulo->ehCondicao(), 422);
+
+        $token->condicoes()->toggle($conteudo->id);
+    }
+
     // ── névoa de guerra (fog of war) ─────────────────────────────────────────
 
     public function iniciarEdicaoFog(): void
@@ -1849,7 +1873,21 @@ class MesaVirtualBoard extends Component
     public function render()
     {
         $mesa = $this->mesa();
-        $tokens = $mesa->tokens()->with(['controladoPor.user:id,name', 'moduloConteudo.modulo.campos', 'ficha.jogador.user:id,name'])->get();
+        $tokens = $mesa->tokens()->with(['controladoPor.user:id,name', 'moduloConteudo.modulo.campos', 'ficha.jogador.user:id,name', 'condicoes'])->get();
+
+        // módulo "condições" do sistema desta campanha (Modulo::ehCondicao()),
+        // se existir -- usado pra montar o checklist de condições no painel
+        // do token (qualquer tipo: livre, criatura ou personagem, ver
+        // docs/decisoes-estruturais.md). Não é exclusivo de mestre: o
+        // jogador também pode ligar/desligar condição no PRÓPRIO token
+        // (ver alternarCondicaoToken(), mesma régua de podeSerMovidoPor()).
+        $condicoesDisponiveis = $this->sessao->campanha->sistema->conteudos()
+            ->whereHas('modulo', fn ($q) => $q->where('papel', Modulo::PAPEL_CATALOGO))
+            ->with('modulo')
+            ->get()
+            ->filter(fn (ModuloConteudo $c) => $c->modulo->ehCondicao())
+            ->sortBy('nome')
+            ->values();
 
         // rolagens ocultas (ver rolarDados()) só aparecem pra quem está
         // logado como mestre nessa sessão -- jogador nunca recebe a linha,
@@ -2054,6 +2092,7 @@ class MesaVirtualBoard extends Component
             'fichasDisponiveis' => $this->papel === 'mestre' ? $this->fichasDisponiveis() : collect(),
             'tokenSelecionado' => $tokenSelecionado,
             'dadosFichaToken' => $dadosFichaToken,
+            'condicoesDisponiveis' => $condicoesDisponiveis,
             'mensagens' => $mensagens,
             'ordemIniciativa' => $mesa->ordemIniciativa(),
             'fogRevelado' => $fogRevelado,

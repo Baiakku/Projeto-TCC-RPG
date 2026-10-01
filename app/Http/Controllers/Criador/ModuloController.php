@@ -38,7 +38,7 @@ class ModuloController extends Controller
         $validated = $request->validate([
             'nome'  => ['required', 'string', 'min:2', 'max:80'],
             'papel' => ['required', 'in:catalogo,ficha'],
-            'papel_catalogo' => ['nullable', 'in:classe,raca', 'prohibited_unless:papel,catalogo'],
+            'papel_catalogo' => ['nullable', 'in:classe,raca,condicao', 'prohibited_unless:papel,catalogo'],
         ], [
             'nome.required' => 'O nome do módulo é obrigatório.',
             'nome.min'      => 'O nome deve ter pelo menos 2 caracteres.',
@@ -86,7 +86,7 @@ class ModuloController extends Controller
         $validated = $request->validate([
             'nome'  => ['required', 'string', 'min:2', 'max:80'],
             'papel' => ['required', 'in:catalogo,ficha'],
-            'papel_catalogo' => ['nullable', 'in:classe,raca', 'prohibited_unless:papel,catalogo'],
+            'papel_catalogo' => ['nullable', 'in:classe,raca,condicao', 'prohibited_unless:papel,catalogo'],
             'ativo' => ['boolean'],
             'visivel_para_jogador' => ['boolean'],
             'selecao_unica' => ['boolean'],

@@ -924,6 +924,110 @@ test('excluir token com imagem também apaga o arquivo do disco', function () {
     expect(App\Models\MesaToken::find($token->id))->toBeNull();
 });
 
+// ── condições ligadas num token ──────────────────────────────────────────────
+
+function criarCondicaoNoCatalogo(Sistema $sistema, string $nome = 'Envenenado'): ModuloConteudo
+{
+    $modulo = Modulo::firstOrCreate(
+        ['sistema_id' => $sistema->id, 'nome' => 'condicoes'],
+        ['papel' => Modulo::PAPEL_CATALOGO]
+    );
+
+    return ModuloConteudo::create([
+        'modulo_id' => $modulo->id,
+        'criador_id' => $sistema->criador_id,
+        'nome' => $nome,
+        'descricao' => 'Desvantagem em ataques.',
+        'visibilidade' => ModuloConteudo::VISIBILIDADE_PUBLICO,
+        'data_json' => [],
+    ]);
+}
+
+test('mestre liga e desliga uma condicao num token', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $condicao = criarCondicaoNoCatalogo($campanha->sistema);
+    $this->actingAs($mestreUser);
+
+    $mesa = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre']);
+    $mesa->set('novoTokenNome', 'Goblin')->call('criarToken', 0, 0);
+    $token = $sessao->fresh()->mesa->tokens()->first();
+    $mesa->call('abrirToken', $token->id);
+
+    $mesa->call('alternarCondicaoToken', $condicao->id);
+    expect($token->fresh()->condicoes->pluck('id')->all())->toBe([$condicao->id]);
+
+    $mesa->call('alternarCondicaoToken', $condicao->id);
+    expect($token->fresh()->condicoes)->toHaveCount(0);
+});
+
+test('jogador liga condicao no proprio token', function () {
+    [, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $condicao = criarCondicaoNoCatalogo($campanha->sistema);
+
+    $mesa = $sessao->mesa()->create(['nome' => 'M1']);
+    $meuToken = $mesa->tokens()->create(['nome' => 'Herói', 'controlado_por_jogador_id' => $jogadorUser->jogador->id]);
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('abrirToken', $meuToken->id)
+        ->call('alternarCondicaoToken', $condicao->id);
+
+    expect($meuToken->fresh()->condicoes)->toHaveCount(1);
+});
+
+test('jogador nao consegue ligar condicao no token de outro mesmo forcando tokenSelecionadoId', function () {
+    [, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $condicao = criarCondicaoNoCatalogo($campanha->sistema);
+
+    $mesa = $sessao->mesa()->create(['nome' => 'M1']);
+    $tokenDoMestre = $mesa->tokens()->create(['nome' => 'NPC']);
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->set('tokenSelecionadoId', $tokenDoMestre->id)
+        ->call('alternarCondicaoToken', $condicao->id)
+        ->assertForbidden();
+
+    expect($tokenDoMestre->fresh()->condicoes)->toHaveCount(0);
+});
+
+test('alternar condicao de outro sistema retorna 404', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+
+    $outroCriador = User::factory()->create();
+    $outroSistema = Sistema::create(['criador_id' => $outroCriador->criador->id, 'nome' => 'Outro', 'publico' => true]);
+    $condicaoDeFora = criarCondicaoNoCatalogo($outroSistema);
+
+    $mesa = $sessao->mesa()->create(['nome' => 'M1']);
+    $token = $mesa->tokens()->create(['nome' => 'NPC']);
+
+    $this->actingAs($mestreUser);
+    $componente = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('abrirToken', $token->id);
+
+    expect(fn () => $componente->call('alternarCondicaoToken', $condicaoDeFora->id))
+        ->toThrow(\Illuminate\Database\Eloquent\ModelNotFoundException::class);
+});
+
+test('alternar um item de catalogo que nao e condicao retorna 422', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    [$goblin] = criarCriaturaNoCatalogo($campanha->sistema);
+
+    $mesa = $sessao->mesa()->create(['nome' => 'M1']);
+    $token = $mesa->tokens()->create(['nome' => 'NPC']);
+
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('abrirToken', $token->id)
+        ->call('alternarCondicaoToken', $goblin->id)
+        ->assertStatus(422);
+});
+
 test('mestre e jogador mandam mensagem no chat da sessão', function () {
     [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
     $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);

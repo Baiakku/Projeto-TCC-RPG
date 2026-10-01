@@ -57,6 +57,18 @@ class MesaToken extends Model
     }
 
     /**
+     * Condições (Envenenado, Atordoado...) ligadas a este token -- itens de
+     * verdade do módulo Modulo::ehCondicao() do sistema da campanha, nunca
+     * uma cópia (diferente de atributos_json de um token "criatura");
+     * remover a condição do catálogo também some ela de qualquer token que
+     * a tinha, via cascadeOnDelete da FK. Ver docs/decisoes-estruturais.md.
+     */
+    public function condicoes()
+    {
+        return $this->belongsToMany(ModuloConteudo::class, 'mesa_token_condicoes', 'mesa_token_id', 'modulo_conteudo_id');
+    }
+
+    /**
      * Token "criatura" referencia um item do catálogo -- atributos_json é a
      * cópia editável desse token, independente do item original.
      */
