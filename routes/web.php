@@ -88,6 +88,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::resource('personagens', FichaController::class)
             ->except(['show', 'update'])
             ->parameters(['personagens' => 'ficha']);
+        Route::get('personagens/{ficha}/pdf', [FichaController::class, 'pdf'])->name('personagens.pdf');
     });
 
     // ── Criador ──────────────────────────────────────────────────────────────

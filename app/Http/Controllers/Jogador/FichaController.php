@@ -3,11 +3,16 @@
 namespace App\Http\Controllers\Jogador;
 
 use App\Http\Controllers\Controller;
+use App\Models\Campo;
 use App\Models\CampanhaJogador;
 use App\Models\Ficha;
+use App\Models\Modulo;
+use App\Models\ModuloConteudo;
 use App\Models\Sistema;
+use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
 
 /**
  * CRUD "de metadado" da ficha (nome, qual sistema, excluir) -- o preenchimento
@@ -142,6 +147,85 @@ class FichaController extends Controller
         $this->autorizar($ficha);
 
         return view('jogador.personagens.edit', compact('ficha'));
+    }
+
+    /**
+     * PDF pra impressão/mesa física -- layout simples e linear (tabela
+     * campo/valor por módulo), de propósito DIFERENTE do grid livre do
+     * editor visual: dompdf não lida bem com CSS Grid/flexbox moderno, e
+     * uma ficha impressa deve priorizar legibilidade, não replicar pixel
+     * a pixel o posicionamento arrastável da tela (ver
+     * docs/decisoes-estruturais.md).
+     */
+    public function pdf(Ficha $ficha)
+    {
+        $this->autorizar($ficha);
+
+        $ficha->load(['sistema', 'campos']);
+        $modulosFicha = $ficha->modulosFicha();
+        $formula = $ficha->valoresFormula();
+
+        $valoresPorCampo = [];
+        foreach ($modulosFicha->flatMap(fn (Modulo $m) => $m->campos) as $campo) {
+            $valoresPorCampo[$campo->id] = $this->formatarValorParaPdf($ficha, $campo, $formula);
+        }
+
+        $modulosCatalogo = $ficha->sistema->modulos()
+            ->where('papel', Modulo::PAPEL_CATALOGO)
+            ->where('ativo', true)
+            ->where('visivel_para_jogador', true)
+            ->orderBy('ordem')
+            ->with('campos')
+            ->get();
+
+        $conteudosEscolhidosPorModulo = $ficha->conteudos()
+            ->with(['modulo.campos', 'modulo.ordenarConteudoPorCampo'])
+            ->get()
+            ->groupBy('modulo_id')
+            ->map(fn ($grupo) => $grupo->first()->modulo->ordenarConteudos($grupo));
+
+        $pdf = Pdf::loadView('jogador.personagens.pdf', [
+            'ficha' => $ficha,
+            'modulosFicha' => $modulosFicha,
+            'valores' => $valoresPorCampo,
+            'modulosCatalogo' => $modulosCatalogo,
+            'conteudosEscolhidosPorModulo' => $conteudosEscolhidosPorModulo,
+        ]);
+
+        return $pdf->download(Str::slug($ficha->nome, '-').'.pdf');
+    }
+
+    private function formatarValorParaPdf(Ficha $ficha, Campo $campo, array $formula): string
+    {
+        if ($campo->tipo === Campo::TIPO_DADO) {
+            return $ficha->valorBrutoCampo($campo) ?: '—';
+        }
+
+        if ($campo->tipo === Campo::TIPO_NUMERO) {
+            $maximo = $ficha->maximoEfetivo($campo, $formula);
+
+            if ($campo->rastreia_atual) {
+                $atual = $ficha->campos->firstWhere('campo_id', $campo->id)->valor_atual ?? null;
+
+                return ($atual ?? $maximo ?? '—').' / '.($maximo ?? '—');
+            }
+
+            return $maximo !== null ? (string) $maximo : '—';
+        }
+
+        $bruto = $ficha->valorBrutoCampo($campo);
+
+        if ($campo->tipo === Campo::TIPO_BOOLEANO) {
+            return $bruto === '1' ? 'Sim' : 'Não';
+        }
+
+        if ($campo->tipo === Campo::TIPO_REFERENCIA) {
+            $ids = $campo->multiplo ? (json_decode($bruto ?? '[]', true) ?: []) : array_filter([$bruto]);
+
+            return ModuloConteudo::whereIn('id', $ids)->pluck('nome')->implode(', ') ?: '—';
+        }
+
+        return ($bruto === null || $bruto === '') ? '—' : $bruto;
     }
 
     public function destroy(Ficha $ficha)

@@ -60,9 +60,15 @@
             @endif
         </div>
 
-        <span class="rounded-full border border-accent/20 bg-accent/10 px-3 py-1 font-heading text-[.62rem] uppercase tracking-wider text-accent/80">
-            {{ $ficha->sistema->nome }}
-        </span>
+        <div class="flex items-center gap-2">
+            <a href="{{ route('jogador.personagens.pdf', $ficha) }}"
+               class="rounded border border-white/15 px-3 py-1.5 font-heading text-[.62rem] uppercase tracking-wider text-parchment/50 no-underline transition-colors hover:text-parchment">
+                PDF ↓
+            </a>
+            <span class="rounded-full border border-accent/20 bg-accent/10 px-3 py-1 font-heading text-[.62rem] uppercase tracking-wider text-accent/80">
+                {{ $ficha->sistema->nome }}
+            </span>
+        </div>
     </div>
 
     @if ($modulosFicha->isEmpty() && $modulosCatalogo->isEmpty())
