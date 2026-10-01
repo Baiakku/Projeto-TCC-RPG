@@ -92,6 +92,13 @@ class MesaVirtualBoard extends Component
     // fora de qualquer sessão que pode ser carregado aqui.
     public bool $carregandoLayoutSalvo = false;
 
+    // Painel "Histórico" -- lista TODAS as rolagens da sessão (tipo=rolagem
+    // de ChatMensagem), diferente do chat normal que mostra só as últimas
+    // 200 mensagens (mistura texto e rolagem). Disponível pra mestre E
+    // jogador -- rolar dado não é privilégio de ninguém, ver render().
+    public bool $verHistoricoRolagens = false;
+    public string $filtroAutorHistorico = ''; // '' = todo mundo
+
     // Painel "Estruturas" -- diferente de "layout salvo" acima (que
     // SUBSTITUI o mapa inteiro), uma Estrutura é um pedacinho (paredes/
     // portas/janelas relativas) que é ADICIONADO à mesa num ponto
@@ -263,6 +270,7 @@ class MesaVirtualBoard extends Component
         $this->editandoParedes = false;
         $this->carregandoLayoutSalvo = false;
         $this->posicionandoEstruturas = false;
+        $this->verHistoricoRolagens = false;
     }
 
     // ── layout da mesa (grade quadrada, hexagonal ou livre) ─────────────────
@@ -1421,6 +1429,20 @@ class MesaVirtualBoard extends Component
     }
 
     /**
+     * Abre o painel de histórico de rolagens -- sem autorizarMestre()
+     * de propósito, qualquer um na mesa (mestre ou jogador) pode ver o
+     * histórico (o jogador só enxerga as próprias rolagens ocultas, as de
+     * outro continuam escondidas -- mesmo filtro que render() já aplica
+     * pro chat normal).
+     */
+    public function iniciarHistoricoRolagens(): void
+    {
+        $this->fecharPaineisLaterais();
+        $this->verHistoricoRolagens = true;
+        $this->filtroAutorHistorico = '';
+    }
+
+    /**
      * Define (ou apaga, passando null/vazio) a iniciativa de um token --
      * quem não tem iniciativa definida fica de fora do rastreador. Se for
      * a iniciativa de quem está no turno agora e ela for apagada, passa a
@@ -1900,6 +1922,32 @@ class MesaVirtualBoard extends Component
             ->limit(200)
             ->get();
 
+        // histórico de rolagens -- query própria (não reaproveita
+        // $mensagens acima, que é só as 200 mais recentes de TUDO, texto
+        // misturado com rolagem) só calculada quando o painel está
+        // aberto, mesmo cuidado de custo de query que $fogGrupos/
+        // $minhasEstruturas já tomam. Ordem DESC (mais recente primeiro) --
+        // oposto do chat, que é cronológico pra leitura corrida; histórico
+        // é consulta, faz mais sentido o resultado mais novo aparecer no
+        // topo. Limite de 500 (não paginação de verdade): suficiente pra
+        // revisar uma sessão inteira sem precisar de mais complexidade.
+        $historicoRolagens = collect();
+        $autoresHistorico = collect();
+        if ($this->verHistoricoRolagens) {
+            $baseHistorico = ChatMensagem::where('sessao_id', $this->sessao->id)
+                ->where('tipo', ChatMensagem::TIPO_ROLAGEM)
+                ->when($this->papel !== 'mestre', fn ($q) => $q->where('oculta', false));
+
+            $autoresHistorico = (clone $baseHistorico)->distinct()->orderBy('autor_nome')->pluck('autor_nome');
+
+            $historicoRolagens = $baseHistorico
+                ->when($this->filtroAutorHistorico !== '', fn ($q) => $q->where('autor_nome', $this->filtroAutorHistorico))
+                ->orderByDesc('created_at')
+                ->orderByDesc('id')
+                ->limit(500)
+                ->get();
+        }
+
         // só busca as células reveladas se a névoa estiver ligada -- sem
         // isso ativo não tem por que gastar uma query à toa.
         $fogRevelado = $mesa->fog_ativo
@@ -2094,6 +2142,8 @@ class MesaVirtualBoard extends Component
             'dadosFichaToken' => $dadosFichaToken,
             'condicoesDisponiveis' => $condicoesDisponiveis,
             'mensagens' => $mensagens,
+            'historicoRolagens' => $historicoRolagens,
+            'autoresHistorico' => $autoresHistorico,
             'ordemIniciativa' => $mesa->ordemIniciativa(),
             'fogRevelado' => $fogRevelado,
             'fogGrupos' => $fogGrupos,

@@ -1430,6 +1430,14 @@
                 Desenhar
             </button>
 
+            {{-- Histórico de rolagens -- fora da divisão por papel (igual
+                 Régua/Desenhar acima), mestre e jogador rolam dado e os
+                 dois podem querer rever. --}}
+            <button type="button" wire:click="iniciarHistoricoRolagens"
+                class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors hover:border-white/20 hover:text-parchment/80 {{ $verHistoricoRolagens ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50' }}">
+                🎲 Histórico
+            </button>
+
             @if ($papel === 'mestre')
                 <button type="button" wire:click="iniciarEdicaoLayout"
                     class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
@@ -1770,6 +1778,48 @@
                 @endif
                 <p class="text-[.72rem] italic text-parchment/30">Defina a iniciativa de cada personagem/inimigo acima e inicie o combate. Dá pra ajustar os valores a qualquer momento, mesmo com o combate já rolando.</p>
             </div>
+        </div>
+    @endif
+
+    @if ($verHistoricoRolagens)
+        <div class="mb-4 flex flex-col gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+            <div class="flex items-center justify-between gap-3">
+                <h2 class="font-heading text-[.8rem] uppercase tracking-wider text-parchment/70">Histórico de Rolagens</h2>
+                <button type="button" wire:click="$set('verHistoricoRolagens', false)" class="text-parchment/40 hover:text-parchment">
+                    <svg class="h-4 w-4" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+                </button>
+            </div>
+
+            @if ($autoresHistorico->count() > 1)
+                <select wire:model.live="filtroAutorHistorico"
+                    class="w-fit rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.8rem] text-parchment focus:border-accent/50 focus:outline-none">
+                    <option value="" class="bg-ink">Todo mundo</option>
+                    @foreach ($autoresHistorico as $autor)
+                        <option value="{{ $autor }}" class="bg-ink">{{ $autor }}</option>
+                    @endforeach
+                </select>
+            @endif
+
+            @if ($historicoRolagens->isEmpty())
+                <p class="text-[.8rem] italic text-parchment/30">Nenhuma rolagem ainda{{ $filtroAutorHistorico !== '' ? " de {$filtroAutorHistorico}" : '' }}.</p>
+            @else
+                <div class="flex max-h-96 flex-col gap-1.5 overflow-y-auto">
+                    @foreach ($historicoRolagens as $rolagem)
+                        <div wire:key="historico-{{ $rolagem->id }}" class="flex items-start justify-between gap-3 rounded border border-white/10 bg-white/[.03] px-3 py-1.5 text-[.82rem]">
+                            <div class="min-w-0">
+                                <span class="font-heading text-[.68rem] uppercase tracking-wider {{ $rolagem->autor_tipo === 'mestre' ? 'text-ember' : 'text-accent' }}">
+                                    {{ $rolagem->autor_nome }}
+                                </span>
+                                <span class="italic {{ $rolagem->oculta ? 'text-ember/70' : 'text-parchment/70' }}">🎲 {{ $rolagem->texto }}</span>
+                                @if ($rolagem->oculta)
+                                    <span title="Visível só pra você" class="ml-1 rounded-full border border-ember/30 px-1.5 py-0.5 font-heading text-[.55rem] uppercase tracking-wider text-ember/70">🔒 oculto</span>
+                                @endif
+                            </div>
+                            <span class="shrink-0 text-[.72rem] text-parchment/30">{{ $rolagem->created_at->format('d/m H:i') }}</span>
+                        </div>
+                    @endforeach
+                </div>
+            @endif
         </div>
     @endif
 

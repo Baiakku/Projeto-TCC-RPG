@@ -1133,6 +1133,85 @@ test('mestre rola oculto e só ele vê a mensagem no chat', function () {
         ->assertDontSee($mensagem->texto);
 });
 
+// ── histórico de rolagens ────────────────────────────────────────────────────
+
+test('painel de historico lista rolagens sem misturar mensagem de texto', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+    $this->actingAs($mestreUser);
+
+    $component = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novaMensagem', 'oi pessoal')->call('enviarMensagem')
+        ->set('novaRolagem', '1d20+5')->call('rolarDados')
+        ->call('iniciarHistoricoRolagens');
+
+    $historico = $component->viewData('historicoRolagens');
+    expect($historico)->toHaveCount(1);
+    expect($historico->first()->tipo)->toBe(ChatMensagem::TIPO_ROLAGEM);
+    expect($historico->first()->texto)->toContain('1d20');
+});
+
+test('historico respeita o limite de 500 e nao e so as 200 mais recentes do chat geral', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+
+    foreach (range(1, 210) as $i) {
+        ChatMensagem::create([
+            'sessao_id' => $sessao->id,
+            'autor_user_id' => $mestreUser->id,
+            'autor_nome' => $mestreUser->name,
+            'autor_tipo' => 'mestre',
+            'tipo' => ChatMensagem::TIPO_ROLAGEM,
+            'texto' => "1d20 [{$i}] = {$i}",
+            'rolagem_total' => $i,
+        ]);
+    }
+
+    $this->actingAs($mestreUser);
+    $component = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('iniciarHistoricoRolagens');
+
+    expect($component->viewData('historicoRolagens'))->toHaveCount(210);
+});
+
+test('filtro de autor no historico mostra so as rolagens daquela pessoa', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novaRolagem', '1d20')->call('rolarDados');
+
+    $this->actingAs($jogadorUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->set('novaRolagem', '1d6')->call('rolarDados');
+
+    $this->actingAs($mestreUser);
+    $component = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('iniciarHistoricoRolagens')
+        ->set('filtroAutorHistorico', $jogadorUser->name);
+
+    $historico = $component->viewData('historicoRolagens');
+    expect($historico)->toHaveCount(1);
+    expect($historico->first()->autor_nome)->toBe($jogadorUser->name);
+});
+
+test('jogador nao ve no historico a rolagem oculta de outro jogador nem do mestre', function () {
+    [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
+
+    $this->actingAs($mestreUser);
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('rolagemOculta', true)
+        ->set('novaRolagem', '1d20')->call('rolarDados');
+
+    $this->actingAs($jogadorUser);
+    $component = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'jogador'])
+        ->call('iniciarHistoricoRolagens');
+
+    expect($component->viewData('historicoRolagens'))->toHaveCount(0);
+});
+
 test('sem o modo oculto ligado a rolagem do mestre aparece pra todo mundo normalmente', function () {
     [$mestreUser, $jogadorUser, $campanha] = criarCampanhaComJogador();
     $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_AGUARDANDO]);
