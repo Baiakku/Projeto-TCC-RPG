@@ -5885,3 +5885,173 @@ seções (Antecedentes, Classes, Caminhos, Habilidades) certinhas,
 "Itens"/"Magias" ficaram de fora por não terem nada escolhido; cliquei
 pra expandir "Predador" (Caminhos) e a descrição completa + o campo
 "Classe: Caçador" (referência resolvida) apareceram corretamente.
+
+---
+
+## 2026-10-01 -- Cinco funcionalidades que estavam na lista de "o que falta" (foto, condições, JSON, PDF, histórico)
+
+Depois de escrever `docs/explicacao-tecnica-tcc.md` (documento de apoio
+pra explicação técnica do TCC) com uma seção "Limitações atuais e
+possíveis extensões futuras", o usuário pediu pra implementar as 5 de
+uma vez: **"Adicione a opção de colocar foto do personagem, pode
+adicionar condições/algo para ligar na mesa, exporatar e importar json
+tbm, exportar ficha em pdf e o historico de rolagens"**.
+
+### 1. Foto do personagem
+
+`fichas` ganhou coluna `imagem` (nullable, mesmo padrão de
+`MesaToken.imagem` -- caminho no disco `public`, não um BLOB).
+`App\Livewire\Jogador\FichaEditor` ganhou `WithFileUploads` +
+`enviarImagemFicha()`/`removerImagemFicha()`, copiados quase
+literalmente de `MesaVirtualBoard::enviarImagemToken()`/
+`removerImagemToken()` (mesmo cuidado de apagar o arquivo antigo do
+disco antes de trocar, pra não acumular órfão). UI: um avatar
+circular no cabeçalho da ficha que abre um popover de upload ao
+clicar (Alpine, `x-data="{ editandoFoto: false }"`).
+
+**Token "personagem" nasce com a foto da ficha, se ela tiver uma** --
+`MesaVirtualBoard::criarToken()` (tipo "jogador") e
+`adicionarMeuToken()` agora passam `'imagem' => $vinculo->ficha->imagem`
+na criação. É só o PONTO DE PARTIDA: a imagem do token continua sendo
+uma cópia independente, editável depois sem afetar a ficha (mesmo
+desacoplamento que `atributos_json` de um token "criatura" já tinha
+em relação ao catálogo).
+
+### 2. Condições ligadas a um token da Mesa Virtual
+
+Novo `Modulo::PAPEL_CATALOGO_CONDICAO = 'condicao'` +
+`Modulo::ehCondicao()`, exatamente no molde de `ehClasse()`/`ehRaca()`:
+marcação explícita vence, sem marcação cai pro nome `"condicoes"` --
+convenção que os seeders de D&D/Krigers/Tormenta já usavam antes
+desta marcação existir, então o fallback funciona nos sistemas
+seedados sem precisar de backfill.
+
+Nova tabela pivot `mesa_token_condicoes` (`mesa_token_id`,
+`modulo_conteudo_id`, `unique` no par) -- um token (livre, criatura ou
+personagem, QUALQUER tipo) pode ter várias condições ligadas ao mesmo
+tempo; a condição é sempre o item de catálogo de VERDADE, nunca uma
+cópia (diferente de `atributos_json`), porque não faz sentido "editar"
+uma condição por token -- é só ligada ou desligada.
+`MesaToken::condicoes()` (belongsToMany).
+
+`MesaVirtualBoard::alternarCondicaoToken(int $conteudoId)` -- mesma
+régua de autorização de `enviarImagemToken()`
+(`$token->podeSerMovidoPor(Auth::user())`: mestre sempre, jogador só
+no PRÓPRIO token), `toggle()` no pivot. `render()` monta
+`$condicoesDisponiveis` (itens do módulo `ehCondicao()` do sistema da
+campanha, uma vez só, reaproveitado tanto pro checklist do painel
+quanto pros badges no token) e inclui `'condicoes'` no eager-load de
+`$tokens`.
+
+UI: no painel do token (qualquer tipo), uma fileira de badges
+toggle-áveis por condição; no círculo do token em si, uma faixinha de
+bolinhas na base (dentro do próprio círculo -- evita ter que repetir a
+conta de zoom/pan de `estiloToken()` só pra posicionar um elemento por
+fora dele) com `title` listando os nomes pra hover.
+
+`ModuloController` (`store`/`update`) e as duas telas de módulo
+(`create`/`edit`) ganharam `'condicao'` na lista de `papel_catalogo`
+aceitos, com uma opção nova no `<select>`.
+
+### 3. Exportar/Importar Sistema em JSON
+
+Duas classes novas em `App\Support`, companheiras de
+`ClonadorDeSistema` (que já clona ESTRUTURA entre sistemas da MESMA
+instalação pro "Baseado em"):
+
+- `ExportadorDeSistema::exportar(Sistema): array` -- serializa
+  Módulo+Campo+ModuloConteudo+Prerequisito pra um array pronto pra
+  `json_encode()`. Cada registro carrega um `_id` (o id de verdade no
+  banco ORIGINAL) só como CHAVE DE REFERÊNCIA local dentro do próprio
+  arquivo (ex: `Campo.referencia_modulo_id`, `data_json` chaveado por
+  `campo_id`) -- não tem nenhum significado fora dele.
+- `ImportadorDeSistema::importar(array, Criador): Sistema` -- sempre
+  cria um Sistema NOVO (nunca mescla), dono = quem importou,
+  `publico=false` (nasce privado de propósito, pra revisar antes de
+  publicar). Mesmo mecanismo de "várias passadas + mapa id-antigo =>
+  id-novo" que `ClonadorDeSistema` já usa pra `Campo`, estendido pra
+  cobrir o que só existe aqui: **duas** passadas de `ModuloConteudo`
+  (a 1ª cria tudo com `data_json` já traduzido por `campo_id`; só numa
+  2ª passada, depois que TODO conteúdo de TODO módulo já tem id novo,
+  dá pra traduzir o VALOR de um campo `TIPO_REFERENCIA` -- que aponta
+  pra outro CONTEÚDO, possivelmente de um módulo criado só depois) e
+  `ModuloConteudoPrerequisito.prerequisito_conteudo_id` (mesma
+  dependência, resolvida na mesma passada final).
+
+Rotas fora do `Route::resource` de sempre (mesmo padrão de
+`sistemas-explorar`): `GET sistemas/{sistema}/exportar` (dono ou
+colaborador, baixa o `.json`), `GET/POST sistemas-importar` (form +
+upload, 10MB de limite). Erro de arquivo mal formado (`InvalidArgumentException`
+de `ImportadorDeSistema::validar()`) vira `back()->with('erro', ...)`,
+nunca um 500.
+
+**Verificado com um sistema de verdade do banco dev** (D&D 5e, 11
+módulos, 367 itens de catálogo, 90 campos) -- exportar + reimportar
+bateu 11/11 módulos, 367/367 conteúdos, 90/90 campos, zero campo
+vazando `referencia_modulo_id` pro sistema original.
+
+### 4. Exportar ficha em PDF
+
+Nova dependência: `barryvdh/laravel-dompdf` (nenhuma lib de PDF
+existia no projeto antes). `FichaController::pdf()` monta os MESMOS
+dados que `MesaVirtualBoard::render()` já monta pro painel do token
+"personagem" (`modulosFicha`, valores resolvidos por campo,
+`modulosCatalogo`, conteúdos escolhidos por módulo) e manda pra uma
+view NOVA, dedicada (`jogador.personagens.pdf`).
+
+**Por que um layout linear (tabela campo/valor), não um "print" do
+grid livre da tela:** dompdf não lida bem com CSS Grid/flexbox
+moderno (o motor de layout é de um nível parecido com um navegador de
+~2010), e replicar pixel a pixel o posicionamento arrastável do editor
+visual não é o objetivo de uma ficha pra imprimir/levar pra mesa de
+verdade -- legibilidade vence fidelidade visual aqui. A view do PDF
+não usa nenhum componente Blade/Tailwind do resto do site, só HTML +
+`<style>` inline simples (tabela por módulo, campo numa coluna/valor
+na outra).
+
+Campo `TIPO_DADO` mostra a notação crua (ex: "1d8+3", sem rolar);
+`TIPO_NUMERO` com fórmula travada usa `Ficha::maximoEfetivo()` (mesmo
+cálculo ao vivo que a ficha de verdade usa); `rastreia_atual` mostra
+"atual / máximo"; `TIPO_BOOLEANO` vira "Sim"/"Não"; `TIPO_REFERENCIA`
+resolve pro(s) nome(s) do(s) item(ns) referenciado(s) em vez do id
+cru.
+
+**Testado com uma ficha de verdade do banco dev** ("Enzio", D&D 5e) --
+PDF de 2 páginas gerado, acentuação em português (Força, Inteligência,
+Percepção...) renderizada corretamente, fórmulas calculadas aparecendo
+("Modificador de Força: -5" a partir de Força vazia), tabela legível.
+
+### 5. Histórico de rolagens
+
+Nenhuma tabela nova -- `ChatMensagem` já guarda `tipo=rolagem`
+separado de `tipo=mensagem` desde sempre, só nunca tinha uma TELA
+dedicada (o chat normal já mistura os dois tipos, limitado às 200
+mensagens mais recentes de QUALQUER tipo). Painel novo
+"Histórico" (`$verHistoricoRolagens`, botão na barra de ferramentas
+FORA da divisão mestre/jogador -- rolar dado não é privilégio de
+ninguém) mostra só `tipo=rolagem` desta sessão, mais recente primeiro,
+limite de 500 (não paginação de verdade -- decisão pragmática, mesmo
+espírito do `limit(200)` do chat normal), com um `<select>` opcional
+pra filtrar por autor quando tem mais de um rolando na sessão.
+Continua respeitando `oculta` (rolagem oculta do mestre nunca aparece
+pro jogador, nem aqui).
+
+### Verificação
+
+`php artisan test` -- 585 passed (1692 assertions), incluindo 27
+testes novos (`FichaEditorFotoTest`, `FichaPdfTest`, `SistemaJsonTest`
+novos; condições e histórico somados em `SessoesCampanhaTest`).
+Migrations rodadas contra o banco DEV de verdade (não só o de teste);
+export/import e PDF testados contra dados reais do banco dev (sistema
+D&D 5e completo, ficha "Enzio") além dos testes automatizados.
+
+**Achado lateral, não um bug de produção:** enquanto investigava uma
+falha estranha ao testar condições pelo papel de jogador
+(`Invalid Livewire snapshot structure`), descobri que era só um erro
+na MINHA fixture de teste -- criei a sessão com `status=PREPARANDO`
+(modo privado do mestre, jogador recebe 404 de propósito em
+`MesaVirtualBoard::autorizar()`) e depois tentava agir como jogador
+nela. Nada de errado no código do app; só documentando aqui porque a
+mensagem de erro do Livewire nesse caso (abort 404 no `mount()`) é
+enganosa -- não aponta pra causa real, some como se fosse corrupção de
+estado em vez de uma autorização simplesmente negada.
