@@ -98,6 +98,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::get('sistemas/{sistema}/colaboradores', [SistemaController::class, 'colaboradores'])->name('sistemas.colaboradores');
         Route::delete('sistemas/{sistema}/colaboradores/{colaborador}', [SistemaController::class, 'removerColaborador'])->name('sistemas.colaboradores.remover');
         Route::get('sistemas/{sistema}/layout-ficha', [SistemaController::class, 'layoutFicha'])->name('sistemas.layout-ficha');
+        Route::get('sistemas/{sistema}/exportar', [SistemaController::class, 'exportar'])->name('sistemas.exportar');
+        Route::get('sistemas-importar', [SistemaController::class, 'importarForm'])->name('sistemas.importar-form');
+        Route::post('sistemas-importar', [SistemaController::class, 'importar'])->name('sistemas.importar');
         Route::resource('sistemas.modulos', ModuloController::class)->except(['show']);
         Route::resource('sistemas.modulos.conteudos', ConteudoController::class);
 

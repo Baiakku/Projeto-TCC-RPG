@@ -7,8 +7,12 @@ use App\Models\Criador;
 use App\Models\Sistema;
 use App\Support\ClonadorDeSistema;
 use App\Support\ExcluidorDeSistema;
+use App\Support\ExportadorDeSistema;
+use App\Support\ImportadorDeSistema;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
 
 class SistemaController extends Controller
 {
@@ -169,6 +173,53 @@ class SistemaController extends Controller
         abort_unless($sistema->podeEditarConteudo($criadorId), 403, 'Acesso não autorizado.');
 
         return view('criador.sistemas.layout-ficha', ['sistema' => $sistema]);
+    }
+
+    // ── Exportar / Importar (arquivo .json portável entre instalações) ───────
+
+    public function exportar(Sistema $sistema)
+    {
+        // dono OU colaborador -- mesma régua de layoutFicha(), exportar
+        // backup não é uma ação exclusiva do dono.
+        $criadorId = Auth::user()->criador?->id;
+        abort_unless($sistema->podeEditarConteudo($criadorId), 403, 'Acesso não autorizado.');
+
+        $nomeArquivo = Str::slug($sistema->nome, '-') ?: 'sistema';
+
+        return response()->json(ExportadorDeSistema::exportar($sistema), 200, [
+            'Content-Disposition' => "attachment; filename=\"{$nomeArquivo}.json\"",
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+    }
+
+    public function importarForm()
+    {
+        return view('criador.sistemas.importar');
+    }
+
+    public function importar(Request $request)
+    {
+        $request->validate([
+            'arquivo' => ['required', 'file', 'max:10240'],
+        ], [
+            'arquivo.required' => 'Escolha um arquivo .json pra importar.',
+            'arquivo.max' => 'Arquivo grande demais (máximo 10MB).',
+        ]);
+
+        $conteudo = json_decode($request->file('arquivo')->get(), true);
+
+        if (! is_array($conteudo)) {
+            return back()->with('erro', 'Esse arquivo não é um JSON válido.');
+        }
+
+        try {
+            $sistema = ImportadorDeSistema::importar($conteudo, Auth::user()->criador);
+        } catch (InvalidArgumentException $e) {
+            return back()->with('erro', $e->getMessage());
+        }
+
+        return redirect()
+            ->route('criador.sistemas.edit', $sistema)
+            ->with('success', "Sistema \"{$sistema->nome}\" importado com sucesso! Revise antes de tornar público.");
     }
 
     private function sistemasBaseDisponiveis(?int $exceto = null)

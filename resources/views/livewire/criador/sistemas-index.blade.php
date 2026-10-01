@@ -9,9 +9,15 @@
                 @if($busca) para "<strong class="text-parchment/60">{{ $busca }}</strong>" @endif
             </p>
         </div>
-        <x-btn-primary href="{{ route('criador.sistemas.create') }}">
-            + Novo Sistema
-        </x-btn-primary>
+        <div class="flex items-center gap-2">
+            <a href="{{ route('criador.sistemas.importar-form') }}"
+               class="rounded border border-white/15 px-4 py-2 font-heading text-[.68rem] uppercase tracking-wider text-parchment/60 no-underline transition-colors hover:text-parchment">
+                Importar JSON
+            </a>
+            <x-btn-primary href="{{ route('criador.sistemas.create') }}">
+                + Novo Sistema
+            </x-btn-primary>
+        </div>
     </div>
 
     @if (session('success'))
