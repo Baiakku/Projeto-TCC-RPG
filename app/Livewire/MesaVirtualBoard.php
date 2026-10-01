@@ -449,6 +449,11 @@ class MesaVirtualBoard extends Component
             'modulo_conteudo_id' => $moduloConteudo?->id,
             'atributos_json' => $moduloConteudo?->data_json,
             'ficha_id' => $this->novoTokenTipo === 'jogador' ? $this->novoTokenFichaId : null,
+            // token "personagem" já nasce com a FOTO DA FICHA, se ela
+            // tiver uma -- só o ponto de partida, continua editável
+            // (imagem do token é uma cópia independente, ver
+            // MesaToken::enviarImagemToken() e docs/decisoes-estruturais.md).
+            'imagem' => $this->novoTokenTipo === 'jogador' ? $vinculo->ficha->imagem : null,
             // o próprio jogador já pode mover o token assim que ele é
             // criado, reusando MesaToken::podeSerMovidoPor() -- sem
             // atribuição manual extra do mestre.
@@ -503,6 +508,7 @@ class MesaVirtualBoard extends Component
             'pos_x' => $celula['x'],
             'pos_y' => $celula['y'],
             'ficha_id' => $vinculo?->ficha_id,
+            'imagem' => $vinculo?->ficha->imagem,
             'controlado_por_jogador_id' => $jogador->id,
         ]);
     }

@@ -54,10 +54,14 @@
 
                     <a href="{{ route('jogador.personagens.edit', $ficha) }}" class="block no-underline">
                         <div class="mb-3 flex items-center gap-3 pr-6">
-                            <div class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded border border-accent/25 bg-accent/10">
-                                <svg class="h-5 w-5" viewBox="0 0 20 20" fill="none" stroke="#C9A84C" stroke-width="1.4">
-                                    <circle cx="10" cy="7" r="3.5"/><path d="M3 18c0-4 3-7 7-7s7 3 7 7"/>
-                                </svg>
+                            <div class="flex h-10 w-10 flex-shrink-0 items-center justify-center overflow-hidden rounded border border-accent/25 bg-accent/10"
+                                @if ($ficha->imagem) style="background-image: url('{{ \Illuminate\Support\Facades\Storage::url($ficha->imagem) }}'); background-size: cover; background-position: center;" @endif
+                            >
+                                @unless ($ficha->imagem)
+                                    <svg class="h-5 w-5" viewBox="0 0 20 20" fill="none" stroke="#C9A84C" stroke-width="1.4">
+                                        <circle cx="10" cy="7" r="3.5"/><path d="M3 18c0-4 3-7 7-7s7 3 7 7"/>
+                                    </svg>
+                                @endunless
                             </div>
                             <div class="min-w-0">
                                 <div class="truncate font-heading text-[.95rem] text-parchment">{{ $ficha->nome }}</div>

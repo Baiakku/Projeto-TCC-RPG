@@ -5,6 +5,38 @@
                 <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 3L5 8l5 5"/></svg>
             </a>
 
+            <div x-data="{ editandoFoto: false }" class="relative flex-shrink-0">
+                <button type="button" @click="editandoFoto = ! editandoFoto" title="Trocar foto do personagem"
+                    class="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full border border-accent/30 bg-accent/10 text-[.7rem] font-heading text-accent/70 hover:border-accent/60"
+                    @if ($ficha->imagem) style="background-image: url('{{ \Illuminate\Support\Facades\Storage::url($ficha->imagem) }}'); background-size: cover; background-position: center;" @endif
+                >
+                    @unless ($ficha->imagem)
+                        {{ mb_strtoupper(mb_substr($ficha->nome, 0, 2)) }}
+                    @endunless
+                </button>
+
+                <div x-show="editandoFoto" x-cloak @click.outside="editandoFoto = false" x-transition
+                    class="absolute left-0 top-12 z-20 w-64 rounded border border-accent/30 bg-[#14141c] p-3 shadow-2xl">
+                    <label class="mb-1.5 block font-heading text-[.62rem] uppercase tracking-wider text-parchment/50">Foto do personagem</label>
+                    <input type="file" wire:model="novaImagemFicha" accept="image/*"
+                        class="mb-2 max-w-full text-[.75rem] text-parchment/70 file:mr-2 file:rounded file:border file:border-accent/25 file:bg-white/[.04] file:px-2 file:py-1 file:text-[.68rem] file:uppercase file:text-parchment/70">
+                    <div class="flex items-center gap-2">
+                        <button type="button" wire:click="enviarImagemFicha"
+                            wire:loading.attr="disabled" wire:target="novaImagemFicha,enviarImagemFicha"
+                            class="rounded border border-accent/50 bg-accent/15 px-3 py-1.5 font-heading text-[.62rem] uppercase tracking-wider text-accent hover:bg-accent/25 disabled:opacity-50">
+                            Enviar
+                        </button>
+                        @if ($ficha->imagem)
+                            <button type="button" wire:click="removerImagemFicha" wire:confirm="Remover a foto desse personagem?"
+                                class="rounded border border-ember/40 px-3 py-1.5 font-heading text-[.62rem] uppercase tracking-wider text-ember hover:bg-ember/10">
+                                Remover
+                            </button>
+                        @endif
+                    </div>
+                    @error('novaImagemFicha') <p class="mt-1.5 text-[.72rem] text-ember">{{ $message }}</p> @enderror
+                </div>
+            </div>
+
             @if ($editandoNome)
                 <input type="text" wire:model="nome" wire:keydown.enter="salvarNome" maxlength="100"
                     class="rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.9rem] text-parchment focus:border-accent/50 focus:outline-none">

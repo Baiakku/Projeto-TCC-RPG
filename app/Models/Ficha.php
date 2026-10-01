@@ -18,6 +18,7 @@ class Ficha extends Model
         'jogador_id',
         'sistema_id',
         'nome',
+        'imagem',
     ];
 
     public function jogador()

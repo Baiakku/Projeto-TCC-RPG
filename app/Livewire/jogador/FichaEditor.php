@@ -8,7 +8,9 @@ use App\Models\FichaCampo;
 use App\Models\Modulo;
 use App\Models\ModuloConteudo;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Storage;
 use Livewire\Component;
+use Livewire\WithFileUploads;
 
 /**
  * Tela de edição de uma ficha -- toda dinâmica a partir dos módulos do
@@ -37,10 +39,17 @@ use Livewire\Component;
  */
 class FichaEditor extends Component
 {
+    use WithFileUploads;
+
     public Ficha $ficha;
 
     public string $nome = '';
     public bool $editandoNome = false;
+
+    // mesmo padrão de App\Livewire\MesaVirtualBoard::$tokenEditImagem --
+    // foto do personagem, independente de qualquer token que ele tenha
+    // numa mesa (ver enviarImagemFicha()/docs/decisoes-estruturais.md).
+    public $novaImagemFicha = null;
 
     // valoresCampos[campo_id] = valor atual do atributo (string/bool/array)
     public array $valoresCampos = [];
@@ -151,6 +160,32 @@ class FichaEditor extends Component
 
         $this->ficha->update(['nome' => $validated['nome']]);
         $this->editandoNome = false;
+    }
+
+    // ── foto do personagem ───────────────────────────────────────────────────
+
+    public function enviarImagemFicha(): void
+    {
+        $this->validate(['novaImagemFicha' => 'required|image|max:5120']);
+
+        // apaga a imagem antiga do disco pra não acumular arquivo órfão
+        // toda vez que troca a foto -- mesmo cuidado de
+        // MesaVirtualBoard::enviarImagemToken().
+        if ($this->ficha->imagem) {
+            Storage::disk('public')->delete($this->ficha->imagem);
+        }
+
+        $this->ficha->update(['imagem' => $this->novaImagemFicha->store('fichas-fotos', 'public')]);
+
+        $this->novaImagemFicha = null;
+    }
+
+    public function removerImagemFicha(): void
+    {
+        if ($this->ficha->imagem) {
+            Storage::disk('public')->delete($this->ficha->imagem);
+            $this->ficha->update(['imagem' => null]);
+        }
     }
 
     // ── atributos (módulos papel=ficha) ─────────────────────────────────────
