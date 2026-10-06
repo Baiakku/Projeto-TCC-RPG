@@ -660,7 +660,7 @@ class MesaVirtualBoard extends Component
     // ── token "personagem" -- recursos rastreia_atual da Ficha ──────────────
 
     /**
-     * Três ações finas, mesmo formato de App\Livewire\jogador\FichaEditor::
+     * Três ações finas, mesmo formato de App\Livewire\Jogador\FichaEditor::
      * ajustarAtual()/definirAtual()/restaurarAtualParaMaximo(), mas por
      * token: escrevem DIRETO nas FichaCampo da ficha do jogador (nunca em
      * atributos_json -- ver App\Models\MesaToken::ehPersonagem() e

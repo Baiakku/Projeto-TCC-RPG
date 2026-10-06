@@ -6055,3 +6055,54 @@ nela. Nada de errado no código do app; só documentando aqui porque a
 mensagem de erro do Livewire nesse caso (abort 404 no `mount()`) é
 enganosa -- não aponta pra causa real, some como se fosse corrupção de
 estado em vez de uma autorização simplesmente negada.
+
+---
+
+## 2026-10-06 -- `app/Livewire/jogador` tinha case errado (quebraria em produção, Linux)
+
+Usuário percebeu, mexendo no deploy, que Windows ignora
+maiúscula/minúscula em caminho de arquivo mas Linux não -- pediu pra
+caçar TODO lugar do projeto com esse risco antes de ir pra produção de
+verdade (servidor Linux).
+
+**O que estava errado:** a pasta `app/Livewire/jogador/` existia com
+"j" minúsculo, mas as 3 classes lá dentro (`CampanhasIndex`,
+`FichaEditor`, `SessaoPainel`) sempre se declararam
+`namespace App\Livewire\Jogador;` ("J" maiúsculo) -- o `composer dump-
+autoload` já vinha avisando isso desde a instalação do `barryvdh/
+laravel-dompdf` (ver entrada de 2026-10-01), só que o aviso passou
+batido na hora porque o autoload continua funcionando normalmente no
+Windows (sistema de arquivo não diferencia caixa) -- é um bug
+"invisível" localmente, que só aparece ao rodar num Linux de verdade
+(ext4 diferencia `jogador` de `Jogador` como duas pastas distintas; o
+autoload PSR-4 do Composer monta o caminho a partir do NAMESPACE
+declarado, não existe arquivo nenhum em `app/Livewire/jogador/
+FichaEditor.php` do ponto de vista do Linux). Também achei
+`ModulosGlobalindex.php` (minúsculo no final) pro `class
+ModulosGlobalIndex` -- mesma causa raiz, outro arquivo.
+
+**Verificação -- não confiei só no aviso do composer.** Escrevi um
+script (`scratchpad`, descartado depois) que varreu TODO `app/`,
+`database/factories`, `database/seeders` comparando namespace
+declarado × pasta real, e nome de classe × nome de arquivo; depois um
+segundo script comparando TODO `use ...;` e toda referência
+totalmente qualificada (`App\Models\Ficha::`) em `app/`, `routes/`,
+`tests/`, `database/`, `resources/views` contra um mapa de "nome real
+de cada classe" -- confirmando que, fora os 2 arquivos achados, mais
+nenhum lugar do projeto referencia uma classe com a caixa errada
+(inclusive os `use App\Livewire\Jogador\FichaEditor;` espalhados em 16
+arquivos já estavam certos -- só a pasta física é que estava errada).
+
+**Correção:** `git mv app/Livewire/jogador app/Livewire/Jogador` (em
+duas etapas -- renomear pra um nome temporário e depois pro final --
+porque um `git mv` direto entre nomes que só diferem de caixa não
+registra a mudança corretamente num sistema de arquivo que não
+diferencia caixa) e o mesmo pro arquivo `ModulosGlobalIndex.php`.
+Também corrigidos 4 comentários de código (PHPDoc) em
+`MesaVirtualBoard.php`, `CamposManager.php` e `Ficha.php` que citavam
+`App\Livewire\jogador\FichaEditor` (minúsculo) só como texto de
+documentação -- não afetava execução, mas ficaria errado pra sempre se
+não corrigisse junto.
+
+`composer dump-autoload` limpo (zero avisos) e os 585 testes
+continuam passando depois da mudança.

@@ -95,7 +95,7 @@ class Ficha extends Model
 
     /**
      * Módulos papel=ficha ativos do sistema desta ficha, com os campos já
-     * carregados -- extraído de App\Livewire\jogador\FichaEditor pra poder
+     * carregados -- extraído de App\Livewire\Jogador\FichaEditor pra poder
      * ser reusado também por App\Livewire\MesaVirtualBoard (token
      * "personagem", ver docs/decisoes-estruturais.md).
      */
@@ -232,7 +232,7 @@ class Ficha extends Model
      * travada calculada ao vivo, ou o valor bruto (digitado/fórmula
      * destravada) salvo em FichaCampo.valor. Null quando não há nada
      * calculável ainda (ex: fórmula quebrada, ou campo nunca preenchido).
-     * Público -- usado por App\Livewire\jogador\FichaEditor (rastreia_atual)
+     * Público -- usado por App\Livewire\Jogador\FichaEditor (rastreia_atual)
      * e por App\Livewire\MesaVirtualBoard (painel do token "personagem" e
      * a rolagem de um valor calculado, ver docs/decisoes-estruturais.md).
      *

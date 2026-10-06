@@ -152,7 +152,7 @@ class CamposManager extends Component
     /**
      * Campos candidatos a serem referenciados numa fórmula deste módulo --
      * mesmo escopo que ResolvedorFormulaCampos vai usar de verdade depois
-     * (ver App\Livewire\jogador\FichaEditor e App\Http\Controllers\Criador\
+     * (ver App\Livewire\Jogador\FichaEditor e App\Http\Controllers\Criador\
      * ConteudoController): todos os módulos papel=ficha do Sistema, se
      * este módulo for de ficha (uma fórmula de atributo pode usar
      * atributos de outro módulo do mesmo personagem); só os campos DESTE
