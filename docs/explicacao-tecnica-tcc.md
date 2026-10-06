@@ -288,13 +288,37 @@ de somar). Pontos importantes:
 
 ---
 
-## 8. Mesa Virtual: tempo real e névoa de guerra
+## 8. Mesa Virtual: como foi programada
 
-A parte mais "de sistemas distribuídos" do projeto. Resumo do fluxo: mestre
-e jogadores abrem a MESMA sessão numa aba cada um; quando um move um token,
+A parte mais "de sistemas distribuídos" do projeto, e provavelmente a que a
+banca vai mais querer ver funcionando ao vivo. Resumo do fluxo: mestre e
+jogadores abrem a MESMA sessão numa aba cada um; quando um move um token,
 os outros veem a atualização na tela sem recarregar a página.
 
-### 8.1 Como o tempo real funciona
+Tudo isso -- token, névoa, parede, desenho, iniciativa, chat -- mora numa
+ÚNICA classe (`App\Livewire\MesaVirtualBoard`), explicada por assunto nas
+subseções abaixo. O tamanho dela (2000+ linhas) é discutido como limitação
+de arquitetura na seção 10.1 -- aqui o foco é só "como funciona".
+
+### 8.1 O componente e como ele é alcançado
+
+Mestre e jogador usam a MESMA classe Livewire (`MesaVirtualBoard`) -- não
+tem um componente pro mestre e outro pro jogador. O que muda é só a prop
+`papel` ('mestre'|'jogador'), passada pela rota: `Mestre\MestreMesaController`
+e `Jogador\JogadorMesaController` (ambos em `campanhas/{campanha}/sessoes/
+{sessao}/mesa`) montam o MESMO componente com `papel` diferente. Dentro da
+classe, toda checagem de "isso é exclusivo de mestre" é um `if
+($this->papel === 'mestre')` (ou o helper `autorizarMestre()`, que dá
+`abort(403)` se não for) -- nunca duas rotas/views separadas que precisam
+ser mantidas em sincronia.
+
+`mount(Sessao $sessao, string $papel)` autoriza (mestre tem que ser dono da
+campanha; jogador tem que participar dela) e carrega o estado inicial. A
+partir daí, QUALQUER interação -- mover um token, abrir um painel, mandar
+uma mensagem -- é uma chamada de método Livewire, e cada uma delas dispara
+um `render()` novo do zero (mais sobre por que isso é proposital na 8.2).
+
+### 8.2 Como o tempo real funciona
 
 - **Laravel Reverb** é um servidor WebSocket que fica rodando à parte (não é
   o mesmo processo do PHP que atende a requisição HTTP).
@@ -316,7 +340,54 @@ os outros veem a atualização na tela sem recarregar a página.
   fonte da verdade, nunca dois estados (WebSocket vs banco) que podem
   divergir.
 
-### 8.2 Névoa de guerra e linha de visão
+### 8.3 Tokens: tipos, posição e quem pode mexer
+
+Um `MesaToken` é qualquer peça no tabuleiro. Três tipos, pelo que ele
+referencia:
+
+- **`livre`** -- só nome e cor, sem vínculo nenhum (um obstáculo, um NPC
+  qualquer que o mestre inventou na hora).
+- **`criatura`** -- referencia um `ModuloConteudo` do catálogo (ex: a
+  entrada "Goblin"). Ao criar, o token recebe uma CÓPIA do `data_json`
+  desse item em `atributos_json` -- editar essa cópia depois (ex: tirar
+  vida numa luta) nunca muda o item original do catálogo, e tem um botão
+  pra restaurar a cópia a partir do original (`resetarAtributosToken()`) se
+  o mestre quiser desfazer os ajustes.
+- **`jogador`/"personagem"** -- referencia uma `Ficha` de verdade. Ao
+  contrário de `criatura`, NÃO copia nada: editar um recurso (ex: Pontos de
+  Vida) no token escreve DIRETO na ficha do jogador. Faz sentido assim
+  porque a ficha é a única fonte da verdade do personagem -- não teria
+  sentido ter "duas vidas" (uma na ficha, outra no token) que podem
+  divergir.
+
+**Posição** (`pos_x`/`pos_y`) é guardada em unidades de MUNDO (células), não
+pixels -- assim funciona igual em qualquer tamanho de tela/zoom.
+`moverToken()` nunca aceita a coordenada solta que o cliente manda: sempre
+encaixa na célula mais próxima primeiro (`MesaVirtual::celulaMaisProxima()`,
+que já considera o tamanho do token -- um token 2x2 "grande" encaixa
+diferente de um 1x1 comum) antes de salvar.
+
+**Autorização**: `MesaToken::podeSerMovidoPor(User $user)` -- mestre sempre
+pode; jogador só se `controlado_por_jogador_id` for o dele. Chamada de novo
+em TODA ação que mexe num token (mover, editar atributo, trocar imagem,
+ligar condição) -- nunca confia que, só porque o painel abriu, a ação
+seguinte também é permitida.
+
+**Arrastar na tela**: o movimento aparece instantâneo porque o Alpine
+aplica a nova posição localmente (`posicoesLocais`) ANTES de esperar o
+servidor confirmar -- só limpa esse valor local depois que `moverToken()`
+responde, pra nunca sobrepor com um "flash" se o cálculo do servidor
+divergir por algum motivo. E tem uma costura esperta aqui: quando é o
+PRÓPRIO jogador movendo o próprio token (com névoa ligada), a MESMA chamada
+de `moverToken()` já dispara `revelarVisaoDoToken()` -- mover e revelar não
+são duas ações separadas, é uma consequência natural da outra.
+
+Condições de status (Envenenado, Atordoado...) ligadas num token -- ver
+seção 11.2, que entrou numa rodada posterior a este texto original. Sobre o
+token ser um elemento de verdade na página (ao contrário da grade, que não
+é) -- ver 8.10.
+
+### 8.4 Névoa de guerra e linha de visão
 
 `App\Support\LinhaDeVisao::celulasVisiveis()` decide quais células do grid
 um token revela ao se mover. O algoritmo (bem mais simples que um
@@ -355,13 +426,165 @@ ter uma fonte única da verdade. Se a banca perguntar "e se um bug for
 corrigido só de um lado?" -- é exatamente o risco conhecido dessa escolha
 (ver também a seção 10, que fala sobre isso com mais profundidade).
 
-### 8.3 Portas (regra de autorização específica)
+### 8.5 Paredes, portas e janelas
 
-Uma porta é uma parede com `eh_porta=true`. O mestre abre/fecha a qualquer
-momento; o jogador só se o PRÓPRIO token estiver perto (usa
-`LinhaDeVisao::distanciaPontoSegmento()`, a fórmula clássica de distância
-ponto-segmento, pra medir isso no servidor -- nunca confia em distância
-calculada no cliente).
+`MesaParede` é um segmento `(x1,y1)-(x2,y2)` em unidades de mundo. Por
+padrão, TODA parede bloqueia linha de visão (seção 8.4). Duas variações
+opcionais do mesmo segmento, mutuamente exclusivas:
+
+- **Porta** (`eh_porta=true`) -- alternável entre aberta/fechada
+  (`aberta`). Fechada bloqueia igual parede comum; aberta não bloqueia
+  nada. **Regra de autorização específica**: o mestre abre/fecha a
+  qualquer momento; o jogador só se o PRÓPRIO token estiver perto (usa
+  `LinhaDeVisao::distanciaPontoSegmento()`, a fórmula clássica de distância
+  ponto-segmento, calculada no SERVIDOR -- nunca confia numa distância que
+  o cliente alegue ter medido).
+- **Janela** (`eh_janela=true`) -- NUNCA bloqueia, não tem estado
+  aberta/fechada próprio (é sempre transparente pra visão). É só um marcador
+  visual/físico diferente de uma parede comum.
+
+Visibilidade pro jogador sai de graça da ordem de camadas no blade: a
+parede/porta/janela é desenhada ABAIXO da névoa, então literalmente some
+quando a célula em cima dela ainda não foi revelada -- mesmo truque que o
+mapa de fundo já usa, sem precisar de uma regra de visibilidade separada
+pra cada tipo de objeto na mesa.
+
+### 8.6 Desenho livre e régua de medição
+
+Duas ferramentas sobre o MESMO modelo (`MesaDesenho`: tipo + `dados` em
+JSON + autor), diferenciadas só por um booleano `persistente`:
+
+- **Régua** (`linha`, `cone`, `circulo`) -- medir alcance de magia/
+  habilidade. Por padrão SOME sozinha depois de um tempo (`persistente =
+  false`) -- é uma pergunta rápida ("isso alcança?"), não precisa virar
+  anotação permanente do mapa.
+- **Desenho livre** (`livre`, tipo "paint") -- marcação que o mestre quer
+  manter no mapa (`persistente = true`).
+
+Diferente de névoa/paredes/layout, desenhar NÃO é exclusivo do mestre --
+tanto mestre quanto jogador podem desenhar a própria régua pra conferir se
+uma magia alcança, já que é uma pergunta que qualquer um dos dois lados
+pode ter durante o combate. Remover um desenho, porém, só quem desenhou (o
+`autor_user_id` bate) ou o mestre -- um jogador não apaga o desenho de
+OUTRO jogador. A geometria de "quantos tokens estão dentro da área
+desenhada" roda inteiramente no cliente (Alpine) -- o servidor só guarda e
+retransmite a forma em si, não faz esse cálculo.
+
+### 8.7 Iniciativa e combate
+
+Três campos em `MesaVirtual`: `combate_ativo`, `combate_rodada`,
+`combate_turno_token_id`. `iniciarCombate()` pega a ordem de iniciativa
+(`MesaVirtual::ordemIniciativa()`, tokens com `iniciativa` preenchida,
+decrescente) e aponta o turno pro primeiro. `avancarTurno()`/
+`voltarTurno()` andam +1/-1 nessa ordem -- passar do fim pro começo soma
+uma rodada; voltar do começo pro fim tira uma (nunca deixa a rodada ficar
+menor que 1).
+
+Um detalhe que evita um bug sutil: o turno atual é guardado por **id do
+token** (`combate_turno_token_id`), não por posição numérica na lista. Se o
+mestre mudar a iniciativa de alguém NO MEIO do combate, a lista reordena,
+mas "de quem é o turno agora" continua apontando pro token certo -- só na
+hora de calcular o PRÓXIMO é que a posição nova na lista reordenada importa.
+Guardar só um índice numérico quebraria nesse caso (o índice ficaria
+apontando pra outro token depois da lista reordenar).
+
+### 8.8 Chat e rolagem de dados
+
+O chat da mesa é `ChatMensagem` (`tipo` = `mensagem` ou `rolagem`, ver seção
+7 pro motor de dados em si). `rolarDados()` interpreta a notação, rola de
+verdade no servidor, e grava o resultado formatado como uma mensagem --
+igual uma mensagem de texto, só com `tipo=rolagem` e o total num campo à
+parte (`rolagem_total`), pra dar pra filtrar depois (seção 11.5, histórico
+de rolagens).
+
+**Rolagem oculta do mestre**: um campo `oculta` na mensagem. A visibilidade
+é decidida no SELECT de `render()` (`->when($papel !== 'mestre', fn ($q) =>
+$q->where('oculta', false))`), não escondida só por CSS -- um jogador
+curioso inspecionando a resposta do servidor no navegador não consegue ver
+o conteúdo de uma rolagem oculta, porque ela nunca é enviada pra ele.
+
+**Rolar um atributo direto do token** (`rolarValorFichaToken()`) é diferente
+de digitar a notação na mão: pega o campo tipo `dado` (ex: "Dano da
+Espada") OU um campo `numero` calculado (ex: rola o "Modificador de
+Força" como `1d20 + modificador`), com suporte a vantagem/desvantagem
+(monta `2d20kh1`/`2d20kl1` na hora, ver seção 7) -- sempre lendo o valor
+MAIS ATUAL da ficha (incluindo fórmula recalculada), nunca um valor
+"congelado" de quando o token foi criado.
+
+### 8.9 Mapas salvos e Estruturas reutilizáveis
+
+Dois mecanismos parecidos, mas com intenção DIFERENTE -- vale saber a
+diferença se a banca perguntar "por que dois jeitos de reaproveitar mapa?":
+
+- **`MesaLayout`** (via `carregarLayoutSalvo()`) -- SUBSTITUI o mapa
+  inteiro da mesa atual: apaga todas as paredes e grupos de névoa
+  existentes e recria a partir do layout salvo, troca o tipo de grid e a
+  imagem de fundo, e reencaixa os tokens que já estavam na mesa pro grid
+  novo. É "trocar de cenário".
+- **`Estrutura`** (via `posicionarEstrutura()`) -- ADICIONA um pedaço
+  (ex: uma salinha com porta) num ponto que o mestre clica, deslocando
+  cada segmento de parede da estrutura pelo ponto clicado. NUNCA apaga
+  nada que já existe -- só soma. É "carimbar" uma peça pronta dentro de um
+  mapa que já está sendo usado. Uma porta da estrutura sempre nasce
+  FECHADA ao ser carimbada (o estado aberta/fechada é do momento de jogo,
+  não faz parte do molde salvo).
+
+Os dois tipos (`MesaLayout`/`Estrutura`) podem ser privados (só do mestre
+que criou) ou públicos (qualquer mestre pode usar) -- mesmo campo
+`publico` que `Sistema` já usa pra decidir o que aparece pra outros.
+
+### 8.10 A grade e os tokens na tela: o que é elemento de verdade e o que é só pintura
+
+Pergunta direta que vale ter a resposta na ponta da língua: **"cada
+quadrado da grade é uma `<div>`?"** -- não. Só o TOKEN é um elemento de
+verdade; a grade NÃO é.
+
+**A grade (quadrada ou hexagonal) é padrão CSS, não elemento.** Um único
+container (`:style="estiloFundo(...)"`) recebe um `background-image` que já
+vem REPETIDO, e quem desenha as linhas é o próprio motor de renderização do
+navegador, não o Alpine nem o Livewire:
+
+- **Grid quadrado**: duas camadas de `linear-gradient` sobrepostas -- uma
+  desenha uma linha horizontal de 1px a cada N pixels (`background-size:
+  ${escala}px ${escala}px`), a outra uma vertical do mesmo jeito (a
+  segunda com `90deg` de rotação). Juntas formam o quadriculado. Não existe
+  "o quadrado (3,4)" em lugar nenhum do HTML -- é tudo a MESMA imagem de
+  fundo se repetindo.
+- **Grid hexagonal**: como hexágono não dá pra desenhar só com gradiente
+  linear, o fundo é um **SVG desenhado à mão** (`hexSvgDataUri()`, um
+  `<polygon>` por hexágono dentro de um ladrilho que se encaixa sem costura
+  ao repetir), convertido pra `data:image/svg+xml,...` e usado como
+  `background-image` do mesmo jeito.
+
+**Por que não um `<div>` por célula?** Pelo mesmo motivo que a névoa de
+guerra também fundiu células em faixas em vez de 1 `<div>` por célula (ver
+seção 8.4/decisões estruturais): um mapa sem limite de tamanho, com zoom
+bem aberto, pode mostrar milhares de células ao mesmo tempo -- gerar e
+reposicionar milhares de elementos a CADA pixel de movimento de câmera
+travava o navegador. Pintura de fundo é praticamente de graça pro
+navegador (é o motor de CSS nativo fazendo o trabalho, não JavaScript);
+"a célula (3,4)" simplesmente não existe como dado em lugar nenhum -- é
+geometria pura (`pos_x`/`pos_y` em unidades de mundo, convertida pra pixel
+na hora de desenhar), não uma lista de células que alguém itera.
+
+**O TOKEN, esse sim, é um elemento de verdade** -- uma `<div>` por
+`MesaToken`, dentro de um `@forelse ($tokens as $token)` no Blade (uma
+árvore de elementos "de verdade" só faz sentido aqui porque são POUCOS --
+uma mesa raramente tem mais que umas dezenas de tokens -- e cada um
+precisa ser individualmente clicável/arrastável, coisa que uma imagem de
+fundo não permite). A posição de cada `<div>` vem de `estiloToken()`
+(mesmo arquivo), que calcula `left`/`top`/`width`/`height` em pixel a
+partir de `pos_x`/`pos_y` (unidades de mundo) e do zoom/câmera atuais, e
+escreve isso como `style` inline -- é por isso que arrastar um token muda
+só aquele elemento, sem precisar re-desenhar a grade embaixo dele.
+
+A mesma lógica -- elemento de verdade só quando precisa ser POUCO e
+INTERATIVO -- se repete pra paredes (`<div>` por `MesaParede`, pode ser
+clicada pra abrir/fechar porta), desenhos (`<div>`/SVG por `MesaDesenho`) e
+o destaque de seleção de célula; e o oposto -- padrão/imagem, nunca
+elemento -- se repete pra névoa (seção 8.4) e pro mapa de fundo
+(`imagem_fundo`, a mesma camada de `background-image` do grid, só que com
+a imagem do mestre por baixo das linhas).
 
 ---
 
@@ -407,7 +630,7 @@ honesta do que parecer que não pensou sobre.
   próprio (como já foi feito pro editor de layout, `resources/js/ficha-
   layout-editor.js`) resolveria isso.
 - **Matemática de grid hexagonal duplicada entre PHP e JS** (ver seção
-  8.2) -- o ideal seria ter uma ÚNICA fonte da verdade (ex: expor a
+  8.4) -- o ideal seria ter uma ÚNICA fonte da verdade (ex: expor a
   matemática do PHP via uma rota JSON que o JS consulta, ou aceitar o
   round-trip extra em troca de nunca divergir).
 
@@ -519,8 +742,13 @@ do mestre nunca aparece pro jogador).
 | "Por que Livewire e não uma API + front-end separado?" | Seção 1. |
 | "Como o mesmo código roda sistemas de RPG diferentes?" | Seção 3 (o ponto mais importante do projeto). |
 | "Como as fórmulas de atributo são calculadas sem usar eval()?" | Seção 4. |
-| "Como funciona o tempo real da mesa virtual?" | Seção 8.1. |
-| "Qual algoritmo decide o que fica visível/na névoa?" | Seção 8.2. |
+| "Como funciona o tempo real da mesa virtual?" | Seção 8.2. |
+| "Qual algoritmo decide o que fica visível/na névoa?" | Seção 8.4. |
+| "Como funciona um token 'criatura' vs um token 'personagem'?" | Seção 8.3. |
+| "Como funciona a porta/janela na mesa virtual?" | Seção 8.5. |
+| "Como funciona a iniciativa/combate?" | Seção 8.7. |
+| "Qual a diferença entre carregar um mapa salvo e carimbar uma Estrutura?" | Seção 8.9. |
+| "Cada quadrado da grade é uma `<div>`? E o token?" | Seção 8.10 -- grade é padrão CSS/SVG de fundo (nenhum elemento por célula); token é `<div>` de verdade, um por `MesaToken`. |
 | "O que vocês fariam diferente / quais as limitações?" | Seção 10. |
 | "Quantos testes tem, como são organizados?" | Seção 9. |
 | "Como funciona importar um Sistema de um arquivo?" | Seção 11.3 (remapeamento de IDs em duas passadas). |
