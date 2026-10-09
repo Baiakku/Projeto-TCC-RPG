@@ -491,22 +491,155 @@ test('salvarLayout com largura/altura vazias limpa o limite (grava null)', funct
     expect($mesa->altura)->toBeNull();
 });
 
-test('largura/altura da mesa são só referência visual -- não travam o movimento do token', function () {
+test('largura/altura da mesa agora travam o movimento do token na borda mais próxima', function () {
     [$mestreUser, , $campanha] = criarCampanhaComJogador();
     $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
     $mesa = $sessao->mesa()->create(['nome' => 'S1', 'largura' => 5, 'altura' => 5]);
     $token = $mesa->tokens()->create(['nome' => 'Herói']);
     $this->actingAs($mestreUser);
 
-    // move MUITO além da largura/altura definidas (5x5) -- continua
-    // funcionando normalmente, sem abort nem clamp nenhum.
+    // move MUITO além da largura/altura definidas (5x5) -- fica preso na
+    // célula válida mais próxima da borda (col/row 4, a última dentro de
+    // um limite de 5 células), em vez de ir parar lá longe.
     Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
         ->call('moverToken', $token->id, 500.2, 500.9)
         ->assertOk();
 
     $token->refresh();
-    expect((float) $token->pos_x)->toBe(500.5);
-    expect((float) $token->pos_y)->toBe(500.5);
+    expect((float) $token->pos_x)->toBe(4.5);
+    expect((float) $token->pos_y)->toBe(4.5);
+});
+
+test('criarToken grudado além do limite nasce preso na borda', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $sessao->mesa()->create(['nome' => 'S1', 'largura' => 5, 'altura' => 5]);
+    $this->actingAs($mestreUser);
+
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('novoTokenNome', 'Herói')
+        ->call('criarToken', 500, 500);
+
+    $token = $sessao->fresh()->mesa->tokens()->first();
+    expect((float) $token->pos_x)->toBe(4.5);
+    expect((float) $token->pos_y)->toBe(4.5);
+});
+
+test('redimensionar um token além do limite empurra ele pra dentro', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1', 'largura' => 5, 'altura' => 5]);
+    $token = $mesa->tokens()->create(['nome' => 'Herói', 'pos_x' => 4.5, 'pos_y' => 4.5, 'tamanho' => 1]);
+    $this->actingAs($mestreUser);
+
+    // 1x1 encostado no canto cabe; virar 3x3 (centro +/- 1.5) estouraria
+    // o limite de 5 -- tem que ser empurrado pra caber inteiro.
+    Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('abrirToken', $token->id)
+        ->set('tokenEditTamanho', 3)
+        ->call('salvarToken');
+
+    $token->refresh();
+    expect($token->tamanho)->toBe(3);
+    expect((float) $token->pos_x)->toBeLessThanOrEqual(3.5);
+    expect((float) $token->pos_y)->toBeLessThanOrEqual(3.5);
+});
+
+test('encolher a mesa com token fora do novo limite bloqueia e avisa, sem salvar', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1']);
+    $token = $mesa->tokens()->create(['nome' => 'Herói', 'pos_x' => 50.5, 'pos_y' => 50.5]);
+    $this->actingAs($mestreUser);
+
+    $componente = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('iniciarEdicaoLayout')
+        ->set('layoutLargura', 5)
+        ->set('layoutAltura', 5)
+        ->call('salvarLayout');
+
+    $componente->assertSet('editandoLayout', true); // nunca fechou o painel
+    $componente->assertSet('tokensForaDoLimiteIds', [$token->id]);
+
+    $mesa->refresh();
+    expect($mesa->largura)->toBeNull(); // nada foi salvo
+    $token->refresh();
+    expect((float) $token->pos_x)->toBe(50.5); // token não foi mexido
+});
+
+test('opção "mover pra borda" resolve o aviso e aplica o novo limite', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1']);
+    $token = $mesa->tokens()->create(['nome' => 'Herói', 'pos_x' => 50.5, 'pos_y' => 50.5]);
+    $this->actingAs($mestreUser);
+
+    $componente = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('layoutLargura', 5)
+        ->set('layoutAltura', 5)
+        ->call('salvarLayout')
+        ->call('moverTokensParaBorda');
+
+    $componente->assertSet('tokensForaDoLimiteIds', []);
+    $componente->assertSet('editandoLayout', false); // salvou e fechou o painel
+
+    $mesa->refresh();
+    expect($mesa->largura)->toBe(5);
+    $token->refresh();
+    expect((float) $token->pos_x)->toBe(4.5);
+    expect((float) $token->pos_y)->toBe(4.5);
+});
+
+test('opção "excluir" apaga os tokens fora e aplica o novo limite', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1']);
+    $dentro = $mesa->tokens()->create(['nome' => 'Fica', 'pos_x' => 2.5, 'pos_y' => 2.5]);
+    $fora = $mesa->tokens()->create(['nome' => 'Sai', 'pos_x' => 50.5, 'pos_y' => 50.5]);
+    $this->actingAs($mestreUser);
+
+    $componente = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->set('layoutLargura', 5)
+        ->set('layoutAltura', 5)
+        ->call('salvarLayout')
+        ->call('excluirTokensForaDoLimite');
+
+    $componente->assertSet('editandoLayout', false);
+
+    $mesa->refresh();
+    expect($mesa->largura)->toBe(5);
+    expect($mesa->tokens()->pluck('id')->all())->toBe([$dentro->id]);
+    expect(MesaToken::find($fora->id))->toBeNull();
+});
+
+test('opção "mover manualmente" só dispensa o aviso, sem salvar nem mexer em token', function () {
+    [$mestreUser, , $campanha] = criarCampanhaComJogador();
+    $sessao = $campanha->sessoes()->create(['nome' => 'S1', 'status' => Sessao::STATUS_PREPARANDO]);
+    $mesa = $sessao->mesa()->create(['nome' => 'S1']);
+    $token = $mesa->tokens()->create(['nome' => 'Herói', 'pos_x' => 50.5, 'pos_y' => 50.5]);
+    $this->actingAs($mestreUser);
+
+    $componente = Livewire::test(MesaVirtualBoard::class, ['sessao' => $sessao, 'papel' => 'mestre'])
+        ->call('iniciarEdicaoLayout')
+        ->set('layoutLargura', 5)
+        ->set('layoutAltura', 5)
+        ->call('salvarLayout')
+        ->call('dispensarAvisoLimiteTokens');
+
+    $componente->assertSet('tokensForaDoLimiteIds', []);
+    $componente->assertSet('editandoLayout', true); // painel continua aberto
+
+    $mesa->refresh();
+    expect($mesa->largura)->toBeNull(); // ainda não salvou
+
+    // agora que o mestre "moveu manualmente" (simulado aqui direto no
+    // banco), salvar de novo passa direto sem aviso nenhum.
+    $token->update(['pos_x' => 2.5, 'pos_y' => 2.5]);
+    $componente->call('salvarLayout');
+    $componente->assertSet('editandoLayout', false);
+
+    $mesa->refresh();
+    expect($mesa->largura)->toBe(5);
 });
 
 test('jogador só move o token que ele controla, não os dos outros', function () {

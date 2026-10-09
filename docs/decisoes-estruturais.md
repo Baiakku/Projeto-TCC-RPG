@@ -6106,3 +6106,619 @@ não corrigisse junto.
 
 `composer dump-autoload` limpo (zero avisos) e os 585 testes
 continuam passando depois da mudança.
+
+---
+
+## 2026-10-06 -- Layout da ficha dos 3 sistemas seedados passa a viver no seeder
+
+**Problema:** nenhum dos três seeders (`DndSistemaSeeder`,
+`TormentaSistemaSeeder`, `KrigersSistemaSeeder`) gravava
+`layout_x/y/largura/altura` (Modulo) nem `posicao_x/y/largura/altura`
+(Campo) -- o layout bonito que D&D 5e e Tormenta20 já tinham no banco
+dev tinha sido montado à mão, uma vez, pelo editor visual (seção 6 de
+`docs/explicacao-tecnica-tcc.md`), e um `migrate:fresh --seed` do zero
+perderia tudo (todo módulo nasceria em `layout_x=layout_y=0`
+sobrepondo os outros, todo campo em `posicao_x=posicao_y=0` dito
+mesmo). Krigers nem tinha o layout bom -- os módulos "Atributos" e
+"pericias" (nome em minúsculo) ficavam lado a lado em meia largura
+cada, e a primeira linha de "pericias" saía fora de ordem (Arcanismo
+antes de Acrobacia).
+
+**Correção:** `moduloFicha()` nos três seeders ganhou um parâmetro
+`$layout` opcional -- além de entrar no `firstOrCreate` de criação,
+corrige explicitamente um módulo que já existia de antes (mesmo
+espírito do ajuste de `papel`/`papel_catalogo` que `moduloCatalogo()`
+já fazia). Um novo helper `posGrid(int $ordem, int $porLinha = 4, int
+$largura = 3)` calcula `posicao_x/y` a partir do `ordem` 1-based que
+cada campo já recebe (preenche um grid de N colunas, linha por linha,
+na ordem de criação) -- cobre os módulos "Atributos" e "Perícias" dos
+3 sistemas, que são grids uniformes. O módulo "Combate" (D&D/Tormenta)
+é irregular de propósito (Pontos de Vida/Mana ganham um bloco maior,
+por serem os números mais consultados durante o jogo), então ficou
+com `posicao_x/y/largura/altura` escritos à mão por campo, copiados
+exatamente do layout que já existia e funcionava bem.
+
+Krigers virou full-width (igual D&D/Tormenta) em vez de meio-a-meio, e
+o módulo "pericias" foi renomeado pra "Perícias" -- com um
+`Modulo::where(...)->update(['nome' => 'Perícias'])` logo antes de
+chamar `moduloFicha()`, pra RENOMEAR o módulo que já existia em vez de
+criar um "Perícias" novo duplicado (`moduloFicha()` casa por nome
+exato; sem esse passo o antigo "pericias" ficaria órfão no banco).
+
+**Verificação:** rodei `seed()` dos três seeders direto contra os
+sistemas reais do banco dev (ids 1, 2, 26) -- script conferiu
+matematicamente que não sobra nenhum campo se sobrepondo dentro de
+nenhum módulo (0 encontradas), e `Livewire::test(FichaEditor::class,
+['ficha' => $ficha])->html()` renderizou as 3 fichas sem erro,
+com os valores de `grid-column`/`grid-row` exatamente como esperado.
+585 testes continuam passando (as duplicidades de seeders --
+`DndSistemaSeederTest`/`TormentaSistemaSeederTest`, que rodam o seed()
+duas vezes e conferem idempotência -- não quebraram).
+
+---
+
+## 2026-10-09 -- Cabeçalho da foto do personagem ficava atrás dos cards de módulo
+
+**Problema:** no editor de ficha (`ficha-editor.blade.php`), o popover de
+trocar/remover a foto do personagem (dentro do cabeçalho com nome/foto)
+às vezes renderizava ATRÁS dos cards de módulo da grade, em vez de por
+cima -- mesmo o popover tendo `z-20`.
+
+**Causa:** o cabeçalho usa `backdrop-blur-sm` (Tailwind), e
+`backdrop-filter` cria um novo *stacking context* no CSS. Um `z-index`
+num descendente só compete dentro do PRÓPRIO stacking context local --
+não contra elementos IRMÃOS que têm o seu próprio stacking context
+separado. Os cards de módulo, mais abaixo no DOM e também com
+`backdrop-blur-sm`, acabavam pintando por cima do cabeçalho inteiro
+(incluindo o popover `z-20` preso lá dentro), porque o stacking context
+do cabeçalho em si não tinha nenhum `z-index` pra competir com o dos
+cards.
+
+**Correção:** `relative z-30` no próprio `<div>` do cabeçalho (não só
+no popover interno) -- isso eleva o stacking context inteiro, popover
+incluso, acima dos cards.
+
+**Verificação:** `Livewire::test(FichaEditor::class, ['ficha' =>
+$ficha])->html()` confirma a classe presente no HTML renderizado; `php
+artisan test --filter=FichaEditor` (6/6) sem regressão.
+
+---
+
+## 2026-10-09 -- `MesaVirtualBoard` dividido em traits por assunto
+
+**Problema:** `app/Livewire/MesaVirtualBoard.php` tinha crescido pra
+2161 linhas, 80+ métodos, misturando ~10 assuntos diferentes (layout da
+mesa, névoa de guerra, paredes/portas/janelas, tokens, régua/desenho
+livre, combate/iniciativa, chat/rolagens, mapas salvos/estruturas) numa
+única classe -- difícil de navegar e de revisar mudança isolada de um
+assunto sem rolar o arquivo inteiro.
+
+**Decisão:** dividir em 8 *traits* (`App\Livewire\Concerns\Gerencia*`),
+uma por assunto, cada uma com suas próprias propriedades públicas e
+métodos, copiados verbatim (nenhuma lógica mudou). Trait, não um
+Livewire component separado de propósito -- trait faz parte da MESMA
+instância de classe (`$this` dentro de qualquer trait é o mesmo
+`MesaVirtualBoard`), preservando 100% da reatividade de propriedade e
+da descoberta de `#[On(...)]` do Livewire sem precisar reconectar nada
+entre as partes (um component separado arriscaria quebrar o estado
+grande do Alpine.js compartilhado -- câmera, pan/zoom -- e o padrão de
+evento→render() em tempo real que a Mesa Virtual inteira depende).
+
+Traits criadas: `GerenciaLayoutDaMesa`, `GerenciaNevoaDeGuerra`,
+`GerenciaParedes`, `GerenciaTokens`, `GerenciaDesenhos`,
+`GerenciaCombate`, `GerenciaChatERolagens`,
+`GerenciaMapasEEstruturas`. A classe principal ficou só com
+autorização/ciclo de vida da sessão (`mount()`, `autorizar()`,
+`confirmarPresenca()`, controle de status) e `render()` (que precisa
+montar dados de todos os assuntos de uma vez só, então continua
+referenciando praticamente todos os models). As duas constantes
+(`RAIO_VISAO_JOGADOR`, `ALCANCE_PORTA_JOGADOR`) ficaram na classe
+principal porque são usadas via `self::` dentro de traits diferentes
+(`GerenciaTokens`/`GerenciaParedes`) -- `self::` dentro de uma trait
+resolve contra a classe que a usa em tempo de execução, então isso
+funciona sem nenhum ajuste extra.
+
+Resultado: arquivo principal caiu de 2161 pra 504 linhas; as 8 traits
+somam ~1850 linhas organizadas por assunto.
+
+**Verificação:** `composer dump-autoload` limpo e `php artisan test`
+-- 585 testes passando, zero regressão de comportamento.
+
+---
+
+## 2026-10-09 -- Largura/altura da mesa passam a travar de verdade (token, não câmera)
+
+**Problema:** largura/altura (App\Models\MesaVirtual) sempre foram só
+uma referência VISUAL -- um contorno tracejado marcando onde o mapa
+"deveria" acabar, sem travar token nem câmera (ver migration
+`2026_09_17_120000_add_largura_altura_a_mesas_virtuais.php`, decisão
+original de manter a mesa genuinamente infinita). O usuário pediu pra
+virar um limite de verdade: token não pode mais ser criado, arrastado
+ou redimensionado pra fora da área definida.
+
+**Correção:** `MesaVirtual` ganhou `dentroDoLimite(x, y, tamanho)` e
+`clampDentroDoLimite(x, y, tamanho)` -- testam/empurram o FOOTPRINT
+inteiro do token (centro +/- metade do tamanho), não só o ponto
+central, senão um token grande encostando na borda contaria como
+"dentro" com metade dele pra fora. Sem largura/altura definidos (null),
+os dois continuam de boa (sempre dentro, nunca empurra) -- mesa
+continua infinita por padrão. `GerenciaTokens::criarToken()`/
+`moverToken()`/`adicionarMeuToken()`/`salvarToken()` (resize) passaram
+a clampar a posição final contra o limite -- silenciosamente (empurra
+pra dentro, não rejeita com 422), igual o reencaixe na célula mais
+próxima que esses métodos já faziam. A câmera continua livre pra rolar
+além do contorno, de propósito -- só não tem pra onde arrastar um token
+até lá.
+
+**Conflito ao ENCOLHER uma mesa já em uso:** se o mestre definir (ou
+diminuir) largura/altura e algum token que já existe ficaria fora da
+nova área, `GerenciaLayoutDaMesa::salvarLayout()` BLOQUEIA o
+salvamento (não aplica largura/altura/grid_tipo nenhum) e preenche
+`$tokensForaDoLimiteIds` -- o blade mostra um aviso com a contagem e 3
+opções de resolução, nunca perde ou prende um token silenciosamente:
+- **Mover manualmente** (`dispensarAvisoLimiteTokens()`) -- só descarta
+  o aviso, sem salvar nada; o painel continua aberto e a mesa continua
+  clicável por trás dele, o mestre arrasta os tokens indicados e clica
+  "Salvar" de novo.
+- **Mover pra borda mais próxima** (`moverTokensParaBorda()`) -- aplica
+  `clampDentroDoLimite()` em cada token fora, depois chama
+  `salvarLayout()` de novo (agora sem ninguém de fora, aplica normal).
+- **Excluir os tokens de fora** (`excluirTokensForaDoLimite()`) --
+  reaproveita `removerToken()` (GerenciaTokens) token por token, herdando
+  de graça os mesmos cuidados que ele já tem (passar a vez se for quem
+  está no turno, apagar imagem do disco), depois salva de novo.
+
+**Dificuldade encontrada:** a sintaxe curta `@php($var = expr)` no
+Blade, dentro de um `@if` que o `Livewire\Mechanisms\ExtendBlade`
+instrumenta pra suporte a `wire:key`, compilava pra PHP quebrado (sem
+`?>` de fechamento), corrompendo a compilação de TUDO que vinha depois
+no arquivo -- só estourava um erro de sintaxe lá embaixo, no loop de
+tokens, longe de onde estava o problema de verdade. Resolvido evitando
+essa sintaxe (usando `count($tokensForaDoLimiteIds)` inline em vez de
+uma variável `@php`).
+
+**Verificação:** `php artisan test` -- 591 testes passando (6 novos
+cobrindo clamp em criar/mover/redimensionar token, bloqueio ao
+encolher, e as 3 opções de resolução; 1 teste antigo que afirmava
+"largura/altura não trava o token" foi reescrito pra afirmar o
+contrário, intencional).
+
+---
+
+## 2026-10-09 -- Régua e "N quadrados" do arraste de token mediam o pixel cru, não a célula
+
+**Problema:** usuário reportou que a régua (linha/cone/círculo) e o
+rótulo "N quadrados" que aparece arrastando um token estavam errados.
+Causa: os dois media a distância entre o PIXEL CRU do cursor do mouse
+(`telaParaMundo()`, posição contínua, sem nenhum encaixe de grade) em
+vez da célula onde a régua/token de fato vai ficar. O encaixe na célula
+só acontecia depois, ao SOLTAR (`calcularCelula()`, usado em
+`soltar()`/`finalizarDesenhoForma()`) -- então, durante o arraste, o
+número mostrado carregava ruído de fração de célula dependendo de
+exatamente onde dentro da célula o mouse estava (ex: um arraste que
+visualmente cobre 5 quadrados certinhos podia mostrar "4.87 quadrados"
+só porque o cursor não pousou no centro exato de cada célula).
+
+Passou despercebido porque o único teste "ao vivo" dessa feature até
+então era via Playwright com coordenadas de mouse calculadas pra cair
+EXATAMENTE no centro de cada célula (ver entrada de 2026-09-17 sobre a
+decisão de distância em linha reta) -- um mouse de verdade quase nunca
+acerta esse centro exato, então o bug não aparecia no teste automatizado.
+
+**Correção:** nova função `pontoReguaEncaixado(mundo, ferramenta)` --
+encaixa o ponto na célula mais próxima via `calcularCelula()` (a mesma
+já usada ao soltar), só para as ferramentas de MEDIÇÃO (linha/cone/
+círculo); 'livre' e 'borracha' continuam em pixel cru de propósito
+(são anotação/apagador, não medição -- encaixar travaria o desenho
+livre) e `sem_grid` também continua cru (não existe célula nenhuma pra
+encaixar). `iniciarDesenhoForma()`/`atualizarDesenhoForma()` passam a
+encaixar `desenhoInicio`/`desenhoAtual` nesse ponto já na origem --
+régua, destaque de "atingidos" e contagem de tamanho (todos lidos de
+`montarDesenhoEmAndamento()`) ficam certos de graça, sem precisar
+mexer em mais nada.
+
+Pro contador "N quadrados" do arraste de token, `distanciaArrasteAtual()`
+passou a encaixar só o ponto ATUAL (via `calcularCelula()`) antes de
+medir contra `arrasteInicioMundo` (que já chega encaixado, é a posição
+confirmada pelo servidor) -- sem mexer em `posicoesLocais` (que
+continua em pixel cru de propósito, é o que faz o TOKEN seguir o mouse
+suavemente na tela durante o arraste; só o NÚMERO mostrado precisava
+encaixar, não o rastro visual).
+
+**Dificuldade encontrada (regressão própria, corrigida antes de
+terminar):** os comentários novos usaram aspas duplas literais dentro
+do bloco `x-data="{ ... }"` -- quebrou o atributo HTML no meio e
+travou a inicialização do Alpine inteiro (sintoma: dezenas de erros
+"X is not defined" no console, um por propriedade/método, porque o
+`x-data` inteiro falhou silenciosamente). Mesmo cuidado que já estava
+documentado no próprio arquivo (`celulaIndiceGenerica()`,
+`verticeHexMaisProximo()`) -- só não foi respeitado nos comentários
+novos desta rodada. Corrigido trocando por aspas simples.
+
+**Verificação:** Playwright contra um usuário/mesa de teste descartável
+(criado e removido via tinker, nunca tocando os dados do usuário) --
+arraste de régua e de token, cada um com 5 células de distância E um
+deslocamento deliberado de ~35% de célula nos dois pontos (pra expor o
+ruído antigo), mostrou "5 quadrados" limpo nos dois casos. `php artisan
+test` -- 591 passando, sem teste novo (mudança pura de JS/Alpine no
+cliente, mesmo padrão da entrada de 2026-09-17 sobre distância em
+linha reta).
+
+---
+
+## 2026-10-09 -- Botão "x" de apagar token atrapalhava com zoom bem afastado
+
+**Problema:** usuário reportou que, com o zoom bem afastado, aparecia
+um "x" pra apagar o token em cima dele. Causa: o botão de apagar tem
+tamanho FIXO em CSS (`h-4 w-4` = 16px), que nunca acompanha o zoom; o
+token, por sua vez, tem um raio com piso de 7px (tamanho=1) quando bem
+afastado (`raioTokenPx()`, `Math.max(14, Math.min(80, escala * 0.7))`
+-- nunca fica menor que isso, de propósito, pra continuar clicável bem
+de longe). Resultado: nesse zoom, o botão (e a área invisível dele que
+reage a hover, já que fica `opacity-0` até passar o mouse) fica do
+tamanho do token inteiro ou MAIOR -- qualquer clique/arraste normal
+perto do token acaba passando por cima dessa área e revelando o "x" à
+toa, cobrindo o próprio token.
+
+**Correção:** `x-show="raioTokenPx(tamanho) >= 16"` no botão -- some
+da tela (não só fica transparente) quando o token está pequeno demais
+pra esse badge de canto não dominar ele. Threshold de 16 escolhido pra
+bater com o próprio tamanho do botão (diâmetro do token pelo menos 2x
+o badge). Reativo ao zoom automaticamente (Alpine rastreia a leitura de
+`this.zoom` que acontece dentro de `raioTokenPx()`, mesmo chamada
+indireta). Apagar continua funcionando normalmente -- só precisa
+aproximar o zoom o bastante pra ter espaço pro botão aparecer de novo.
+
+**Verificação:** Playwright contra um usuário/mesa de teste descartável
+(criado e removido via tinker) -- zoom normal: botão presente no DOM;
+depois de rolar a roda do mouse pra afastar bastante: botão desaparece
+(mesmo com o mouse em cima do token); voltando o zoom pra perto: botão
+reaparece. `php artisan test` -- 591 passando, sem teste novo (mudança
+pura de JS/Alpine no cliente).
+
+---
+
+## 2026-10-09 -- Fileira de botões de texto vira barra lateral de ícones
+
+**Problema:** a Mesa Virtual tinha acumulado, feature por feature ao
+longo do projeto, ~9 botões de texto (Régua, Desenhar, Histórico,
+Layout, Iniciativa, Névoa, Paredes, Carregar Mapa, Estruturas) numa
+única fileira horizontal no cabeçalho -- quebrava linha numa tela
+comum, e piorava numa estreita.
+
+**Decisão (levantadas 4 opções com o usuário, escolhida):** virar uma
+barra lateral fixa de ícones ao lado do tabuleiro (estilo Roll20/
+Foundry VTT), em vez da fileira de texto -- igual em QUALQUER tamanho
+de tela (confirmado explicitamente: não é só-desktop com fallback pro
+texto no mobile, a barra de ícones vale também no celular). Cada botão
+mostra só o ícone, com `title="..."` (tooltip nativo do navegador, já
+usado em `components/sidebar.blade.php`). Os botões de CICLO DE VIDA
+da sessão (+ Token, Abrir para Jogadores/Iniciar Sessão/Encerrar
+Sessão, + Adicionar meu token do jogador) continuam no cabeçalho --
+são ações de estado da sessão, não ferramentas que se liga/desliga.
+
+Escopo deliberadamente contido: só os BOTÕES mudaram de lugar/forma.
+Os painéis que cada um abre continuam exatamente como eram (mesmos
+`wire:click`/`@click`, mesmas condições Livewire, mesma posição --
+ainda uma barra que empurra o tabuleiro pra baixo quando abre).
+Nenhuma mudança em `app/Livewire/MesaVirtualBoard.php` nem nas traits
+em `app/Livewire/Concerns/` -- 100% Blade/Tailwind.
+
+**Estrutura:** a barra (`shrink-0`, coluna vertical de botões 9x9) fica
+num novo wrapper `flex flex-row items-start gap-3` que ENVOLVE (sem
+alterar por dentro) o `lg:flex-row` que já existia pra dividir
+tabuleiro x painel-direito (token selecionado/chat) -- essa divisão é
+uma preocupação DIFERENTE (empilha abaixo de 1024px, lado a lado
+acima) da barra de ícones (nunca empilha, fica ao lado do tabuleiro em
+qualquer largura).
+
+**Ícones:** 4 reaproveitados de SVGs que já existiam no projeto (Layout
+= grade de `mestre/nav.blade.php`, Paredes = 2 retângulos, Carregar
+Mapa = lupa, mesma convenção `viewBox 16x16`/`stroke="currentColor"`);
+Histórico manteve o emoji 🎲 que já estava em uso; Régua, Desenhar,
+Iniciativa, Névoa e Estruturas ganharam SVGs novos desenhados na mesma
+convenção (régua diagonal com marcações, lápis, lista numerada,
+nuvem, carimbo).
+
+**Verificação:** `php artisan test` -- 591 passando (mudança é só
+Blade/Tailwind, nenhum teste depende de texto/ícone de botão de
+ferramenta). Playwright contra um usuário/mesa de teste descartável
+(criado e removido via tinker): os 9 ícones aparecem na barra lateral
+com os `title` certos; clicar em "Paredes" abre o painel normalmente
+(confirmado pelo botão "Porta" aparecendo) e o ícone muda pro estado
+ativo (borda/fundo accent); reduzindo a viewport pra tamanho de
+celular (390px), a barra continua ao lado do tabuleiro sem estourar a
+largura da tela (`scrollWidth === clientWidth`). Screenshots conferidos
+visualmente nos dois tamanhos antes de considerar concluído.
+
+---
+
+## 2026-10-09 -- Barra de ícones desalinhada do topo do tabuleiro
+
+**Problema:** usuário reportou a barra de ícones (ver entrada acima)
+um pouco desalinhada do topo do tabuleiro -- o primeiro ícone (Régua)
+ficava mais alto que a borda de cima da grade, porque a coluna ao lado
+da barra começa com a barrinha de zoom (botões `h-7`=28px + `mb-2`=8px
+de margem, 36px no total) ANTES do tabuleiro de verdade, e a barra
+(`items-start` no flex row) alinhava com o topo da COLUNA inteira, não
+com o tabuleiro em si.
+
+**Correção:** `mt-[29px]` no container da barra -- 36px (altura da
+barrinha de zoom) menos 7px (padding `p-1.5` + borda do próprio
+container da barra, que empurram o ÍCONE pra baixo em relação ao topo
+do container). Confirmado via Playwright medindo a posição em pixel
+real dos dois elementos (`boundingBox().y`) até bater exatamente
+(diferença 0, era 7px antes do ajuste fino).
+
+**Sobre a régua "quebrada de novo" (reportado na mesma mensagem):**
+investigado a fundo (painel abre, ferramenta seleciona, arraste
+calcula e desenha a distância corretamente -- testado linha/cone/
+círculo com `php artisan test` limpo e Playwright numa mesa nova, sem
+nenhum bug reproduzido na matemática/renderização). A suspeita mais
+provável é a MESMA barra desalinhada tendo dado a impressão de "tá
+tudo errado" -- não uma regressão separada na régua em si. Achado
+colateral digno de registro: a ferramenta "Some sozinho" (apaga
+sozinha ~5s depois de soltar) depende inteiramente de um
+`setTimeout()` no CLIENTE -- se a aba fechar/recarregar antes dos 5s,
+o desenho fica órfão no banco pra sempre (visto de primeira mão
+testando: desenhos de execuções de teste anteriores, fechadas rápido
+demais, voltavam a aparecer a cada novo carregamento da página). Não é
+uma regressão desta rodada, mas é uma limitação real que vale lembrar
+se o sintoma for "réguas antigas acumulando na mesa".
+
+**Verificação:** `php artisan test` -- 591 passando. Playwright: topo
+do primeiro ícone e topo do tabuleiro na mesma coordenada Y exata;
+arraste de régua numa mesa limpa mostra "3 quadrados" certinho.
+
+**Correção (ida e volta):** o ajuste acima (`mt-[29px]`) alinhava o
+ÍCONE (botão) com o CONTEÚDO do tabuleiro -- mas comparei a coordenada
+errada. Usuário mandou print mostrando a BORDA da barra (container
+com `rounded border`, não o botão em si) visivelmente mais alta que a
+BORDA do tabuleiro -- exatamente o par que o olho humano compara,
+porque são as duas caixas com contorno visível. O container da barra
+tem padding+borda próprios (`p-1.5` + `border` = 7px) ANTES do botão,
+então alinhar "botão com conteúdo do tabuleiro" deixa a BORDA da barra
+7px mais alta que a borda do tabuleiro -- o desalinhamento residual
+que o usuário viu.
+
+Revertido pra `mt-9` (36px cru, sem descontar o padding/borda do
+container) -- isso alinha as DUAS BORDAS exatamente (confirmado via
+Playwright comparando `boundingBox()` do container pai do botão
+Régua contra o `boundingBox()` do tabuleiro: mesma coordenada Y,
+diferença zero) e bate com o print recortado que o usuário mandou,
+reproduzido e comparado lado a lado.
+
+---
+
+## 2026-10-09 -- Zoom/Centralizar viram o último grupo da barra de ícones
+
+**Problema/pedido:** usuário perguntou onde mais daria pra colocar os
+botões de zoom (−/100%/+/Centralizar), que viviam numa barrinha
+própria acima do tabuleiro -- essa barrinha era, por sinal, a mesma
+coisa que forçava o ajuste `mt-9` na barra de ícones (entrada
+anterior). Levantadas 2 opções (continuar no final da barra de ícones,
+ou virar um overlay flutuante num canto do tabuleiro); escolhida a
+primeira.
+
+**Correção:** zoom/Centralizar entraram como o ÚLTIMO grupo da mesma
+barra lateral (depois de um separador, mesmo padrão que já separa
+Régua/Desenhar/Histórico das ferramentas exclusivas do mestre) --
+fora da divisão por papel (`@if papel===mestre`), porque jogador
+também precisa dar zoom/centralizar. `−`/`+` viraram botões `h-9 w-9`
+iguais aos outros; o "100%" virou um `<span>` de texto simples (sem
+borda, não é botão); "Centralizar" ganhou um ícone de mira (círculo +
+4 tracinhos) em vez do texto, consistente com o resto da barra.
+
+A barrinha de zoom antiga (acima do tabuleiro) foi REMOVIDA por
+completo -- com ela fora, não sobra mais nada entre o topo da coluna e
+o tabuleiro de verdade, então o `mt-9` da barra de ícones também saiu:
+agora dock e tabuleiro simplesmente começam no mesmo Y sem nenhum
+ajuste de margem, o alinhamento fica "de graça" em vez de depender de
+um número calculado à mão.
+
+**Verificação:** `php artisan test` -- 591 passando. Playwright:
+`boundingBox()` do dock e do tabuleiro na mesma coordenada Y (diferença
+zero, sem nenhum `mt-*`); clicar 3x em "+" muda de 100% pra 160%;
+clicar em "Centralizar" volta pra 100%; nenhum vestígio da barra de
+zoom antiga sobrando na página.
+
+---
+
+## 2026-10-09 -- Painéis de ferramenta viram flutuantes em vez de empurrar o tabuleiro
+
+**Problema/pedido:** usuário perguntou se havia outro jeito de mostrar
+os painéis de ferramenta (Régua, Desenhar, Layout, Criar Token,
+Iniciativa, Histórico, Névoa, Paredes, Carregar Mapa, Estruturas) sem
+ser "em cima da mesa" -- hoje cada um era um `<div>` irmão em fluxo de
+documento normal, empurrando o tabuleiro (e tudo abaixo) pra baixo
+toda vez que abria. Levantadas 2 opções (flutuante ancorado ao lado do
+dock de ícones, ou dentro da coluna direita junto do chat); escolhida
+a primeira -- a maioria dessas ferramentas (Paredes, Névoa, Régua)
+precisa que o usuário veja e clique no tabuleiro ENQUANTO o painel
+está aberto, então um modal cobrindo tudo não serviria.
+
+**Correção:** os 10 painéis passaram de `position` normal (fluxo) pra
+`absolute left-[62px] top-0 z-30 w-80 max-w-[calc(100vw-5rem)]
+max-h-full overflow-y-auto` -- flutuam sobre o canto esquerdo do
+tabuleiro, ancorados ao lado do dock de ícones, sem empurrar mais
+nada. Fundo trocou de `bg-ink/60 backdrop-blur-sm` (desenhado pra
+ficar em cima de um fundo só escuro) pra `bg-[#14141c]` sólido (mesma
+cor já usada nos painéis da coluna direita) -- legibilidade por cima
+da grade/tokens do tabuleiro embaixo. `max-h-full` + `overflow-y-auto`
+é a rede de segurança pros painéis com lista (Carregar Mapa,
+Estruturas, Histórico): se o conteúdo crescer além da altura
+disponível, o painel rola por dentro em vez de vazar da tela.
+
+**`left-[62px]` explicado:** largura real do dock (36px dos botões +
+12px de padding `p-1.5` + 2px de borda = 50px) mais os 12px do `gap-3`
+entre dock e tabuleiro no wrapper = 62px -- o flyout começa exatamente
+onde o tabuleiro começaria, overlapping o canto esquerdo dele.
+
+**Por que precisou MOVER os painéis no arquivo (não só trocar
+classe):** `position: absolute` sempre resolve contra o ancestral
+posicionado (`relative`/`absolute`/`fixed`) mais próximo na árvore do
+DOM -- os painéis eram irmãos do CABEÇALHO (vinham ANTES do wrapper
+dock+tabuleiro no documento), então só adicionar `absolute` neles
+posicionaria relativo a algum ancestral mais distante (ou nenhum),
+nunca encostado no dock. Os 603 linhas dos 10 painéis foram realocadas
+pra dentro do wrapper `<div class="relative flex flex-row items-start
+gap-3">` (mesmo wrapper do dock, que ganhou `relative` de propósito),
+logo depois do dock fechar -- movido via `sed` com offsets de linha
+exatos (extração + remoção + reinserção), não reescrito à mão, pra
+eliminar risco de erro de transcrição num bloco desse tamanho.
+
+**Fora do escopo, deixados como estavam:** a barra "Clique na mesa pra
+carimbar [estrutura]" (dica contextual transitória, não uma
+ferramenta) e o HUD "Rodada N" do combate ativo (status sempre visível
+durante combate, não um painel que se liga/desliga) -- nenhum dos dois
+é "ferramenta" no sentido que o usuário perguntou, continuam no fluxo
+normal.
+
+**Verificação:** `php artisan test` -- 591 passando (mudança 100%
+Blade/Tailwind, nenhuma mudança em PHP/Livewire). Playwright contra um
+usuário/mesa de teste descartável: testados 7 dos 10 painéis
+(Paredes, Névoa, Layout, Carregar Mapa, Estruturas, Régua, Histórico)
+-- em TODOS, `boundingBox()` do tabuleiro ficou idêntico antes/depois
+de abrir (zero deslocamento, confirmando que não empurra mais nada);
+conteúdo do painel visível e legível por cima da grade; ícone
+correspondente no dock acende o estado ativo; abrir um painel diferente
+fecha o anterior automaticamente (mesma `fecharPaineisLaterais()` de
+sempre). Mobile (390px): painel aberto não estoura a largura da tela
+(`scrollWidth === clientWidth`), cobre boa parte do tabuleiro (esperado
+-- é overlay) mas o botão "Fechar" continua alcançável.
+
+---
+
+## 2026-10-09 -- Clicar de novo no ícone já selecionado agora desmarca (toggle)
+
+**Problema:** Régua e Desenhar (`@click` puro em Alpine) já alternavam
+entre abrir/fechar clicando no próprio ícone de novo. Os outros 7
+(Layout, Iniciativa, Histórico, Névoa, Paredes, Carregar Mapa,
+Estruturas -- todos `wire:click="iniciarXxx"`) não: cada `iniciarXxx()`
+só fazia `fecharPaineisLaterais()` (fecha qualquer OUTRO painel aberto)
+seguido de `$this->flag = true` incondicional -- clicar de novo no
+mesmo ícone com o painel já aberto não tinha efeito nenhum (continuava
+aberto). Usuário pediu consistência: clicar no ícone já selecionado
+deve desmarcar.
+
+**Correção:** padrão idêntico nos 7 métodos --
+```php
+$jaAberto = $this->editandoLayout;   // guarda ANTES de fechar tudo
+$this->fecharPaineisLaterais();       // fecha qualquer outro painel
+$this->editandoLayout = ! $jaAberto;  // nega o que já estava: fecha se já tava aberto, abre se tava fechado
+```
+Guardar `$jaAberto` ANTES de `fecharPaineisLaterais()` é essencial --
+esse método zera a PRÓPRIA flag também (é o que fecha todo mundo), lendo
+depois sempre daria `false` e a negação nunca fecharia nada.
+`iniciarHistoricoRolagens()` manteve a particularidade de não ter
+`autorizarMestre()` (histórico é dos dois papéis) e de sempre resetar
+`filtroAutorHistorico` independente do toggle.
+
+**Verificação:** `php artisan test` -- 591 passando. Playwright: os 8
+ícones (7 corrigidos + Régua como controle, que já funcionava) testados
+em sequência de 3 cliques -- abre, fecha, reabre -- confirmado certo em
+todos; trocar de painel clicando num ícone DIFERENTE continua fechando
+o anterior e abrindo o novo, sem regressão.
+
+---
+
+## 2026-10-09 -- Nem todo ícone acendia laranja quando selecionado
+
+**Problema:** usuário notou que, na barra de ícones, uns acendiam
+laranja quando o painel deles estava aberto e outros não. Causa: cada
+ícone foi escrito em momentos diferentes copiando o botão de texto
+original, e dois deles (Layout, Iniciativa) nunca ganharam a classe
+condicional de estado ativo -- ficavam sempre cinza, abertos ou não.
+Um terceiro (Névoa) tinha classe condicional, mas presa a
+`$mesa->fog_ativo` (névoa LIGADA) em vez de `$editandoFog` (painel
+ABERTO) -- então abrir o painel da Névoa sem ainda ter ligado a névoa
+não acendia nada, diferente de Paredes/Carregar Mapa/Estruturas/
+Histórico/Régua/Desenhar, que todos acendem por estarem SELECIONADOS,
+não por outro estado interno.
+
+**Correção:** Layout e Iniciativa ganharam a mesma classe condicional
+`$editandoXxx ? 'border-accent/40 bg-accent/10 text-accent/80' : ...`
+que os outros já tinham. Névoa trocou o gatilho de `$mesa->fog_ativo`
+pra `$editandoFog` (consistência: laranja = selecionado, igual todo
+mundo) -- mas sem perder a informação de "névoa está ligada": virou um
+pontinho verde (`bg-emerald-400`) no canto do ícone, visível
+independente do painel estar aberto ou fechado, já que `fog_ativo` e
+"painel aberto" são dois estados diferentes que valem a pena mostrar
+separados.
+
+**Verificação:** `php artisan test` -- 591 passando. Playwright: os 6
+ícones mestre-only testados um por um, `getComputedStyle(...).
+borderColor` idêntico (`rgba(192, 68, 26, 0.4)`, o ember de
+`--accent` pro papel mestre) em todos quando selecionados.
+
+---
+
+## 2026-10-09 -- Barra "Rodada N" ganha opção de aparecer acima ou abaixo do tabuleiro
+
+**Pedido:** usuário perguntou se seria difícil deixar o rastreador de
+turno ("Rodada N", que aparece com combate ativo) móvel pra outro
+lugar da mesa. Arrastar livre (like os painéis flutuantes) é bem mais
+trabalho -- combinamos uma versão mais simples primeiro: escolher
+entre "acima" ou "abaixo" do tabuleiro.
+
+**Decisão de onde guardar a escolha:** é uma preferência de EXIBIÇÃO
+de cada PESSOA olhando a mesa (mestre ou jogador, cada um pode querer
+diferente), não um dado da sessão/mesa -- guardada só no
+`localStorage` do navegador via Alpine (`posicaoIniciativa`), nunca
+enviada pro servidor. Com `try/catch` -- `localStorage` pode falhar em
+aba anônima/cookies bloqueados; nesse caso só cai no padrão 'cima' sem
+travar a página.
+
+**Correção:** o conteúdo da barra (que só existia numa posição fixa
+antes) virou `resources/views/livewire/partials/mesa-combate-hud.
+blade.php`, incluído DUAS vezes em `mesa-virtual-board.blade.php`
+(antes do tabuleiro e depois dele), cada cópia dentro de um `<div
+x-show="posicaoIniciativa === 'cima'|'baixo'">` -- um arquivo de
+verdade só, nunca duas cópias que podem divergir com o tempo. A
+própria barra ganhou um botão novo (ícone de setas opostas) que chama
+`alternarPosicaoIniciativa()` -- visível pra mestre E jogador (é
+preferência pessoal, não ação de jogo).
+
+**Verificação:** `php artisan test` -- 591 passando. Playwright contra
+uma mesa de teste com combate ativo: posição inicial "cima" (padrão);
+clicar no botão move pra "baixo" (confirmado comparando a posição em
+pixel real da barra contra o tabuleiro); RECARREGAR A PÁGINA mantém
+"baixo" (confirma que o `localStorage` persistiu de verdade, não só
+estado de sessão); clicar de novo volta pra "cima".
+
+**Ajuste rápido (usuário não achava o botão):** o botão de alternar
+posição nasceu só com um ícone pequeno (setas opostas, `text-
+parchment/40`) -- baixo contraste, sem rótulo nenhum, fácil de se
+perder no meio do resto da barra (nome dos combatentes, "Próximo
+Turno" bem chamativo do lado). Ganhou texto ("Pra baixo"/"Pra cima",
+já reativo ao estado atual) e contraste mais alto (`text-parchment/60`
+parado, igual ao botão "‹" de turno anterior, que já era visível o
+bastante). Confirmado com um screenshot recortado da barra inteira --
+agora aparece claramente no canto direito.
+
+---
+
+## 2026-10-09 -- Revertido: barra "Rodada N" volta a ficar só em cima
+
+**Decisão do usuário:** depois de ver a opção cima/baixo funcionando,
+pediu pra descartar essa parte e deixar a barra só em cima, como
+sempre foi -- mais simples, sem precisar de botão extra pra algo que
+na prática não ia usar.
+
+**Revertido:** `posicaoIniciativa`/`alternarPosicaoIniciativa()`
+saíram do `x-data` raiz; a segunda inclusão da partial (abaixo do
+tabuleiro) foi removida; a primeira (acima) perdeu o `x-show` que a
+condicionava (agora incondicional, sempre visível com combate ativo,
+igual era antes de qualquer uma dessas duas últimas rodadas); o botão
+de alternar saiu de `mesa-combate-hud.blade.php` e o `:class` condicional
+de margem voltou a ser `mb-4` fixo. A partial em si (`resources/views/
+livewire/partials/mesa-combate-hud.blade.php`) foi MANTIDA -- mesmo
+sem precisar mais de duas inclusões, continua sendo um arquivo mais
+organizado do que colar as ~30 linhas de volta direto em
+`mesa-virtual-board.blade.php`.
+
+**Verificação:** `php artisan test` -- 591 passando (1 falha transiente
+nessa rodada por um `rename()` de cache de view no Windows -- some
+sozinha, não é código, reproduzida limpa em seguida). `grep` por
+`posicaoIniciativa`/`alternarPosicaoIniciativa` no projeto inteiro --
+zero ocorrências, confirma que não sobrou nada órfão da reversão.

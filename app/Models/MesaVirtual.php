@@ -158,4 +158,50 @@ class MesaVirtual extends Model
             'y' => $row * self::ESPACAMENTO_LINHA_HEX + (self::ALTURA_HEX / 2),
         ];
     }
+
+    /**
+     * true se o footprint do token (centro +/- metade do tamanho) cabe
+     * INTEIRO dentro do limite largura/altura desta mesa -- não só o
+     * ponto central, senão um token grande encostando na borda contaria
+     * como "dentro" mesmo com metade dele pra fora. Sem largura/altura
+     * definidos (null), sempre true -- mesa continua infinita por padrão
+     * (ver docs/decisoes-estruturais.md).
+     */
+    public function dentroDoLimite(float $x, float $y, int $tamanho = 1): bool
+    {
+        $meio = $tamanho / 2;
+
+        if ($this->largura !== null && ($x - $meio < 0 || $x + $meio > $this->largura)) {
+            return false;
+        }
+
+        if ($this->altura !== null && ($y - $meio < 0 || $y + $meio > $this->altura)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Empurra (x, y) pra dentro do limite largura/altura desta mesa, se
+     * precisar -- usado ao criar/mover/redimensionar um token (clamp
+     * silencioso, sem rejeitar a ação) e na opção "mover pra borda mais
+     * próxima" do aviso de tokens fora do limite (ver
+     * GerenciaLayoutDaMesa). Sem limite definido, devolve (x, y) sem
+     * mexer.
+     */
+    public function clampDentroDoLimite(float $x, float $y, int $tamanho = 1): array
+    {
+        $meio = $tamanho / 2;
+
+        if ($this->largura !== null) {
+            $x = max($meio, min($this->largura - $meio, $x));
+        }
+
+        if ($this->altura !== null) {
+            $y = max($meio, min($this->altura - $meio, $y));
+        }
+
+        return ['x' => $x, 'y' => $y];
+    }
 }

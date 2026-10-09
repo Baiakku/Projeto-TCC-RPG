@@ -122,6 +122,12 @@
         desenhandoForma: false,
         desenhoInicio: null,
         desenhoAtual: null,
+        // guardado no início do arraste (iniciarDesenhoForma) -- mesmo
+        // motivo de retanguloFogGridTipo/paredeGridTipo acima:
+        // atualizarDesenhoForma() só recebe o $event, sem saber o tipo de
+        // grade. Usado só pra ENCAIXAR início/fim da régua (linha/cone/
+        // círculo) na célula mais próxima -- ver pontoReguaEncaixado().
+        desenhoGridTipo: 'quadrado',
         desenhoPontosLivres: [],
         // snapshot de posição dos tokens no instante em que o arraste
         // começou (ver iniciarDesenhoForma()) -- usado só pra já contar/
@@ -152,13 +158,23 @@
         // null se não tiver arrastando de verdade (só um clique, sem mover)
         // ainda. Reaproveita formatarTamanho() (mesma função da régua) pra
         // formatar como quadrados/hexágonos/metros conforme o grid.
-        distanciaArrasteAtual() {
+        //
+        // Mede até a célula onde o token vai ENCAIXAR ao soltar (mesma
+        // conta de soltar(), via calcularCelula()), não até o pixel cru do
+        // cursor (posicoesLocais, que só serve pra o TOKEN seguir o mouse
+        // suavemente na tela) -- sem isso, o rótulo 'N casas' oscilava com
+        // ruído de fração de célula em vez de bater com o tanto que o
+        // token de fato anda ao ser solto ali. arrasteInicioMundo já vem
+        // sempre encaixado (é a posição confirmada pelo servidor).
+        distanciaArrasteAtual(gridTipo) {
             if (this.arrastando === null || !this.arrasteMoveu || !this.arrasteInicioMundo) return null;
 
             const atual = this.posicoesLocais[this.arrastando];
             if (!atual) return null;
 
-            return Math.hypot(atual.x - this.arrasteInicioMundo.x, atual.y - this.arrasteInicioMundo.y);
+            const celulaAtual = this.calcularCelula(atual.x, atual.y, gridTipo, this.arrastandoTamanho);
+
+            return Math.hypot(celulaAtual.x - this.arrasteInicioMundo.x, celulaAtual.y - this.arrasteInicioMundo.y);
         },
 
         // Raio (em pixels de tela) do círculo/imagem do token, na escala
@@ -739,18 +755,38 @@
             }).join(' ');
         },
 
-        iniciarDesenhoForma(event, ferramenta, tokensSnapshot, desenhosSnapshot) {
+        // Régua (linha/cone/círculo) mede de CENTRO DE CÉLULA a CENTRO DE
+        // CÉLULA, não do pixel cru onde o mouse está -- sem isso, a
+        // distância (e o rótulo 'N quadrados' mostrado) fica com ruído de
+        // fração de célula dependendo de onde exatamente dentro da
+        // célula o cursor pousou (ex: 4.87 quadrados num arraste que
+        // visualmente cobre 5 células certinhas). 'livre' e 'borracha'
+        // continuam em pixel cru de propósito -- são anotação livre e
+        // apagador, não medição, encaixar na grade travaria o desenho.
+        // Sem grade (sem_grid) também fica cru -- não existe célula
+        // nenhuma pra encaixar.
+        pontoReguaEncaixado(mundo, ferramenta) {
+            if (ferramenta === 'livre' || ferramenta === 'borracha' || this.desenhoGridTipo === 'sem_grid') {
+                return mundo;
+            }
+
+            return this.calcularCelula(mundo.x, mundo.y, this.desenhoGridTipo, 1);
+        },
+
+        iniciarDesenhoForma(event, ferramenta, tokensSnapshot, desenhosSnapshot, gridTipo) {
             event.preventDefault();
             this.desenhandoForma = true;
             this.desenhoFerramenta = ferramenta;
+            this.desenhoGridTipo = gridTipo;
             this.desenhoTokensSnapshot = tokensSnapshot || [];
             this.desenhoDesenhosSnapshot = desenhosSnapshot || [];
 
             const clientX = event.touches ? event.touches[0].clientX : event.clientX;
             const clientY = event.touches ? event.touches[0].clientY : event.clientY;
             const mundo = this.telaParaMundo(clientX, clientY);
+            const encaixado = this.pontoReguaEncaixado(mundo, ferramenta);
 
-            this.desenhoInicio = { x: mundo.x, y: mundo.y };
+            this.desenhoInicio = { x: encaixado.x, y: encaixado.y };
             this.desenhoAtual = this.desenhoInicio;
             this.desenhoPontosLivres = [this.desenhoInicio];
 
@@ -763,8 +799,9 @@
             const clientX = event.touches ? event.touches[0].clientX : event.clientX;
             const clientY = event.touches ? event.touches[0].clientY : event.clientY;
             const mundo = this.telaParaMundo(clientX, clientY);
+            const encaixado = this.pontoReguaEncaixado(mundo, this.desenhoFerramenta);
 
-            this.desenhoAtual = { x: mundo.x, y: mundo.y };
+            this.desenhoAtual = { x: encaixado.x, y: encaixado.y };
 
             if (this.desenhoFerramenta === 'livre') {
                 const ultimo = this.desenhoPontosLivres[this.desenhoPontosLivres.length - 1];
@@ -1402,73 +1439,7 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-            {{--
-                Régua/desenho livre -- ao contrário de Layout/Iniciativa/
-                Névoa/Paredes (todos exclusivos do mestre, dentro do @if
-                abaixo), este botão fica FORA da divisão por papel: tanto
-                mestre quanto jogador podem medir alcance de magia/
-                habilidade. O painel que abre é controlado só por Alpine
-                (x-show), não por uma propriedade Livewire -- diferente dos
-                outros painéis, não guarda nenhum estado privilegiado de
-                servidor, só qual ferramenta está selecionada.
-            --}}
-            <button type="button" @click="desenhoPainelAberto = !desenhoPainelAberto; desenharPainelAberto = false; desenhoFerramenta = null"
-                :class="desenhoFerramenta && desenhoFerramenta !== 'livre' ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50'"
-                class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors hover:border-white/20 hover:text-parchment/80">
-                Régua
-            </button>
-
-            {{-- Desenhar (livre, tipo "Paint") -- separado da Régua a
-                 pedido do usuário, era confuso ter o traço livre junto
-                 das formas de medição (linha/cone/círculo). Agora tem 2
-                 sub-ferramentas (Pincel/Borracha, ver painel abaixo), mas
-                 o botão principal continua abrindo direto no Pincel, como
-                 antes. --}}
-            <button type="button" @click="desenharPainelAberto = !desenharPainelAberto; desenhoPainelAberto = false; desenhoFerramenta = desenharPainelAberto ? 'livre' : null"
-                :class="desenhoFerramenta === 'livre' || desenhoFerramenta === 'borracha' ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50'"
-                class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors hover:border-white/20 hover:text-parchment/80">
-                Desenhar
-            </button>
-
-            {{-- Histórico de rolagens -- fora da divisão por papel (igual
-                 Régua/Desenhar acima), mestre e jogador rolam dado e os
-                 dois podem querer rever. --}}
-            <button type="button" wire:click="iniciarHistoricoRolagens"
-                class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors hover:border-white/20 hover:text-parchment/80 {{ $verHistoricoRolagens ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50' }}">
-                🎲 Histórico
-            </button>
-
             @if ($papel === 'mestre')
-                <button type="button" wire:click="iniciarEdicaoLayout"
-                    class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
-                    Layout
-                </button>
-
-                <button type="button" wire:click="iniciarEdicaoIniciativa"
-                    class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
-                    Iniciativa
-                </button>
-
-                <button type="button" wire:click="iniciarEdicaoFog"
-                    class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors hover:border-white/20 hover:text-parchment/80 {{ $mesa->fog_ativo ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50' }}">
-                    Névoa{{ $mesa->fog_ativo ? ' ●' : '' }}
-                </button>
-
-                <button type="button" wire:click="iniciarEdicaoParedes"
-                    class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors hover:border-white/20 hover:text-parchment/80 {{ $editandoParedes ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50' }}">
-                    Paredes
-                </button>
-
-                <button type="button" wire:click="iniciarCarregarLayoutSalvo"
-                    class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors hover:border-white/20 hover:text-parchment/80 {{ $carregandoLayoutSalvo ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50' }}">
-                    Carregar Mapa
-                </button>
-
-                <button type="button" wire:click="iniciarPosicionarEstruturas"
-                    class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors hover:border-white/20 hover:text-parchment/80 {{ $posicionandoEstruturas ? 'border-accent/40 text-accent/80' : 'border-white/10 text-parchment/50' }}">
-                    Estruturas
-                </button>
-
                 @if ($sessao->status === 'preparando')
                     <button type="button" wire:click="iniciarCriacaoToken"
                         class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
@@ -1513,8 +1484,185 @@
         </div>
     </div>
 
+    {{--
+        Barra flutuante enquanto uma estrutura está "armada" (selecionada,
+        esperando o clique na mesa pra carimbar) -- x-if porque só faz
+        sentido existir no DOM enquanto houver algo armado.
+    --}}
+    <template x-if="estruturaArmada !== null">
+        <div class="mb-4 flex flex-wrap items-center gap-3 rounded border border-accent/40 bg-accent/10 p-3">
+            <span class="text-[.82rem] text-accent">Clique na mesa pra carimbar "<span x-text="estruturaArmada?.nome"></span>"</span>
+            <button type="button" @click="estruturaArmada = null"
+                class="ml-auto rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+                Cancelar
+            </button>
+        </div>
+    </template>
+
+    @include('livewire.partials.mesa-combate-hud')
+
+    {{--
+        Barra de ícones das ferramentas -- substitui a antiga fileira de
+        botões de texto no cabeçalho (ver docs/decisoes-estruturais.md,
+        2026-10-09). Fica ao lado do tabuleiro em QUALQUER largura de tela
+        (nunca empilha, ao contrário do `lg:flex-row` logo abaixo, que é
+        uma divisão DIFERENTE: tabuleiro x painel-direito). Cada botão só
+        troca a aparência (ícone + quadrado em vez de texto + pílula) --
+        o wire:click/@click e a condição ativo/inativo de cada um
+        continuam exatamente os mesmos de antes.
+
+        Zoom/Centralizar viraram o último grupo desta mesma barra (ver
+        abaixo, depois do @endif) -- a barrinha de zoom que ficava acima
+        do tabuleiro foi embora, então o tabuleiro agora começa no mesmo
+        Y que a barra sem precisar de nenhum ajuste de margem (não tem
+        mais nada ANTES do tabuleiro na coluna ao lado).
+
+        `relative` aqui de propósito -- é a âncora de posicionamento dos
+        10 painéis de ferramenta (Régua/Desenhar/Layout/Token/Iniciativa/
+        Histórico/Névoa/Paredes/Carregar Mapa/Estruturas, logo depois do
+        fechamento da barra abaixo), que viraram `absolute left-[62px]
+        top-0` (flutuantes sobre o canto esquerdo do tabuleiro, em vez de
+        empurrar ele pra baixo como antes -- pedido do usuário, ver docs/
+        decisoes-estruturais.md, 2026-10-09). `absolute` sempre resolve
+        contra o ancestral posicionado mais próximo -- por isso os
+        painéis precisaram ser MOVIDOS pra dentro deste wrapper (eram
+        irmãos do cabeçalho antes, fora do alcance de qualquer `relative`
+        que ficasse só aqui).
+    --}}
+    <div class="relative flex flex-row items-start gap-3">
+        <div class="flex shrink-0 flex-col gap-1.5 rounded border border-accent/20 bg-ink/60 p-1.5 backdrop-blur-sm">
+            {{--
+                Régua/Desenhar/Histórico -- fora da divisão por papel,
+                tanto mestre quanto jogador usam (ver comentário original
+                que explicava isso, preservado aqui): Régua/Desenhar são
+                @click puro em Alpine (sem estado Livewire, só Alpine
+                decide qual ferramenta está ativa); Histórico é
+                wire:click de verdade (abre o painel que lê o histórico
+                do banco).
+            --}}
+            <button type="button" @click="desenhoPainelAberto = !desenhoPainelAberto; desenharPainelAberto = false; desenhoFerramenta = null"
+                title="Régua"
+                :class="desenhoFerramenta && desenhoFerramenta !== 'livre' ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80'"
+                class="flex h-9 w-9 items-center justify-center rounded border transition-colors">
+                <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+                    <g transform="rotate(45 8 8)">
+                        <rect x="1" y="6" width="14" height="4" rx=".5"/>
+                        <path d="M4 6v1.5M7 6v2M10 6v1.5M13 6v2"/>
+                    </g>
+                </svg>
+            </button>
+
+            <button type="button" @click="desenharPainelAberto = !desenharPainelAberto; desenhoPainelAberto = false; desenhoFerramenta = desenharPainelAberto ? 'livre' : null"
+                title="Desenhar"
+                :class="desenhoFerramenta === 'livre' || desenhoFerramenta === 'borracha' ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80'"
+                class="flex h-9 w-9 items-center justify-center rounded border transition-colors">
+                <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+                    <path d="M3 13l1-3.2L10.5 3.3a1.4 1.4 0 0 1 2 0l.2.2a1.4 1.4 0 0 1 0 2L6.2 12 3 13Z"/>
+                    <path d="M9.5 4.3l2.2 2.2"/>
+                </svg>
+            </button>
+
+            <button type="button" wire:click="iniciarHistoricoRolagens" title="Histórico"
+                class="flex h-9 w-9 items-center justify-center rounded border text-[1.05rem] transition-colors {{ $verHistoricoRolagens ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80' }}">
+                🎲
+            </button>
+
+            @if ($papel === 'mestre')
+                <div class="my-0.5 border-t border-white/10"></div>
+
+                <button type="button" wire:click="iniciarEdicaoLayout" title="Layout"
+                    class="flex h-9 w-9 items-center justify-center rounded border transition-colors {{ $editandoLayout ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80' }}">
+                    <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <rect x="1.5" y="1.5" width="13" height="13" rx="1"/><path d="M1.5 6h13M6 6v8.5"/>
+                    </svg>
+                </button>
+
+                <button type="button" wire:click="iniciarEdicaoIniciativa" title="Iniciativa"
+                    class="flex h-9 w-9 items-center justify-center rounded border transition-colors {{ $editandoIniciativa ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80' }}">
+                    <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+                        <circle cx="2.2" cy="3.5" r="1" fill="currentColor" stroke="none"/>
+                        <circle cx="2.2" cy="8" r="1" fill="currentColor" stroke="none"/>
+                        <circle cx="2.2" cy="12.5" r="1" fill="currentColor" stroke="none"/>
+                        <path d="M5.5 3.5h8.5M5.5 8h8.5M5.5 12.5h8.5"/>
+                    </svg>
+                </button>
+
+                {{--
+                    Laranja (accent) = painel ABERTO (igual todo resto da
+                    barra, consistência pedida pelo usuário -- antes essa
+                    cor aqui era "névoa está LIGADA", confundindo com os
+                    outros ícones que acendem é só por estar selecionado).
+                    O pontinho verde separado ainda mostra "névoa ligada"
+                    independente do painel estar aberto ou não -- não
+                    perde essa informação, só para de misturar com o
+                    estado de seleção.
+                --}}
+                <button type="button" wire:click="iniciarEdicaoFog" title="Névoa{{ $mesa->fog_ativo ? ' (ligada)' : '' }}"
+                    class="relative flex h-9 w-9 items-center justify-center rounded border transition-colors {{ $editandoFog ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80' }}">
+                    <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+                        <path d="M4.5 11.5h6.8a2.2 2.2 0 0 0 .4-4.37 2.6 2.6 0 0 0-4.86-1.52 2 2 0 0 0-3.24 2.1 2.1 2.1 0 0 0 .86 3.79z"/>
+                    </svg>
+                    @if ($mesa->fog_ativo)
+                        <span class="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
+                    @endif
+                </button>
+
+                <button type="button" wire:click="iniciarEdicaoParedes" title="Paredes"
+                    class="flex h-9 w-9 items-center justify-center rounded border transition-colors {{ $editandoParedes ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80' }}">
+                    <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <rect x="2" y="6" width="5" height="8" rx=".5"/><rect x="9" y="2" width="5" height="12" rx=".5"/>
+                    </svg>
+                </button>
+
+                <button type="button" wire:click="iniciarCarregarLayoutSalvo" title="Carregar Mapa"
+                    class="flex h-9 w-9 items-center justify-center rounded border transition-colors {{ $carregandoLayoutSalvo ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80' }}">
+                    <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <circle cx="7" cy="7" r="5"/><path d="M10.8 10.8L14 14"/>
+                    </svg>
+                </button>
+
+                <button type="button" wire:click="iniciarPosicionarEstruturas" title="Estruturas"
+                    class="flex h-9 w-9 items-center justify-center rounded border transition-colors {{ $posicionandoEstruturas ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80' }}">
+                    <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+                        <rect x="2.5" y="10" width="11" height="3" rx=".5"/>
+                        <path d="M5.5 10V7.5h5V10"/>
+                        <path d="M6.5 7.5l1-3h1l1 3"/>
+                    </svg>
+                </button>
+            @endif
+
+            {{--
+                Zoom/câmera -- igual Régua/Desenhar/Histórico, fora da
+                divisão por papel (jogador também precisa dar zoom e
+                centralizar). @click puro em Alpine, nenhum estado de
+                servidor envolvido (mesmas ajustarZoom()/resetCamera() de
+                sempre, só mudaram de lugar -- ver docs/decisoes-
+                estruturais.md, 2026-10-09).
+            --}}
+            <div class="my-0.5 border-t border-white/10"></div>
+
+            <button type="button" @click="ajustarZoom(-0.2)" title="Diminuir zoom"
+                class="flex h-9 w-9 items-center justify-center rounded border border-white/10 text-parchment/60 transition-colors hover:border-white/20 hover:text-parchment/90">
+                −
+            </button>
+
+            <span class="text-center font-heading text-[.58rem] uppercase tracking-wider text-parchment/40" x-text="Math.round(zoom * 100) + '%'"></span>
+
+            <button type="button" @click="ajustarZoom(0.2)" title="Aumentar zoom"
+                class="flex h-9 w-9 items-center justify-center rounded border border-white/10 text-parchment/60 transition-colors hover:border-white/20 hover:text-parchment/90">
+                +
+            </button>
+
+            <button type="button" @click="resetCamera()" title="Centralizar câmera"
+                class="flex h-9 w-9 items-center justify-center rounded border border-white/10 text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+                <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+                    <circle cx="8" cy="8" r="5.5"/>
+                    <path d="M8 1v2.5M8 12.5V15M1 8h2.5M12.5 8H15"/>
+                </svg>
+            </button>
+        </div>
     <div x-show="desenhoPainelAberto" x-cloak
-        class="mb-4 flex flex-wrap items-center gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+        class="absolute left-[62px] top-0 z-30 flex w-80 max-w-[calc(100vw-5rem)] max-h-full flex-wrap items-center gap-3 overflow-y-auto rounded border border-accent/30 bg-[#14141c] p-4 shadow-2xl">
         <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Régua</span>
 
         <div class="flex items-center gap-1.5">
@@ -1549,7 +1697,7 @@
     </div>
 
     <div x-show="desenharPainelAberto" x-cloak
-        class="mb-4 flex flex-wrap items-center gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+        class="absolute left-[62px] top-0 z-30 flex w-80 max-w-[calc(100vw-5rem)] max-h-full flex-wrap items-center gap-3 overflow-y-auto rounded border border-accent/30 bg-[#14141c] p-4 shadow-2xl">
         <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Desenhar</span>
 
         <div class="flex items-center gap-1.5">
@@ -1601,7 +1749,7 @@
     </div>
 
     @if ($editandoLayout)
-        <div class="mb-4 flex flex-wrap items-end gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+        <div class="absolute left-[62px] top-0 z-30 flex w-80 max-w-[calc(100vw-5rem)] max-h-full flex-wrap items-end gap-3 overflow-y-auto rounded border border-accent/30 bg-[#14141c] p-4 shadow-2xl">
             <div>
                 <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Layout</label>
                 <select wire:model="layoutTipo"
@@ -1627,13 +1775,38 @@
                 class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
                 Salvar
             </button>
-            <button type="button" wire:click="$set('editandoLayout', false)"
+            <button type="button" wire:click="cancelarEdicaoLayout"
                 class="rounded border border-white/10 px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/40 transition-colors hover:text-parchment/70">
                 Cancelar
             </button>
 
+            @if (!empty($tokensForaDoLimiteIds))
+                <div class="w-full rounded border border-ember/40 bg-ember/10 p-3 text-[.82rem] text-parchment/90">
+                    <p class="mb-2">
+                        <strong>{{ count($tokensForaDoLimiteIds) }}</strong> {{ Str::plural('token', count($tokensForaDoLimiteIds)) }}
+                        {{ count($tokensForaDoLimiteIds) === 1 ? 'ficaria' : 'ficariam' }} fora do limite estabelecido.
+                        Mova {{ count($tokensForaDoLimiteIds) === 1 ? 'o' : 'os' }} primeiro pra continuar, ou escolha uma opção:
+                    </p>
+                    <div class="flex flex-wrap gap-2">
+                        <button type="button" wire:click="dispensarAvisoLimiteTokens"
+                            class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/70 transition-colors hover:border-white/20">
+                            Mover manualmente
+                        </button>
+                        <button type="button" wire:click="moverTokensParaBorda"
+                            class="rounded border border-accent/40 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-accent transition-colors hover:bg-accent/10">
+                            Mover pra borda mais próxima
+                        </button>
+                        <button type="button" wire:click="excluirTokensForaDoLimite"
+                            wire:confirm="Excluir {{ count($tokensForaDoLimiteIds) }} {{ Str::plural('token', count($tokensForaDoLimiteIds)) }} fora do limite? Essa ação não pode ser desfeita."
+                            class="rounded border border-ember/50 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-ember transition-colors hover:bg-ember/10">
+                            Excluir os tokens de fora
+                        </button>
+                    </div>
+                </div>
+            @endif
+
             <p class="w-full text-[.78rem] italic text-parchment/30">
-                A mesa não tem limite de tamanho de verdade -- use a roda do mouse (ou os botões de zoom) e arraste o fundo pra navegar em qualquer direção, mesmo além da largura/altura definidas. Largura/altura (em células) são só uma referência visual -- desenham um contorno tracejado marcando onde o mapa deveria acabar, sem travar token nem câmera. Deixe em branco pra não mostrar contorno nenhum.
+                Largura/altura (em células) definem um limite real -- token não pode mais ser criado, arrastado ou redimensionado pra fora dessa área (fica preso na borda mais próxima). A câmera continua livre pra rolar além do contorno, pra dar espaço de navegar. Deixe em branco pra não ter limite nenhum (mesa infinita).
                 @if ($mesa->tokens->isNotEmpty())
                     Trocar o layout reencaixa os tokens que já estão na mesa pra célula mais próxima.
                 @endif
@@ -1664,7 +1837,7 @@
     @endif
 
     @if ($criandoToken)
-        <div class="mb-4 flex flex-wrap items-center gap-2 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+        <div class="absolute left-[62px] top-0 z-30 flex w-80 max-w-[calc(100vw-5rem)] max-h-full flex-wrap items-center gap-2 overflow-y-auto rounded border border-accent/30 bg-[#14141c] p-4 shadow-2xl">
             <div>
                 <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Tipo</label>
                 <select wire:model.live="novoTokenTipo"
@@ -1733,7 +1906,7 @@
     @endif
 
     @if ($editandoIniciativa && $papel === 'mestre')
-        <div class="mb-4 flex flex-col gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+        <div class="absolute left-[62px] top-0 z-30 flex w-80 max-w-[calc(100vw-5rem)] max-h-full flex-col gap-3 overflow-y-auto rounded border border-accent/30 bg-[#14141c] p-4 shadow-2xl">
             <div class="flex items-center justify-between gap-3">
                 <h2 class="font-heading text-[.8rem] uppercase tracking-wider text-parchment/70">Rastreador de Iniciativa</h2>
                 <button type="button" wire:click="$set('editandoIniciativa', false)" class="text-parchment/40 hover:text-parchment">
@@ -1782,7 +1955,7 @@
     @endif
 
     @if ($verHistoricoRolagens)
-        <div class="mb-4 flex flex-col gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+        <div class="absolute left-[62px] top-0 z-30 flex w-80 max-w-[calc(100vw-5rem)] max-h-full flex-col gap-3 overflow-y-auto rounded border border-accent/30 bg-[#14141c] p-4 shadow-2xl">
             <div class="flex items-center justify-between gap-3">
                 <h2 class="font-heading text-[.8rem] uppercase tracking-wider text-parchment/70">Histórico de Rolagens</h2>
                 <button type="button" wire:click="$set('verHistoricoRolagens', false)" class="text-parchment/40 hover:text-parchment">
@@ -1824,7 +1997,7 @@
     @endif
 
     @if ($editandoFog && $papel === 'mestre')
-        <div class="mb-4 flex flex-wrap items-center gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+        <div class="absolute left-[62px] top-0 z-30 flex w-80 max-w-[calc(100vw-5rem)] max-h-full flex-wrap items-center gap-3 overflow-y-auto rounded border border-accent/30 bg-[#14141c] p-4 shadow-2xl">
             <div class="flex items-center gap-2">
                 <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Névoa de Guerra</span>
                 <button type="button" wire:click="alternarFog"
@@ -1935,7 +2108,7 @@
     @endif
 
     @if ($editandoParedes && $papel === 'mestre')
-        <div class="mb-4 flex flex-wrap items-center gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+        <div class="absolute left-[62px] top-0 z-30 flex w-80 max-w-[calc(100vw-5rem)] max-h-full flex-wrap items-center gap-3 overflow-y-auto rounded border border-accent/30 bg-[#14141c] p-4 shadow-2xl">
             <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Paredes</span>
 
             <div class="flex items-center gap-1.5">
@@ -1971,7 +2144,7 @@
     @endif
 
     @if ($carregandoLayoutSalvo && $papel === 'mestre')
-        <div class="mb-4 flex flex-col gap-4 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+        <div class="absolute left-[62px] top-0 z-30 flex w-80 max-w-[calc(100vw-5rem)] max-h-full flex-col gap-4 overflow-y-auto rounded border border-accent/30 bg-[#14141c] p-4 shadow-2xl">
             <div class="flex items-center justify-between gap-3">
                 <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Carregar Mapa</span>
                 <button type="button" wire:click="$set('carregandoLayoutSalvo', false)"
@@ -2032,7 +2205,7 @@
     @endif
 
     @if ($posicionandoEstruturas && $papel === 'mestre')
-        <div class="mb-4 flex flex-col gap-4 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+        <div class="absolute left-[62px] top-0 z-30 flex w-80 max-w-[calc(100vw-5rem)] max-h-full flex-col gap-4 overflow-y-auto rounded border border-accent/30 bg-[#14141c] p-4 shadow-2xl">
             <div class="flex items-center justify-between gap-3">
                 <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Estruturas</span>
                 <button type="button" wire:click="$set('posicionandoEstruturas', false)"
@@ -2092,74 +2265,10 @@
         </div>
     @endif
 
-    {{--
-        Barra flutuante enquanto uma estrutura está "armada" (selecionada,
-        esperando o clique na mesa pra carimbar) -- x-if porque só faz
-        sentido existir no DOM enquanto houver algo armado.
-    --}}
-    <template x-if="estruturaArmada !== null">
-        <div class="mb-4 flex flex-wrap items-center gap-3 rounded border border-accent/40 bg-accent/10 p-3">
-            <span class="text-[.82rem] text-accent">Clique na mesa pra carimbar "<span x-text="estruturaArmada?.nome"></span>"</span>
-            <button type="button" @click="estruturaArmada = null"
-                class="ml-auto rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
-                Cancelar
-            </button>
-        </div>
-    </template>
-
-    @if ($mesa->combate_ativo)
-        <div class="mb-4 flex flex-wrap items-center gap-3 rounded border border-ember/30 bg-ink/60 p-3 backdrop-blur-sm">
-            <span class="shrink-0 font-heading text-[.7rem] uppercase tracking-wider text-ember">
-                Rodada {{ $mesa->combate_rodada }}
-            </span>
-
-            <div class="flex flex-1 flex-wrap items-center gap-2 overflow-x-auto">
-                @forelse ($ordemIniciativa as $combatente)
-                    <div wire:key="turno-{{ $combatente->id }}"
-                        class="flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-[.75rem] {{ $combatente->id === $mesa->combate_turno_token_id ? 'border-ember bg-ember/20 text-parchment' : 'border-white/10 text-parchment/50' }}">
-                        <span class="h-2 w-2 shrink-0 rounded-full" style="background-color: {{ $combatente->cor }}"></span>
-                        {{ $combatente->nome }}
-                        <span class="text-parchment/30">{{ $combatente->iniciativa }}</span>
-                    </div>
-                @empty
-                    <span class="text-[.78rem] italic text-parchment/30">Ninguém na iniciativa -- clique em "Iniciativa" pra adicionar.</span>
-                @endforelse
-            </div>
-
-            @if ($papel === 'mestre')
-                <div class="flex shrink-0 items-center gap-1.5">
-                    <button type="button" wire:click="voltarTurno" title="Turno anterior"
-                        class="flex h-7 w-7 items-center justify-center rounded border border-white/10 text-parchment/60 transition-colors hover:border-white/20 hover:text-parchment/90">
-                        ‹
-                    </button>
-                    <button type="button" wire:click="avancarTurno"
-                        class="rounded border border-ember/50 bg-gradient-to-br from-ember/70 via-ember to-ember/70 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-ink transition-all hover:brightness-110">
-                        Próximo turno ›
-                    </button>
-                </div>
-            @endif
-        </div>
-    @endif
-
+    <div class="min-w-0 flex-1">
     <div class="flex flex-col items-start gap-4 lg:flex-row">
 
     <div class="min-w-0 flex-1">
-    <div class="mb-2 flex items-center justify-end gap-1.5">
-        <button type="button" @click="ajustarZoom(-0.2)"
-            class="flex h-7 w-7 items-center justify-center rounded border border-white/10 text-parchment/60 transition-colors hover:border-white/20 hover:text-parchment/90">
-            −
-        </button>
-        <span class="min-w-[3.2rem] text-center font-heading text-[.65rem] uppercase tracking-wider text-parchment/40" x-text="Math.round(zoom * 100) + '%'"></span>
-        <button type="button" @click="ajustarZoom(0.2)"
-            class="flex h-7 w-7 items-center justify-center rounded border border-white/10 text-parchment/60 transition-colors hover:border-white/20 hover:text-parchment/90">
-            +
-        </button>
-        <button type="button" @click="resetCamera()"
-            class="ml-1 rounded border border-white/10 px-2.5 py-1 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
-            Centralizar
-        </button>
-    </div>
-
     <div
         x-ref="viewport"
         @wheel.prevent="ajustarZoom($event.deltaY < 0 ? 0.15 : -0.15)"
@@ -2179,8 +2288,8 @@
             mesa toda vez que o botão direito for solto).
         --}}
         @contextmenu.prevent
-        @mousedown="$event.button === 2 ? iniciarPanCamera($event) : (estruturaArmada !== null ? posicionarEstruturaArmada($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoParedes ? iniciarDesenhoParede($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : (desenhoFerramenta ? iniciarDesenhoForma($event, desenhoFerramenta, {{ json_encode($tokensPosJson) }}, {{ json_encode($desenhosJson) }}) : iniciarPanCamera($event)))))"
-        @touchstart="estruturaArmada !== null ? posicionarEstruturaArmada($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoParedes ? iniciarDesenhoParede($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : (desenhoFerramenta ? iniciarDesenhoForma($event, desenhoFerramenta, {{ json_encode($tokensPosJson) }}, {{ json_encode($desenhosJson) }}) : iniciarPanCamera($event))))"
+        @mousedown="$event.button === 2 ? iniciarPanCamera($event) : (estruturaArmada !== null ? posicionarEstruturaArmada($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoParedes ? iniciarDesenhoParede($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : (desenhoFerramenta ? iniciarDesenhoForma($event, desenhoFerramenta, {{ json_encode($tokensPosJson) }}, {{ json_encode($desenhosJson) }}, '{{ $mesa->grid_tipo }}') : iniciarPanCamera($event)))))"
+        @touchstart="estruturaArmada !== null ? posicionarEstruturaArmada($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoParedes ? iniciarDesenhoParede($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : (desenhoFerramenta ? iniciarDesenhoForma($event, desenhoFerramenta, {{ json_encode($tokensPosJson) }}, {{ json_encode($desenhosJson) }}, '{{ $mesa->grid_tipo }}') : iniciarPanCamera($event))))"
         :style="estiloFundo('{{ $mesa->grid_tipo }}', {!! $imagemFundoUrl ? "'" . addslashes($imagemFundoUrl) . "'" : 'null' !!})"
         class="relative aspect-square w-full max-w-5xl overflow-hidden rounded border border-accent/25 shadow-inner"
         :class="$wire.editandoParedes ? 'cursor-crosshair' : ($wire.editandoFog ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing')"
@@ -2370,8 +2479,23 @@
                     @endif
 
                     @if ($papel === 'mestre')
+                        {{--
+                            x-show por raioTokenPx() -- o botão em si tem
+                            tamanho FIXO (h-4 w-4 = 16px), que não acompanha
+                            o zoom; o token, sim (raioTokenPx() tem um piso
+                            de 7px de raio pra tamanho=1 quando bem afastado,
+                            ver docs/decisoes-estruturais.md). Sem esse
+                            x-show, nesse zoom o botão (e sua área de hover
+                            invisível, já que fica opacity-0 até passar o
+                            mouse) fica do tamanho do token inteiro ou maior,
+                            cobrindo ele e disparando sem querer durante um
+                            arraste/clique normal. Some só a FORMA de deletar
+                            nesse zoom -- dá pra aproximar e deletar
+                            normalmente.
+                        --}}
                         <button type="button" @mousedown.stop wire:click.stop="removerToken({{ $token->id }})"
                             wire:confirm="Excluir esse token?"
+                            x-show="raioTokenPx({{ $token->tamanho }}) >= 16"
                             class="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-ember/50 bg-ink text-ember opacity-0 transition-opacity hover:opacity-100 group-hover:opacity-100">
                             <svg class="h-2.5 w-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 2l8 8M10 2l-8 8"/></svg>
                         </button>
@@ -2676,7 +2800,7 @@
             borda" do token em vez do centro -- na verdade só estava
             escondido atrás dele. Ver docs/decisoes-estruturais.md.
         --}}
-        <template x-if="arrastando !== null && distanciaArrasteAtual() !== null">
+        <template x-if="arrastando !== null && distanciaArrasteAtual('{{ $mesa->grid_tipo }}') !== null">
             <div
                 :style="estiloParede(arrasteInicioMundo.x, arrasteInicioMundo.y, posicoesLocais[arrastando].x, posicoesLocais[arrastando].y)"
                 class="pointer-events-none absolute z-[25] origin-left rounded-full bg-accent/50"
@@ -2695,11 +2819,11 @@
             raio de tela bem maior que o deslocamento fixo que existia
             antes, e o próprio token acabava cobrindo o rótulo "N casas".
         --}}
-        <template x-if="arrastando !== null && distanciaArrasteAtual() !== null">
+        <template x-if="arrastando !== null && distanciaArrasteAtual('{{ $mesa->grid_tipo }}') !== null">
             <div
                 :style="estiloPontoParede(posicoesLocais[arrastando].x, posicoesLocais[arrastando].y, posicoesLocais[arrastando].x, posicoesLocais[arrastando].y) + 'margin-top:' + (raioTokenPx(arrastandoTamanho) + 8) + 'px;'"
                 class="pointer-events-none absolute z-[25] -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded border border-accent/30 bg-ink/80 px-1.5 py-0.5 text-[.65rem] text-accent/90 backdrop-blur-sm"
-                x-text="formatarTamanho(distanciaArrasteAtual(), '{{ $mesa->grid_tipo }}')"
+                x-text="formatarTamanho(distanciaArrasteAtual('{{ $mesa->grid_tipo }}'), '{{ $mesa->grid_tipo }}')"
             ></div>
         </template>
     </div>
@@ -3069,6 +3193,8 @@
         </div>
     </div>
 
+    </div>
+    </div>
     </div>
     </div>
 </div>
