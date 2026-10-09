@@ -49,28 +49,55 @@ A plataforma tem três papéis, que qualquer usuário pode assumir (um mesmo usu
 git clone https://github.com/Baiakku/Projeto-TCC-RPG.git
 cd Projeto-TCC-RPG
 
-# 2. Instalar dependências do PHP
-composer install
+# 2. Instalar tudo e preparar o ambiente (copia .env, gera a chave,
+#    cria o banco SQLite, roda as migrations, instala e builda o front-end)
+composer run setup
 
-# 3. Configurar o ambiente
-cp .env.example .env
-php artisan key:generate
-
-# 4. Criar o banco SQLite e rodar as migrations
-touch database/database.sqlite
-php artisan migrate
-
-# 5. Instalar dependências do front-end e compilar os assets
-npm install
-npm run build
-
-# 6. Subir o servidor de desenvolvimento
-php artisan serve
+# 3. Subir o ambiente de desenvolvimento inteiro de uma vez só (servidor
+#    web, fila, logs, Vite observando mudanças E o servidor Reverb --
+#    necessário pra mesa virtual funcionar em tempo real)
+composer run dev
 ```
 
 A aplicação fica disponível em `http://localhost:8000`.
 
-Durante o desenvolvimento do front-end, `npm run dev` mantém o Vite observando alterações e recarregando automaticamente.
+`.env.example` já vem com credenciais do Reverb prontas pra uso local
+(não são segredo de verdade -- só precisam bater entre servidor e
+cliente na mesma máquina) -- `composer run setup` já copia isso direto
+pro `.env`, sem precisar editar nada à mão.
+
+<details>
+<summary>Rodando cada passo manualmente (sem os scripts do Composer)</summary>
+
+```bash
+# Instalar dependências do PHP
+composer install
+
+# Configurar o ambiente
+cp .env.example .env
+php artisan key:generate
+
+# Criar o banco SQLite e rodar as migrations
+touch database/database.sqlite
+php artisan migrate
+
+# Instalar dependências do front-end e compilar os assets
+npm install
+npm run build
+
+# Subir o servidor de desenvolvimento
+php artisan serve
+
+# Em outro terminal -- servidor Reverb, necessário pra mesa virtual em
+# tempo real (chat, mover token, névoa de guerra etc.)
+php artisan reverb:start
+
+# Em outro terminal, se for mexer no front-end -- Vite observando
+# alterações e recarregando automaticamente
+npm run dev
+```
+
+</details>
 
 ## Rodando os testes
 

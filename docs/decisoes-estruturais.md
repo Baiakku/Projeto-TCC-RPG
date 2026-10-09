@@ -6722,3 +6722,40 @@ nessa rodada por um `rename()` de cache de view no Windows -- some
 sozinha, não é código, reproduzida limpa em seguida). `grep` por
 `posicaoIniciativa`/`alternarPosicaoIniciativa` no projeto inteiro --
 zero ocorrências, confirma que não sobrou nada órfão da reversão.
+
+---
+
+## 2026-10-09 -- `.env.example` exigia edição manual pra mesa virtual funcionar
+
+**Problema:** usuário clonou o projeto num notebook novo e precisou
+editar o `.env` na mão pra funcionar -- a mesa virtual (tempo real)
+depende do Reverb, e `REVERB_APP_ID`/`REVERB_APP_KEY`/`REVERB_APP_SECRET`
+vinham em branco no `.env.example`, só com um comentário dizendo pra
+rodar `php artisan reverb:install`. O guia "Como rodar localmente" do
+README também nunca mencionava subir o servidor Reverb nenhuma vez --
+mesmo com as credenciais certas, sem `php artisan reverb:start`
+rodando o WebSocket simplesmente não tem servidor do outro lado.
+
+**Correção:**
+- `.env.example` ganhou as MESMAS credenciais que já funcionavam no
+  `.env` local do usuário -- são valores fixos de dev (nunca saem do
+  `localhost`, só precisam bater entre o servidor Reverb e o cliente
+  JS na mesma máquina, não é segredo de verdade que precise ser único
+  por ambiente). `cp .env.example .env` já deixa a mesa virtual
+  funcionando sem precisar gerar nem editar nada.
+- `composer.json`: script `dev` (`composer run dev`) ganhou
+  `php artisan reverb:start` na lista de processos que sobem junto
+  (servidor web, fila, logs, Vite -- e agora Reverb); script `setup`
+  ganhou o passo de criar `database/database.sqlite` que estava
+  faltando (só existia no `post-create-project-cmd`, que não dispara
+  num `git clone` + `composer install` comum).
+- README: troca o passo-a-passo manual pelo par `composer run setup` +
+  `composer run dev` como caminho recomendado (um comando só cada),
+  com o passo-a-passo antigo preservado num `<details>` colapsável pra
+  quem quiser entender/rodar cada parte na mão -- agora incluindo o
+  `php artisan reverb:start` que faltava.
+
+**Verificação:** `php artisan list | grep reverb` confirma
+`reverb:start` registrado; `composer.json` validado como JSON (`php -r
+"json_decode(...)"`); credenciais copiadas são as mesmas já em uso no
+`.env` local do usuário (comprovadamente funcionais, não inventadas).
