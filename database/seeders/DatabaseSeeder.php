@@ -384,12 +384,5 @@ class DatabaseSeeder extends Seeder
             'codigo'     => 'arton001',
             'status'     => 'ativa',
         ]);
-
-        // ═══════════════════════════════════════════════════════════════════════
-        //  ESTRUTURAS + LAYOUTS DE EXEMPLO (alimenta "Minhas Estruturas"/
-        //  "Explorar Estruturas" e "Meus Layouts"/"Explorar Layouts" no
-        //  painel do Mestre). Ver database/seeders/MapasEEstruturasSeeder.php.
-        // ═══════════════════════════════════════════════════════════════════════
-        (new MapasEEstruturasSeeder())->seed($mestre, $mestresExtras);
     }
 }
