@@ -51,12 +51,30 @@ class TormentaSistemaSeeder extends Seeder
 
     // ── helpers genéricos (mesmo padrão de DndSistemaSeeder) ────────────────
 
-    private function moduloFicha(Sistema $sistema, string $nome): Modulo
+    /**
+     * $layout preenche layout_x/y/largura/altura -- além de criar, corrige
+     * um módulo que já existia de um seed anterior pro layout atual, mesmo
+     * espírito do ajuste de papel/papel_catalogo em moduloCatalogo() logo
+     * abaixo.
+     */
+    private function moduloFicha(Sistema $sistema, string $nome, array $layout = []): Modulo
     {
-        return Modulo::firstOrCreate(
+        $modulo = Modulo::firstOrCreate(
             ['sistema_id' => $sistema->id, 'nome' => $nome],
-            ['papel' => Modulo::PAPEL_FICHA, 'ativo' => true, 'ordem' => $this->proximaOrdemModulo($sistema)]
+            array_merge(['papel' => Modulo::PAPEL_FICHA, 'ativo' => true, 'ordem' => $this->proximaOrdemModulo($sistema)], $layout)
         );
+
+        $atualizacoes = [];
+        foreach ($layout as $coluna => $valor) {
+            if ($modulo->{$coluna} !== $valor) {
+                $atualizacoes[$coluna] = $valor;
+            }
+        }
+        if ($atualizacoes !== []) {
+            $modulo->update($atualizacoes);
+        }
+
+        return $modulo;
     }
 
     private function moduloCatalogo(Sistema $sistema, string $nome, ?string $papelCatalogo = null): Modulo
@@ -106,23 +124,40 @@ class TormentaSistemaSeeder extends Seeder
         );
     }
 
+    /**
+     * Posição automática num grid de $porLinha colunas (mesmo helper de
+     * DndSistemaSeeder -- ver o comentário lá pro raciocínio completo).
+     */
+    private function posGrid(int $ordem, int $porLinha = 4, int $largura = 3): array
+    {
+        $indice = $ordem - 1;
+
+        return [
+            'posicao_x' => ($indice % $porLinha) * $largura,
+            'posicao_y' => intdiv($indice, $porLinha),
+            'largura' => $largura,
+            'altura' => 1,
+        ];
+    }
+
     // ── módulos "papel=ficha" ────────────────────────────────────────────────
 
     private function seedAtributos(Sistema $sistema): Modulo
     {
-        $modulo = $this->moduloFicha($sistema, 'Atributos');
+        // 12 campos / 4 por linha = 3 linhas + 1 de respiro = altura 4.
+        $modulo = $this->moduloFicha($sistema, 'Atributos', ['layout_x' => 0, 'layout_y' => 0, 'layout_largura' => 12, 'layout_altura' => 4]);
         $atributos = ['Força', 'Destreza', 'Constituição', 'Inteligência', 'Sabedoria', 'Carisma'];
         $slug = fn (string $nome) => FormulaCampo::normalizarNome($nome);
 
         foreach ($atributos as $i => $nome) {
-            $this->campo($modulo, $nome, Campo::TIPO_NUMERO, $i + 1);
+            $this->campo($modulo, $nome, Campo::TIPO_NUMERO, $i + 1, $this->posGrid($i + 1));
         }
 
         foreach ($atributos as $i => $nome) {
-            $this->campo($modulo, "Modificador de {$nome}", Campo::TIPO_NUMERO, 7 + $i, [
+            $this->campo($modulo, "Modificador de {$nome}", Campo::TIPO_NUMERO, 7 + $i, array_merge($this->posGrid(7 + $i), [
                 'modo' => Campo::MODO_FORMULA, 'formula_travada' => true,
                 'formula' => "piso(({$slug($nome)} - 10) / 2)",
-            ]);
+            ]));
         }
 
         return $modulo;
@@ -135,20 +170,34 @@ class TormentaSistemaSeeder extends Seeder
      */
     private function seedCombate(Sistema $sistema): Modulo
     {
-        $modulo = $this->moduloFicha($sistema, 'Combate');
+        $modulo = $this->moduloFicha($sistema, 'Combate', ['layout_x' => 0, 'layout_y' => 4, 'layout_largura' => 12, 'layout_altura' => 4]);
 
-        $this->campo($modulo, 'Pontos de Vida', Campo::TIPO_NUMERO, 1, ['rastreia_atual' => true]);
-        $this->campo($modulo, 'Pontos de Mana', Campo::TIPO_NUMERO, 2, ['rastreia_atual' => true]);
+        // Irregular de propósito -- PV e PM ganham 2 linhas de altura (são
+        // os dois recursos mais consultados durante o combate).
+        $this->campo($modulo, 'Pontos de Vida', Campo::TIPO_NUMERO, 1, [
+            'rastreia_atual' => true,
+            'posicao_x' => 0, 'posicao_y' => 0, 'largura' => 3, 'altura' => 2,
+        ]);
+        $this->campo($modulo, 'Pontos de Mana', Campo::TIPO_NUMERO, 2, [
+            'rastreia_atual' => true,
+            'posicao_x' => 3, 'posicao_y' => 0, 'largura' => 3, 'altura' => 2,
+        ]);
         $this->campo($modulo, 'Defesa', Campo::TIPO_NUMERO, 3, [
             'modo' => Campo::MODO_FORMULA, 'formula_travada' => false,
             'formula' => '10 + modificador_de_destreza',
+            'posicao_x' => 6, 'posicao_y' => 0, 'largura' => 3, 'altura' => 1,
         ]);
-        $this->campo($modulo, 'Deslocamento (m)', Campo::TIPO_NUMERO, 4);
+        $this->campo($modulo, 'Deslocamento (m)', Campo::TIPO_NUMERO, 4, [
+            'posicao_x' => 9, 'posicao_y' => 0, 'largura' => 3, 'altura' => 1,
+        ]);
         $this->campo($modulo, 'Iniciativa', Campo::TIPO_NUMERO, 5, [
             'modo' => Campo::MODO_FORMULA, 'formula_travada' => true,
             'formula' => 'modificador_de_destreza',
+            'posicao_x' => 0, 'posicao_y' => 2, 'largura' => 3, 'altura' => 1,
         ]);
-        $this->campo($modulo, 'Pontos de Perícia', Campo::TIPO_NUMERO, 6);
+        $this->campo($modulo, 'Pontos de Perícia', Campo::TIPO_NUMERO, 6, [
+            'posicao_x' => 3, 'posicao_y' => 2, 'largura' => 3, 'altura' => 1,
+        ]);
 
         return $modulo;
     }
@@ -164,7 +213,8 @@ class TormentaSistemaSeeder extends Seeder
      */
     private function seedPericias(Sistema $sistema): Modulo
     {
-        $modulo = $this->moduloFicha($sistema, 'Perícias');
+        // 60 campos / 4 por linha = 15 linhas + 1 de respiro = altura 16.
+        $modulo = $this->moduloFicha($sistema, 'Perícias', ['layout_x' => 0, 'layout_y' => 8, 'layout_largura' => 12, 'layout_altura' => 16]);
         $pericias = [
             'Acrobacia' => 'Destreza', 'Adestramento' => 'Carisma', 'Atletismo' => 'Força',
             'Atuação' => 'Carisma', 'Cavalgar' => 'Destreza', 'Conhecimento' => 'Inteligência',
@@ -181,14 +231,16 @@ class TormentaSistemaSeeder extends Seeder
 
         $i = 0;
         foreach ($pericias as $nome => $atributo) {
-            $this->campo($modulo, "Treinado em {$nome}", Campo::TIPO_BOOLEANO, ++$i);
+            $ordem = ++$i;
+            $this->campo($modulo, "Treinado em {$nome}", Campo::TIPO_BOOLEANO, $ordem, $this->posGrid($ordem));
         }
 
         foreach ($pericias as $nome => $atributo) {
-            $this->campo($modulo, $nome, Campo::TIPO_NUMERO, ++$i, [
+            $ordem = ++$i;
+            $this->campo($modulo, $nome, Campo::TIPO_NUMERO, $ordem, array_merge($this->posGrid($ordem), [
                 'modo' => Campo::MODO_FORMULA, 'formula_travada' => true,
                 'formula' => "modificador_de_{$slug($atributo)} + (treinado_em_{$slug($nome)} * 2) + piso(nivel / 2)",
-            ]);
+            ]));
         }
 
         return $modulo;

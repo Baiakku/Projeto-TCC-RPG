@@ -44,12 +44,30 @@ class KrigersSistemaSeeder extends Seeder
 
     // ── helpers genéricos (mesmo padrão de DndSistemaSeeder) ────────────────
 
-    private function moduloFicha(Sistema $sistema, string $nome): Modulo
+    /**
+     * $layout preenche layout_x/y/largura/altura -- além de criar, corrige
+     * um módulo que já existia de um seed anterior pro layout atual, mesmo
+     * espírito do ajuste de papel/papel_catalogo em moduloCatalogo() logo
+     * abaixo.
+     */
+    private function moduloFicha(Sistema $sistema, string $nome, array $layout = []): Modulo
     {
-        return Modulo::firstOrCreate(
+        $modulo = Modulo::firstOrCreate(
             ['sistema_id' => $sistema->id, 'nome' => $nome],
-            ['papel' => Modulo::PAPEL_FICHA, 'ativo' => true, 'ordem' => $this->proximaOrdemModulo($sistema)]
+            array_merge(['papel' => Modulo::PAPEL_FICHA, 'ativo' => true, 'ordem' => $this->proximaOrdemModulo($sistema)], $layout)
         );
+
+        $atualizacoes = [];
+        foreach ($layout as $coluna => $valor) {
+            if ($modulo->{$coluna} !== $valor) {
+                $atualizacoes[$coluna] = $valor;
+            }
+        }
+        if ($atualizacoes !== []) {
+            $modulo->update($atualizacoes);
+        }
+
+        return $modulo;
     }
 
     private function moduloCatalogo(Sistema $sistema, string $nome, ?string $papelCatalogo = null): Modulo
@@ -89,6 +107,22 @@ class KrigersSistemaSeeder extends Seeder
         );
     }
 
+    /**
+     * Posição automática num grid de $porLinha colunas (mesmo helper de
+     * DndSistemaSeeder -- ver o comentário lá pro raciocínio completo).
+     */
+    private function posGrid(int $ordem, int $porLinha = 4, int $largura = 3): array
+    {
+        $indice = $ordem - 1;
+
+        return [
+            'posicao_x' => ($indice % $porLinha) * $largura,
+            'posicao_y' => intdiv($indice, $porLinha),
+            'largura' => $largura,
+            'altura' => 1,
+        ];
+    }
+
     private function item(Modulo $modulo, Criador $criador, string $nome, array $dataJson = [], ?string $descricao = null): ModuloConteudo
     {
         return ModuloConteudo::updateOrCreate(
@@ -126,10 +160,16 @@ class KrigersSistemaSeeder extends Seeder
 
     private function seedAtributos(Sistema $sistema): Modulo
     {
-        $modulo = $this->moduloFicha($sistema, 'Atributos');
+        // Full-width igual D&D/Tormenta agora (era meio-a-meio lado a lado
+        // com Perícias antes -- ver docs/decisoes-estruturais.md). 5
+        // campos numa linha só, largura 2 cada (12/5 não é inteiro, mas
+        // 5x2=10 cabe tranquilo numa linha de 12) + 1 de respiro = altura 2.
+        $modulo = $this->moduloFicha($sistema, 'Atributos', ['layout_x' => 0, 'layout_y' => 0, 'layout_largura' => 12, 'layout_altura' => 2]);
 
         foreach (['Força', 'Agilidade', 'Vigor', 'Espirito', 'Precisão'] as $i => $nome) {
-            $this->campo($modulo, $nome, Campo::TIPO_NUMERO, $i + 1);
+            $this->campo($modulo, $nome, Campo::TIPO_NUMERO, $i + 1, [
+                'posicao_x' => $i * 2, 'posicao_y' => 0, 'largura' => 2, 'altura' => 1,
+            ]);
         }
 
         return $modulo;
@@ -137,7 +177,14 @@ class KrigersSistemaSeeder extends Seeder
 
     private function seedPericias(Sistema $sistema): Modulo
     {
-        $modulo = $this->moduloFicha($sistema, 'pericias');
+        // Renomeia um módulo "pericias" (minúsculo) de um seed anterior a
+        // esta mudança -- moduloFicha() casa por nome exato, então sem
+        // isso criaria um "Perícias" NOVO duplicado em vez de corrigir o
+        // que já existe. Só roda alguma coisa se achar o nome antigo.
+        Modulo::where('sistema_id', $sistema->id)->where('nome', 'pericias')->update(['nome' => 'Perícias']);
+
+        // 23 campos / 4 por linha = 6 linhas + 1 de respiro = altura 7.
+        $modulo = $this->moduloFicha($sistema, 'Perícias', ['layout_x' => 0, 'layout_y' => 2, 'layout_largura' => 12, 'layout_altura' => 7]);
 
         $pericias = [
             'Acrobacia', 'Arcanismo', 'Atletismo', 'Ciência Mágica', 'Enganação', 'Furtividade',
@@ -147,7 +194,7 @@ class KrigersSistemaSeeder extends Seeder
         ];
 
         foreach ($pericias as $i => $nome) {
-            $this->campo($modulo, $nome, Campo::TIPO_TEXTO, $i + 1);
+            $this->campo($modulo, $nome, Campo::TIPO_TEXTO, $i + 1, $this->posGrid($i + 1));
         }
 
         return $modulo;

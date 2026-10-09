@@ -47,12 +47,30 @@ class DndSistemaSeeder extends Seeder
 
     // ── helpers genéricos ────────────────────────────────────────────────────
 
-    private function moduloFicha(Sistema $sistema, string $nome): Modulo
+    /**
+     * $layout preenche layout_x/y/largura/altura -- além de criar, corrige
+     * um módulo que já existia de um seed anterior (ou de quando essas
+     * colunas nem existiam) pro layout atual, mesmo espírito do ajuste de
+     * papel/papel_catalogo em moduloCatalogo() logo abaixo.
+     */
+    private function moduloFicha(Sistema $sistema, string $nome, array $layout = []): Modulo
     {
-        return Modulo::firstOrCreate(
+        $modulo = Modulo::firstOrCreate(
             ['sistema_id' => $sistema->id, 'nome' => $nome],
-            ['papel' => Modulo::PAPEL_FICHA, 'ativo' => true, 'ordem' => $this->proximaOrdemModulo($sistema)]
+            array_merge(['papel' => Modulo::PAPEL_FICHA, 'ativo' => true, 'ordem' => $this->proximaOrdemModulo($sistema)], $layout)
         );
+
+        $atualizacoes = [];
+        foreach ($layout as $coluna => $valor) {
+            if ($modulo->{$coluna} !== $valor) {
+                $atualizacoes[$coluna] = $valor;
+            }
+        }
+        if ($atualizacoes !== []) {
+            $modulo->update($atualizacoes);
+        }
+
+        return $modulo;
     }
 
     private function moduloCatalogo(Sistema $sistema, string $nome, ?string $papelCatalogo = null): Modulo
@@ -97,6 +115,25 @@ class DndSistemaSeeder extends Seeder
         );
     }
 
+    /**
+     * Posição automática num grid de $porLinha colunas (preenche linha por
+     * linha, na ordem de criação) -- mesmo "N por linha" que o Criador já
+     * faz à mão no editor visual de layout (seção 6 de docs/explicacao-
+     * tecnica-tcc.md). $ordem é 1-based, igual o parâmetro `ordem` de
+     * campo() -- é só passar o mesmo valor que já ia pra lá.
+     */
+    private function posGrid(int $ordem, int $porLinha = 4, int $largura = 3): array
+    {
+        $indice = $ordem - 1;
+
+        return [
+            'posicao_x' => ($indice % $porLinha) * $largura,
+            'posicao_y' => intdiv($indice, $porLinha),
+            'largura' => $largura,
+            'altura' => 1,
+        ];
+    }
+
     private function item(Modulo $modulo, Criador $criador, string $nome, array $dataJson = [], ?string $descricao = null): ModuloConteudo
     {
         return ModuloConteudo::updateOrCreate(
@@ -124,30 +161,31 @@ class DndSistemaSeeder extends Seeder
      */
     private function seedAtributos(Sistema $sistema): Modulo
     {
-        $modulo = $this->moduloFicha($sistema, 'Atributos');
+        // 24 campos / 4 por linha = 6 linhas + 1 de respiro = altura 7.
+        $modulo = $this->moduloFicha($sistema, 'Atributos', ['layout_x' => 0, 'layout_y' => 0, 'layout_largura' => 12, 'layout_altura' => 7]);
         $atributos = ['Força', 'Destreza', 'Constituição', 'Inteligência', 'Sabedoria', 'Carisma'];
         $slug = fn (string $nome) => FormulaCampo::normalizarNome($nome);
 
         foreach ($atributos as $i => $nome) {
-            $this->campo($modulo, $nome, Campo::TIPO_NUMERO, $i + 1);
+            $this->campo($modulo, $nome, Campo::TIPO_NUMERO, $i + 1, $this->posGrid($i + 1));
         }
 
         foreach ($atributos as $i => $nome) {
-            $this->campo($modulo, "Modificador de {$nome}", Campo::TIPO_NUMERO, 7 + $i, [
+            $this->campo($modulo, "Modificador de {$nome}", Campo::TIPO_NUMERO, 7 + $i, array_merge($this->posGrid(7 + $i), [
                 'modo' => Campo::MODO_FORMULA, 'formula_travada' => true,
                 'formula' => "piso(({$slug($nome)} - 10) / 2)",
-            ]);
+            ]));
         }
 
         foreach ($atributos as $i => $nome) {
-            $this->campo($modulo, "Treinado em Salvaguarda de {$nome}", Campo::TIPO_BOOLEANO, 13 + $i);
+            $this->campo($modulo, "Treinado em Salvaguarda de {$nome}", Campo::TIPO_BOOLEANO, 13 + $i, $this->posGrid(13 + $i));
         }
 
         foreach ($atributos as $i => $nome) {
-            $this->campo($modulo, "Salvaguarda de {$nome}", Campo::TIPO_NUMERO, 19 + $i, [
+            $this->campo($modulo, "Salvaguarda de {$nome}", Campo::TIPO_NUMERO, 19 + $i, array_merge($this->posGrid(19 + $i), [
                 'modo' => Campo::MODO_FORMULA, 'formula_travada' => true,
                 'formula' => "modificador_de_{$slug($nome)} + (treinado_em_salvaguarda_de_{$slug($nome)} * bonus_de_proficiencia)",
-            ]);
+            ]));
         }
 
         return $modulo;
@@ -166,23 +204,36 @@ class DndSistemaSeeder extends Seeder
      */
     private function seedCombate(Sistema $sistema): Modulo
     {
-        $modulo = $this->moduloFicha($sistema, 'Combate');
+        $modulo = $this->moduloFicha($sistema, 'Combate', ['layout_x' => 0, 'layout_y' => 7, 'layout_largura' => 12, 'layout_altura' => 8]);
 
-        $this->campo($modulo, 'Pontos de Vida', Campo::TIPO_NUMERO, 1, ['rastreia_atual' => true]);
+        // Irregular de propósito (não é grid uniforme) -- Pontos de Vida
+        // ganha um bloco maior (6x4) por ser o número mais consultado
+        // durante o combate; os outros 5 campos se encaixam ao redor dele.
+        $this->campo($modulo, 'Pontos de Vida', Campo::TIPO_NUMERO, 1, [
+            'rastreia_atual' => true,
+            'posicao_x' => 0, 'posicao_y' => 0, 'largura' => 6, 'altura' => 4,
+        ]);
         $this->campo($modulo, 'Classe de Armadura', Campo::TIPO_NUMERO, 2, [
             'modo' => Campo::MODO_FORMULA, 'formula_travada' => false,
             'formula' => '10 + modificador_de_destreza',
+            'posicao_x' => 3, 'posicao_y' => 4, 'largura' => 3, 'altura' => 1,
         ]);
         $this->campo($modulo, 'Iniciativa', Campo::TIPO_NUMERO, 3, [
             'modo' => Campo::MODO_FORMULA, 'formula_travada' => true,
             'formula' => 'modificador_de_destreza',
+            'posicao_x' => 6, 'posicao_y' => 0, 'largura' => 3, 'altura' => 1,
         ]);
-        $this->campo($modulo, 'Deslocamento (m)', Campo::TIPO_NUMERO, 4);
+        $this->campo($modulo, 'Deslocamento (m)', Campo::TIPO_NUMERO, 4, [
+            'posicao_x' => 9, 'posicao_y' => 0, 'largura' => 3, 'altura' => 1,
+        ]);
         $this->campo($modulo, 'Bônus de Proficiência', Campo::TIPO_NUMERO, 5, [
             'modo' => Campo::MODO_FORMULA, 'formula_travada' => true,
             'formula' => 'teto(nivel / 4) + 1',
+            'posicao_x' => 0, 'posicao_y' => 4, 'largura' => 3, 'altura' => 1,
         ]);
-        $this->campo($modulo, 'Inspiração', Campo::TIPO_BOOLEANO, 6);
+        $this->campo($modulo, 'Inspiração', Campo::TIPO_BOOLEANO, 6, [
+            'posicao_x' => 3, 'posicao_y' => 6, 'largura' => 3, 'altura' => 1,
+        ]);
 
         return $modulo;
     }
@@ -196,7 +247,8 @@ class DndSistemaSeeder extends Seeder
      */
     private function seedPericias(Sistema $sistema): Modulo
     {
-        $modulo = $this->moduloFicha($sistema, 'Perícias');
+        // 36 campos / 4 por linha = 9 linhas + 1 de respiro = altura 10.
+        $modulo = $this->moduloFicha($sistema, 'Perícias', ['layout_x' => 0, 'layout_y' => 15, 'layout_largura' => 12, 'layout_altura' => 10]);
         $pericias = [
             'Acrobacia' => 'Destreza', 'Arcanismo' => 'Inteligência', 'Atletismo' => 'Força',
             'Atuação' => 'Carisma', 'Enganação' => 'Carisma', 'Furtividade' => 'Destreza',
@@ -209,14 +261,16 @@ class DndSistemaSeeder extends Seeder
 
         $i = 0;
         foreach ($pericias as $nome => $atributo) {
-            $this->campo($modulo, "Treinado em {$nome}", Campo::TIPO_BOOLEANO, ++$i);
+            $ordem = ++$i;
+            $this->campo($modulo, "Treinado em {$nome}", Campo::TIPO_BOOLEANO, $ordem, $this->posGrid($ordem));
         }
 
         foreach ($pericias as $nome => $atributo) {
-            $this->campo($modulo, $nome, Campo::TIPO_NUMERO, ++$i, [
+            $ordem = ++$i;
+            $this->campo($modulo, $nome, Campo::TIPO_NUMERO, $ordem, array_merge($this->posGrid($ordem), [
                 'modo' => Campo::MODO_FORMULA, 'formula_travada' => true,
                 'formula' => "modificador_de_{$slug($atributo)} + (treinado_em_{$slug($nome)} * bonus_de_proficiencia)",
-            ]);
+            ]));
         }
 
         return $modulo;
