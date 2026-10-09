@@ -1,5 +1,13 @@
 <div>
-    <div class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
+    {{-- relative z-30 aqui (não só no popover em si) -- backdrop-blur-sm
+         cria um stacking context próprio nesta div E em cada card do grid
+         de módulos logo abaixo (eles também usam backdrop-blur-sm). Sem um
+         z-index no CABEÇALHO, o z-20 do popover de foto só vale DENTRO
+         desse stacking context -- não ajuda a vencer um IRMÃO (o grid de
+         módulos, que pinta por cima por vir depois no DOM). Bug relatado
+         pelo usuário: abrir o popover de trocar foto escondia ele atrás do
+         primeiro módulo da ficha. --}}
+    <div class="relative z-30 mb-4 flex flex-wrap items-center justify-between gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
         <div class="flex items-center gap-3">
             <a href="{{ route('jogador.personagens.index') }}" class="text-parchment/40 no-underline hover:text-parchment" title="Voltar pra Meus Personagens">
                 <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 3L5 8l5 5"/></svg>
