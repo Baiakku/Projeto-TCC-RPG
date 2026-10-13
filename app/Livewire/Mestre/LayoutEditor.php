@@ -55,9 +55,14 @@ class LayoutEditor extends Component
 
     // ── detalhes (nome/descrição/visibilidade) ──────────────────────────────
 
+    /**
+     * Clicar no botão de novo com o painel já aberto FECHA ele (toggle) --
+     * mesmo padrão de App\Livewire\Concerns\GerenciaLayoutDaMesa::
+     * iniciarEdicaoLayout() (a mesa virtual de sessão).
+     */
     public function iniciarEdicaoDetalhes(): void
     {
-        $this->editandoDetalhes = true;
+        $this->editandoDetalhes = ! $this->editandoDetalhes;
     }
 
     public function salvarDetalhes(): void
@@ -112,13 +117,24 @@ class LayoutEditor extends Component
 
     // ── paredes ───────────────────────────────────────────────────────────────
 
-    public function criarParede(float $x1, float $y1, float $x2, float $y2): void
+    /**
+     * Retorna a parede recém-criada (formato posicional, igual
+     * $paredesJson em render()) pro Alpine inserir direto no array
+     * `paredes` que ele mesmo mantém -- ver comentário em
+     * layout-editor.blade.php sobre por que a lista de paredes não
+     * depende mais do morph do Livewire pra se atualizar.
+     *
+     * @return array{0:int,1:float,2:float,3:float,4:float}|null
+     */
+    public function criarParede(float $x1, float $y1, float $x2, float $y2): ?array
     {
         if (abs($x1 - $x2) < 0.01 && abs($y1 - $y2) < 0.01) {
-            return;
+            return null;
         }
 
-        $this->layout->paredes()->create(compact('x1', 'y1', 'x2', 'y2'));
+        $parede = $this->layout->paredes()->create(compact('x1', 'y1', 'x2', 'y2'));
+
+        return [$parede->id, $parede->x1, $parede->y1, $parede->x2, $parede->y2];
     }
 
     public function removerParede(int $paredeId): void

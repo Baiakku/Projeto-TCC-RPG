@@ -31,9 +31,35 @@
         paredeInicio: null,
         paredeFimAtual: null,
 
+        {{--
+            `paredes` é dono só do Alpine a partir daqui -- semeado UMA VEZ
+            com o que o servidor mandou nesse primeiro render, e dali em
+            diante só mexido por push()/filter() client-side quando o
+            próprio Alpine cria/apaga uma parede. ANTES, o <template x-for>
+            lia direto `{{ json_encode($paredesJson) }}` toda vez -- um
+            literal novo a cada morph do Livewire. O Livewire não tem como
+            saber que aqueles <div> soltos depois do </template> são clones
+            que o Alpine injetou (não existem no HTML que o servidor manda,
+            só no DOM vivo), então o morph ora deixava um clone órfão pra
+            trás -- sem o `parede` do escopo do x-for, e por isso travado no
+            tamanho/posição de quando foi criado (o bug "última parede
+            desenhada fica presa na tela" que o usuário reportou -- nem
+            envolver num <div> fixo resolveu, o Livewire ainda tentava
+            casar o <template> com os clones). Com `paredes` vivendo só no
+            Alpine, o x-for nunca muda de expressão (sempre "parede in
+            paredes"), então não tem nada pro morph comparar/bagunçar ali.
+            Ver docs/decisoes-estruturais.md.
+        --}}
+        paredes: {{ json_encode($paredesJson) }},
+
         celulasSelecionadas: [],
         ultimaCelulaSelecionada: null,
         nomeGrupoNovo: '',
+
+        // painel flutuante de grade/fundo -- só existe aqui no Alpine
+        // (não precisa de autorização no servidor pra abrir/fechar, só
+        // as ações de salvar dentro dele chamam o Livewire).
+        configMapaAberta: false,
 
         atualizarTamanhoViewport() {
             if (!this.$refs.viewport) return;
@@ -133,7 +159,9 @@
             if (!inicio || !fim) return;
             if (inicio.x === fim.x && inicio.y === fim.y) return;
 
-            $wire.criarParede(inicio.x, inicio.y, fim.x, fim.y);
+            $wire.criarParede(inicio.x, inicio.y, fim.x, fim.y).then(novaParede => {
+                if (novaParede) this.paredes.push(novaParede);
+            });
         },
 
         // roteia o mousedown/touchstart do tabuleiro conforme a ferramenta
@@ -292,209 +320,259 @@
             </span>
         </div>
 
-        <button type="button" wire:click="iniciarEdicaoDetalhes"
+        <button type="button" wire:click="iniciarEdicaoDetalhes" @click="configMapaAberta = false"
             class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
             Editar detalhes
         </button>
     </div>
 
-    @if ($editandoDetalhes)
-        <div class="mb-4 flex flex-col gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
-            <div>
-                <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Nome</label>
-                <input type="text" wire:model="nome" maxlength="100"
-                    class="w-full max-w-md rounded border border-accent/25 bg-white/[.04] px-3 py-2 text-[.9rem] text-parchment focus:border-accent/50 focus:outline-none">
-                @error('nome') <p class="mt-1 text-[.72rem] text-ember">{{ $message }}</p> @enderror
-            </div>
-            <div>
-                <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Descrição</label>
-                <textarea wire:model="descricao" maxlength="1000" rows="3"
-                    class="w-full max-w-md resize-none rounded border border-accent/25 bg-white/[.04] px-3 py-2 text-[.9rem] text-parchment focus:border-accent/50 focus:outline-none"></textarea>
-                @error('descricao') <p class="mt-1 text-[.72rem] text-ember">{{ $message }}</p> @enderror
-            </div>
-            <label class="flex w-fit cursor-pointer items-center gap-3">
-                <span class="relative">
-                    <input type="checkbox" wire:model="publico" class="peer sr-only">
-                    <span class="block h-6 w-11 rounded-full bg-white/10 transition-colors peer-checked:bg-accent/60"></span>
-                    <span class="absolute left-1 top-1 h-4 w-4 rounded-full bg-parchment/70 transition-transform peer-checked:translate-x-5 peer-checked:bg-[rgb(var(--accent-fg))]"></span>
-                </span>
-                <span class="text-[.85rem] text-parchment/60">{{ $publico ? 'Comunidade — outros mestres podem carregar' : 'Privado — só você usa' }}</span>
-            </label>
-            <div class="flex items-center gap-2">
-                <button type="button" wire:click="salvarDetalhes"
-                    class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
-                    Salvar
-                </button>
-                <button type="button" wire:click="$set('editandoDetalhes', false)"
-                    class="rounded border border-white/10 px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/40 transition-colors hover:text-parchment/70">
-                    Cancelar
-                </button>
-            </div>
-        </div>
-    @endif
+    <div class="relative flex flex-row items-start gap-3">
+        <div class="flex shrink-0 flex-col gap-1.5 rounded border border-accent/20 bg-ink/60 p-1.5 backdrop-blur-sm">
+            <button type="button" @click="configMapaAberta = !configMapaAberta" wire:click="$set('editandoDetalhes', false)"
+                title="Configurações"
+                :class="configMapaAberta ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80'"
+                class="flex h-9 w-9 items-center justify-center rounded border transition-colors">
+                <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+                    <path d="M2 4h12M2 8h12M2 12h12"/>
+                    <circle cx="9" cy="4" r="1.3" fill="currentColor" stroke="none"/>
+                    <circle cx="5" cy="8" r="1.3" fill="currentColor" stroke="none"/>
+                    <circle cx="11" cy="12" r="1.3" fill="currentColor" stroke="none"/>
+                </svg>
+            </button>
 
-    <div class="mb-4 flex flex-wrap items-center gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
-        <div>
-            <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Grade</label>
-            <select wire:model.live="gridTipo" wire:change="salvarGridTipo"
-                class="rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
-                <option value="sem_grid" class="bg-ink">Livre (sem grade)</option>
-                <option value="quadrado" class="bg-ink">Quadrado</option>
-                <option value="hexagonal" class="bg-ink">Hexagonal</option>
-            </select>
-        </div>
+            <div class="my-0.5 border-t border-white/10"></div>
 
-        <div class="flex items-center gap-1.5">
-            <span class="mr-1 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Ferramenta</span>
-            <button type="button" @click="celulasSelecionadas = []" wire:click="$set('ferramenta', 'mover')"
-                class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors {{ $ferramenta === 'mover' ? 'border-accent/50 bg-accent/15 text-accent' : 'border-white/10 text-parchment/50 hover:border-white/20' }}">
-                Mover câmera
+            <button type="button" @click="celulasSelecionadas = []; configMapaAberta = false" wire:click="$set('ferramenta', 'mover'); $set('editandoDetalhes', false)"
+                title="Mover câmera"
+                class="flex h-9 w-9 items-center justify-center rounded border transition-colors {{ $ferramenta === 'mover' ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80' }}">
+                <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+                    <path d="M8 1v14M1 8h14"/>
+                    <path d="M8 1L6.3 2.8M8 1l1.7 1.8M8 15l-1.7-1.8M8 15l1.7-1.8M1 8l1.8-1.7M1 8l1.8 1.7M15 8l-1.8-1.7M15 8l-1.8 1.7"/>
+                </svg>
             </button>
-            <button type="button" @click="celulasSelecionadas = []" wire:click="$set('ferramenta', 'parede')"
-                class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors {{ $ferramenta === 'parede' ? 'border-accent/50 bg-accent/15 text-accent' : 'border-white/10 text-parchment/50 hover:border-white/20' }}">
-                Desenhar parede
-            </button>
-            <button type="button" @click="celulasSelecionadas = []" wire:click="$set('ferramenta', 'sala')"
-                class="rounded border px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider transition-colors {{ $ferramenta === 'sala' ? 'border-accent/50 bg-accent/15 text-accent' : 'border-white/10 text-parchment/50 hover:border-white/20' }}">
-                Marcar sala
-            </button>
-        </div>
 
-        <div class="flex flex-wrap items-center gap-2">
-            <input type="file" wire:model="novaImagemFundo" accept="image/*"
-                class="max-w-[220px] text-[.78rem] text-parchment/70 file:mr-2 file:rounded file:border file:border-accent/25 file:bg-white/[.04] file:px-2.5 file:py-1.5 file:text-parchment/70 file:text-[.72rem] file:uppercase">
-            <button type="button" wire:click="salvarImagemFundo"
-                wire:loading.attr="disabled" wire:target="novaImagemFundo,salvarImagemFundo"
-                class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110 disabled:opacity-50">
-                Enviar fundo
+            <button type="button" @click="celulasSelecionadas = []; configMapaAberta = false" wire:click="$set('ferramenta', 'parede'); $set('editandoDetalhes', false)"
+                title="Parede"
+                class="flex h-9 w-9 items-center justify-center rounded border transition-colors {{ $ferramenta === 'parede' ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80' }}">
+                <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <rect x="2" y="6" width="5" height="8" rx=".5"/><rect x="9" y="2" width="5" height="12" rx=".5"/>
+                </svg>
             </button>
-            @if ($layout->imagem_fundo)
-                <button type="button" wire:click="removerImagemFundo" wire:confirm="Remover a imagem de fundo?"
-                    class="rounded border border-ember/40 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-ember transition-colors hover:bg-ember/10">
-                    Remover
-                </button>
-            @endif
-            @error('novaImagemFundo') <span class="text-[.72rem] text-ember">{{ $message }}</span> @enderror
+
+            <button type="button" @click="configMapaAberta = false" wire:click="$set('ferramenta', 'sala'); $set('editandoDetalhes', false)"
+                title="Sala"
+                class="flex h-9 w-9 items-center justify-center rounded border transition-colors {{ $ferramenta === 'sala' ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80' }}">
+                <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+                    <rect x="2" y="2" width="12" height="12" rx="1" stroke-dasharray="2.3 2"/>
+                </svg>
+            </button>
+
+            <div class="my-0.5 border-t border-white/10"></div>
+
+            <button type="button" @click="ajustarZoom(-0.2)" title="Diminuir zoom"
+                class="flex h-9 w-9 items-center justify-center rounded border border-white/10 text-parchment/60 transition-colors hover:border-white/20 hover:text-parchment/90">
+                −
+            </button>
+
+            <span class="text-center font-heading text-[.58rem] uppercase tracking-wider text-parchment/40" x-text="Math.round(zoom * 100) + '%'"></span>
+
+            <button type="button" @click="ajustarZoom(0.2)" title="Aumentar zoom"
+                class="flex h-9 w-9 items-center justify-center rounded border border-white/10 text-parchment/60 transition-colors hover:border-white/20 hover:text-parchment/90">
+                +
+            </button>
+
+            <button type="button" @click="resetCamera()" title="Centralizar câmera"
+                class="flex h-9 w-9 items-center justify-center rounded border border-white/10 text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+                <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+                    <circle cx="8" cy="8" r="5.5"/>
+                    <path d="M8 1v2.5M8 12.5V15M1 8h2.5M12.5 8H15"/>
+                </svg>
+            </button>
         </div>
 
-        @if ($ferramenta === 'parede')
-            <button type="button" wire:click="limparParedes" wire:confirm="Remover todas as paredes desse layout?"
-                class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
-                Limpar paredes
-            </button>
-            <p class="w-full text-[.75rem] italic text-parchment/30">Clique e arraste no tabuleiro pra desenhar uma parede. Passe o mouse sobre uma existente e clique no × pra remover.</p>
-        @elseif ($ferramenta === 'sala')
-            <div class="flex w-full flex-wrap items-center gap-2" x-show="celulasSelecionadas.length > 0" x-cloak>
-                <input type="text" x-model="nomeGrupoNovo" placeholder="Nome da sala (ex: Cozinha, Sala de Estar)"
-                    class="min-w-[220px] flex-1 rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
-                <button type="button"
-                    @click="if (nomeGrupoNovo.trim() === '') return; $wire.criarGrupo(nomeGrupoNovo, celulasSelecionadas.map(c => [c.x, c.y])).then(() => { celulasSelecionadas = []; nomeGrupoNovo = ''; })"
-                    class="shrink-0 rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
-                    Salvar sala (<span x-text="celulasSelecionadas.length"></span> células)
-                </button>
-                <button type="button" @click="celulasSelecionadas = []"
-                    class="shrink-0 rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/40 transition-colors hover:text-parchment/70">
-                    Limpar seleção
-                </button>
-            </div>
-            <p class="w-full text-[.75rem] italic text-parchment/30">Clique e arraste no tabuleiro pra marcar uma área -- dê um nome e salve pra virar uma sala reutilizável quando esse layout for carregado numa sessão.</p>
-        @else
-            <p class="w-full text-[.75rem] italic text-parchment/30">Arraste o fundo pra mover a câmera e use a roda do mouse (ou os botões) pra dar zoom. Sem limite de tamanho.</p>
-        @endif
-
-        @if ($grupos->isNotEmpty())
-            <div class="w-full border-t border-white/10 pt-3">
-                <span class="mb-2 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/40">Salas salvas</span>
-                <div class="flex flex-col gap-1.5">
-                    @foreach ($grupos as $grupo)
-                        <div wire:key="grupo-{{ $grupo->id }}" class="flex flex-wrap items-center gap-2 rounded border border-white/10 bg-white/[.03] px-3 py-1.5">
-                            <span class="flex-1 truncate text-[.82rem] text-parchment/80">{{ $grupo->nome }}</span>
-                            <span class="text-[.7rem] text-parchment/30">{{ $grupo->celulas_count }} célula(s)</span>
-                            <button type="button" wire:click="excluirGrupo({{ $grupo->id }})" wire:confirm="Excluir a sala &quot;{{ $grupo->nome }}&quot;?"
-                                class="text-[.7rem] text-parchment/35 underline decoration-dotted hover:text-parchment/65">
-                                excluir
-                            </button>
-                        </div>
-                    @endforeach
+        @if ($editandoDetalhes)
+            <div class="absolute left-[62px] top-0 z-30 w-80 max-w-[calc(100vw-5rem)] max-h-full overflow-y-auto rounded border border-accent/30 bg-[#14141c] p-4 shadow-2xl flex flex-col gap-3">
+                <div>
+                    <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Nome</label>
+                    <input type="text" wire:model="nome" maxlength="100"
+                        class="w-full rounded border border-accent/25 bg-white/[.04] px-3 py-2 text-[.9rem] text-parchment focus:border-accent/50 focus:outline-none">
+                    @error('nome') <p class="mt-1 text-[.72rem] text-ember">{{ $message }}</p> @enderror
+                </div>
+                <div>
+                    <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Descrição</label>
+                    <textarea wire:model="descricao" maxlength="1000" rows="3"
+                        class="w-full resize-none rounded border border-accent/25 bg-white/[.04] px-3 py-2 text-[.9rem] text-parchment focus:border-accent/50 focus:outline-none"></textarea>
+                    @error('descricao') <p class="mt-1 text-[.72rem] text-ember">{{ $message }}</p> @enderror
+                </div>
+                <label class="flex w-fit cursor-pointer items-center gap-3">
+                    <span class="relative">
+                        <input type="checkbox" wire:model="publico" class="peer sr-only">
+                        <span class="block h-6 w-11 rounded-full bg-white/10 transition-colors peer-checked:bg-accent/60"></span>
+                        <span class="absolute left-1 top-1 h-4 w-4 rounded-full bg-parchment/70 transition-transform peer-checked:translate-x-5 peer-checked:bg-[rgb(var(--accent-fg))]"></span>
+                    </span>
+                    <span class="text-[.85rem] text-parchment/60">{{ $publico ? 'Comunidade — outros mestres podem carregar' : 'Privado — só você usa' }}</span>
+                </label>
+                <div class="flex items-center gap-2">
+                    <button type="button" wire:click="salvarDetalhes"
+                        class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
+                        Salvar
+                    </button>
+                    <button type="button" wire:click="$set('editandoDetalhes', false)"
+                        class="rounded border border-white/10 px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/40 transition-colors hover:text-parchment/70">
+                        Cancelar
+                    </button>
                 </div>
             </div>
         @endif
-    </div>
 
-    <div class="mb-2 flex items-center justify-end gap-1.5">
-        <button type="button" @click="ajustarZoom(-0.2)"
-            class="flex h-7 w-7 items-center justify-center rounded border border-white/10 text-parchment/60 transition-colors hover:border-white/20 hover:text-parchment/90">
-            −
-        </button>
-        <span class="min-w-[3.2rem] text-center font-heading text-[.65rem] uppercase tracking-wider text-parchment/40" x-text="Math.round(zoom * 100) + '%'"></span>
-        <button type="button" @click="ajustarZoom(0.2)"
-            class="flex h-7 w-7 items-center justify-center rounded border border-white/10 text-parchment/60 transition-colors hover:border-white/20 hover:text-parchment/90">
-            +
-        </button>
-        <button type="button" @click="resetCamera()"
-            class="ml-1 rounded border border-white/10 px-2.5 py-1 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
-            Centralizar
-        </button>
-    </div>
+        <div x-show="configMapaAberta" x-cloak
+            class="absolute left-[62px] top-0 z-30 w-80 max-w-[calc(100vw-5rem)] max-h-full overflow-y-auto rounded border border-accent/30 bg-[#14141c] p-4 shadow-2xl flex flex-col gap-3">
+            <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Configurações do mapa</span>
 
-    <div
-        x-ref="viewport"
-        @wheel.prevent="ajustarZoom($event.deltaY < 0 ? 0.15 : -0.15)"
-        @mousedown="iniciarAcao($event)"
-        @touchstart="iniciarAcao($event)"
-        :style="estiloFundo('{{ $layout->grid_tipo }}', {!! $imagemFundoUrl ? "'" . addslashes($imagemFundoUrl) . "'" : 'null' !!})"
-        class="relative aspect-square w-full max-w-3xl overflow-hidden rounded border border-accent/25 shadow-inner"
-        :class="$wire.ferramenta === 'parede' ? 'cursor-crosshair' : ($wire.ferramenta === 'sala' ? 'cursor-cell' : 'cursor-grab active:cursor-grabbing')"
-    >
-        {{-- {{ }} (escapado) de propósito -- json_encode() gera aspas duplas
-             literais, que quebrariam o atributo x-for="..." (também
-             delimitado por aspas duplas). Mesmo cuidado do board de sessão. --}}
-        <template x-for="parede in {{ json_encode($paredesJson) }}" :key="'parede-' + parede[0]">
-            <div :style="estiloParede(parede[1], parede[2], parede[3], parede[4])"
-                class="pointer-events-none absolute z-[3] origin-left rounded-full bg-gold"
-            ></div>
-        </template>
+            <div>
+                <label class="mb-1 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Grade</label>
+                <select wire:model.live="gridTipo" wire:change="salvarGridTipo"
+                    class="w-full rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment focus:border-accent/50 focus:outline-none">
+                    <option value="sem_grid" class="bg-ink">Livre (sem grade)</option>
+                    <option value="quadrado" class="bg-ink">Quadrado</option>
+                    <option value="hexagonal" class="bg-ink">Hexagonal</option>
+                </select>
+            </div>
 
-        @if ($ferramenta === 'parede')
-            {{--
-                Condicional do BLADE, não x-show do Alpine -- um x-show
-                dentro de <template x-for> não escondia esse botão de
-                verdade (mesmo bug encontrado e corrigido no board de
-                sessão: a expressão avaliava false certinho, mas o
-                "display:none" nunca chegava a ser aplicado no clone
-                gerado pelo x-for). $ferramenta já dispara um re-render do
-                Livewire a cada troca, então o @if sozinho já é reativo.
-            --}}
-            <template x-for="parede in {{ json_encode($paredesJson) }}" :key="'parede-del-' + parede[0]">
+            <div class="flex flex-col gap-2">
+                <label class="block font-heading text-[.65rem] uppercase tracking-wider text-parchment/50">Imagem de fundo</label>
+                <input type="file" wire:model="novaImagemFundo" accept="image/*"
+                    class="w-full text-[.78rem] text-parchment/70 file:mr-2 file:rounded file:border file:border-accent/25 file:bg-white/[.04] file:px-2.5 file:py-1.5 file:text-parchment/70 file:text-[.72rem] file:uppercase">
+                <div class="flex items-center gap-2">
+                    <button type="button" wire:click="salvarImagemFundo"
+                        wire:loading.attr="disabled" wire:target="novaImagemFundo,salvarImagemFundo"
+                        class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110 disabled:opacity-50">
+                        Enviar fundo
+                    </button>
+                    @if ($layout->imagem_fundo)
+                        <button type="button" wire:click="removerImagemFundo" wire:confirm="Remover a imagem de fundo?"
+                            class="rounded border border-ember/40 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-ember transition-colors hover:bg-ember/10">
+                            Remover
+                        </button>
+                    @endif
+                </div>
+                @error('novaImagemFundo') <span class="text-[.72rem] text-ember">{{ $message }}</span> @enderror
+            </div>
+        </div>
+
+        @if ($ferramenta === 'parede' && ! $editandoDetalhes)
+            <div x-show="! configMapaAberta" x-cloak
+                class="absolute left-[62px] top-0 z-30 w-80 max-w-[calc(100vw-5rem)] max-h-full overflow-y-auto rounded border border-accent/30 bg-[#14141c] p-4 shadow-2xl flex flex-col gap-3">
+                <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Parede</span>
                 <button type="button"
-                    :style="estiloPontoParede(parede[1], parede[2], parede[3], parede[4])"
-                    @click="$wire.removerParede(parede[0])"
-                    class="absolute z-[4] flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-ember/60 bg-ink text-ember transition-colors hover:bg-ember/20"
-                >
-                    <svg class="h-2.5 w-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+                    @click="if (! confirm('Remover todas as paredes desse layout?')) return; $wire.limparParedes().then(() => { paredes = [] })"
+                    class="w-fit rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+                    Limpar paredes
                 </button>
-            </template>
+                <p class="text-[.75rem] italic text-parchment/30">Clique e arraste no tabuleiro pra desenhar uma parede. Passe o mouse sobre uma existente e clique no × pra remover.</p>
+            </div>
         @endif
 
-        <div x-show="desenhandoParede" x-cloak
-            :style="estiloParede(paredeInicio?.x ?? 0, paredeInicio?.y ?? 0, paredeFimAtual?.x ?? 0, paredeFimAtual?.y ?? 0)"
-            class="pointer-events-none absolute z-[3] origin-left rounded-full bg-gold/60"
-        ></div>
+        @if ($ferramenta === 'sala' && ! $editandoDetalhes)
+            <div x-show="! configMapaAberta" x-cloak
+                class="absolute left-[62px] top-0 z-30 w-80 max-w-[calc(100vw-5rem)] max-h-full overflow-y-auto rounded border border-accent/30 bg-[#14141c] p-4 shadow-2xl flex flex-col gap-3">
+                <span class="font-heading text-[.7rem] uppercase tracking-wider text-parchment/50">Sala</span>
 
-        <template x-for="celula in celulasSelecionadas" :key="'sel-' + celula.x + '_' + celula.y">
-            <div :style="estiloCelula(celula.x, celula.y)"
-                class="pointer-events-none absolute z-[6] -translate-x-1/2 -translate-y-1/2 border-2 border-accent bg-accent/30"
-            ></div>
-        </template>
+                <div x-show="celulasSelecionadas.length > 0" x-cloak class="flex flex-col gap-2">
+                    <input type="text" x-model="nomeGrupoNovo" placeholder="Nome da sala (ex: Cozinha, Sala de Estar)"
+                        class="w-full rounded border border-accent/25 bg-white/[.04] px-3 py-1.5 text-[.85rem] text-parchment placeholder:text-parchment/25 focus:border-accent/50 focus:outline-none">
+                    <div class="flex items-center gap-2">
+                        <button type="button"
+                            @click="if (nomeGrupoNovo.trim() === '') return; $wire.criarGrupo(nomeGrupoNovo, celulasSelecionadas.map(c => [c.x, c.y])).then(() => { celulasSelecionadas = []; nomeGrupoNovo = ''; })"
+                            class="shrink-0 rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
+                            Salvar (<span x-text="celulasSelecionadas.length"></span>)
+                        </button>
+                        <button type="button" @click="celulasSelecionadas = []"
+                            class="shrink-0 rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/40 transition-colors hover:text-parchment/70">
+                            Limpar seleção
+                        </button>
+                    </div>
+                </div>
+                <p class="text-[.75rem] italic text-parchment/30">Clique e arraste no tabuleiro pra marcar uma área -- dê um nome e salve pra virar uma sala reutilizável quando esse layout for carregado numa sessão.</p>
 
-        @if (! $imagemFundoUrl && empty($paredesJson) && $grupos->isEmpty())
-            <p class="pointer-events-none absolute inset-0 flex items-center justify-center px-8 text-center text-[.85rem] italic text-parchment/25">
-                Envie um fundo, desenhe paredes ou marque salas pra começar a montar esse layout.
+                @if ($grupos->isNotEmpty())
+                    <div class="border-t border-white/10 pt-3">
+                        <span class="mb-2 block font-heading text-[.65rem] uppercase tracking-wider text-parchment/40">Salas salvas</span>
+                        <div class="flex flex-col gap-1.5">
+                            @foreach ($grupos as $grupo)
+                                <div wire:key="grupo-{{ $grupo->id }}" class="flex flex-wrap items-center gap-2 rounded border border-white/10 bg-white/[.03] px-3 py-1.5">
+                                    <span class="flex-1 truncate text-[.82rem] text-parchment/80">{{ $grupo->nome }}</span>
+                                    <span class="text-[.7rem] text-parchment/30">{{ $grupo->celulas_count }} célula(s)</span>
+                                    <button type="button" wire:click="excluirGrupo({{ $grupo->id }})" wire:confirm="Excluir a sala &quot;{{ $grupo->nome }}&quot;?"
+                                        class="text-[.7rem] text-parchment/35 underline decoration-dotted hover:text-parchment/65">
+                                        excluir
+                                    </button>
+                                </div>
+                            @endforeach
+                        </div>
+                    </div>
+                @endif
+            </div>
+        @endif
+
+        <div class="min-w-0 flex-1">
+            <div
+                x-ref="viewport"
+                @wheel.prevent="ajustarZoom($event.deltaY < 0 ? 0.15 : -0.15)"
+                @mousedown="iniciarAcao($event)"
+                @touchstart="iniciarAcao($event)"
+                :style="estiloFundo('{{ $layout->grid_tipo }}', {!! $imagemFundoUrl ? "'" . addslashes($imagemFundoUrl) . "'" : 'null' !!})"
+                class="relative aspect-square w-full max-w-3xl overflow-hidden rounded border border-accent/25 shadow-inner"
+                :class="$wire.ferramenta === 'parede' ? 'cursor-crosshair' : ($wire.ferramenta === 'sala' ? 'cursor-cell' : 'cursor-grab active:cursor-grabbing')"
+            >
+                <template x-for="parede in paredes" :key="'parede-' + parede[0]">
+                    <div :style="estiloParede(parede[1], parede[2], parede[3], parede[4])"
+                        class="pointer-events-none absolute z-[3] origin-left rounded-full bg-gold"
+                    ></div>
+                </template>
+
+                @if ($ferramenta === 'parede')
+                    {{--
+                        Condicional do BLADE, não x-show do Alpine -- um x-show
+                        dentro de <template x-for> não escondia esse botão de
+                        verdade (mesmo bug encontrado e corrigido no board de
+                        sessão: a expressão avaliava false certinho, mas o
+                        "display:none" nunca chegava a ser aplicado no clone
+                        gerado pelo x-for). $ferramenta já dispara um re-render do
+                        Livewire a cada troca, então o @if sozinho já é reativo.
+                    --}}
+                    <template x-for="parede in paredes" :key="'parede-del-' + parede[0]">
+                        <button type="button"
+                            :style="estiloPontoParede(parede[1], parede[2], parede[3], parede[4])"
+                            @click="$wire.removerParede(parede[0]).then(() => { paredes = paredes.filter(p => p[0] !== parede[0]) })"
+                            class="absolute z-[4] flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-ember/60 bg-ink text-ember transition-colors hover:bg-ember/20"
+                        >
+                            <svg class="h-2.5 w-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+                        </button>
+                    </template>
+                @endif
+
+                <div x-show="desenhandoParede" x-cloak
+                    :style="estiloParede(paredeInicio?.x ?? 0, paredeInicio?.y ?? 0, paredeFimAtual?.x ?? 0, paredeFimAtual?.y ?? 0)"
+                    class="pointer-events-none absolute z-[3] origin-left rounded-full bg-gold/60"
+                ></div>
+
+                <template x-for="celula in celulasSelecionadas" :key="'sel-' + celula.x + '_' + celula.y">
+                    <div :style="estiloCelula(celula.x, celula.y)"
+                        class="pointer-events-none absolute z-[6] -translate-x-1/2 -translate-y-1/2 border-2 border-accent bg-accent/30"
+                    ></div>
+                </template>
+
+                @if (! $imagemFundoUrl && empty($paredesJson) && $grupos->isEmpty())
+                    <p class="pointer-events-none absolute inset-0 flex items-center justify-center px-8 text-center text-[.85rem] italic text-parchment/25">
+                        Envie um fundo, desenhe paredes ou marque salas pra começar a montar esse layout.
+                    </p>
+                @endif
+            </div>
+
+            <p class="mt-3 text-[.78rem] italic text-parchment/25">
+                Esse layout não tem jogadores nem tokens -- é só o mapa (fundo, grade, paredes e salas) que você vai poder carregar depois na mesa de qualquer sessão sua, clicando em "Carregar Layout".
             </p>
-        @endif
+        </div>
     </div>
-
-    <p class="mt-3 text-[.78rem] italic text-parchment/25">
-        Esse layout não tem jogadores nem tokens -- é só o mapa (fundo, grade, paredes e salas) que você vai poder carregar depois na mesa de qualquer sessão sua, clicando em "Carregar Layout".
-    </p>
 </div>

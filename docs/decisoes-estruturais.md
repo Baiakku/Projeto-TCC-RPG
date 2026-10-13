@@ -6759,3 +6759,136 @@ rodando o WebSocket simplesmente não tem servidor do outro lado.
 `reverb:start` registrado; `composer.json` validado como JSON (`php -r
 "json_decode(...)"`); credenciais copiadas são as mesmas já em uso no
 `.env` local do usuário (comprovadamente funcionais, não inventadas).
+
+---
+
+## 2026-10-10 -- LayoutEditor e EstruturaEditor ganham a mesma barra de ícones da mesa de sessão
+
+**Pedido:** "altere todas as telas que tem mesa virtual para ficar
+igual a do preparar sessão/jogar". `LayoutEditor` e `EstruturaEditor`
+(editores "soltos" de mapa/estrutura, sem sessão nem jogadores) usam o
+MESMO motor Alpine de câmera/pan/zoom/desenho de parede da mesa de
+sessão (`mesa-virtual-board.blade.php`), mas foram portados de uma
+versão ANTERIOR da UI e nunca atualizados quando a mesa ganhou a barra
+de ícones lateral + painéis flutuantes (ver as entradas de 2026-10-09
+acima) -- cada um ainda tinha uma caixa de ferramentas de texto
+(grade/fundo/ferramenta/paredes-ou-salas tudo misturado numa única
+`<div>` fixa, empurrando o tabuleiro pra baixo). Pesquisa confirmou que
+não existe uma tela separada "preparar sessão" -- é um só board de
+sessão (`MesaVirtualBoard`) -- então o pedido na prática é: alinhar
+esses dois editores ao MESMO padrão visual que o board já tem.
+
+**Correção:** mesmo wrapper `relative flex flex-row items-start gap-3`
++ barra `flex shrink-0 flex-col gap-1.5 ... h-9 w-9` por botão, só que
+com o conjunto de ferramentas de CADA editor (não uma cópia 1:1 dos 9
+ícones do board):
+- **LayoutEditor**: Configurações (grade + upload de fundo, ícone novo
+  de "sliders"), Mover câmera (ícone novo, cruz com setas), Parede
+  (reaproveita o ícone de 2 retângulos do board), Sala (ícone novo,
+  retângulo tracejado) -- zoom/Centralizar reaproveitados do board
+  (`−`/`%`/`+`/mira) no mesmo grupo final da barra.
+- **EstruturaEditor**: só Configurações (grade -- SEM upload de fundo,
+  estrutura não tem), Mover câmera, Parede (reaproveitado) -- sem Sala
+  (estrutura não tem conceito de névoa/sala). O seletor Parede/Porta/
+  Janela e "Limpar tudo" que já existiam viraram o conteúdo do painel
+  flutuante de Parede, inalterados.
+- Painel "Editar detalhes" (já existia, `$editandoDetalhes` do
+  Livewire) virou flutuante igual os outros, na mesma posição
+  `absolute left-[62px] top-0`. Como agora tem MAIS de um painel
+  disputando essa mesma posição (Editar detalhes / Configurações /
+  Parede / Sala-só-no-Layout), cada botão que abre um fecha os outros
+  dois estados (`@click="configXxxAberta = false"` + `wire:click="...;
+  $set('editandoDetalhes', false)"` combinados), e os painéis de
+  ferramenta (Parede/Sala) ganharam `x-show="! configXxxAberta"` pra
+  não sobrepor o painel de Configurações quando os dois "poderiam"
+  aparecer ao mesmo tempo.
+- `iniciarEdicaoDetalhes()` em `LayoutEditor.php`/`EstruturaEditor.php`
+  virou toggle (`$this->editandoDetalhes = ! $this->editandoDetalhes`)
+  -- antes só abria, nunca fechava clicando de novo, mesmo bug já
+  corrigido no board em 2026-10-09.
+- "Salas salvas" (lista de grupos/névoa do Layout) saiu da caixa fixa
+  antiga e virou parte do painel flutuante de Sala -- antes ficava
+  sempre visível, agora só quando a ferramenta Sala está selecionada
+  (mudança de comportamento pequena e deliberada: a lista é sobre a
+  ferramenta Sala, faz sentido morar junto dela).
+- Preservado sem alteração: formato de `$paredesJson` POSICIONAL
+  (`parede[0]`, `parede[1]`...) no Layout vs. ASSOCIATIVO (`parede.x1`,
+  `parede.ehPorta`...) na Estrutura -- são modelos de dados diferentes,
+  não deveriam convergir só porque a UI convergiu.
+
+**Verificação:** `php artisan test` -- 591 passando (mudança é só
+Blade/Tailwind/Alpine, nenhum teste depende de texto/classe de botão).
+Playwright num usuário/layout/estrutura descartáveis (criados e
+removidos via tinker): confirmado nos dois editores -- ícones certos
+na barra (4 no Layout, 3 na Estrutura), toggle-ao-reclicar funcionando
+em Configurações, trocar de ferramenta abre o painel certo e fecha o
+anterior, abrir "Editar detalhes" fecha Configurações e vice-versa,
+zero erros no console (sem corrupção do `x-data`), sem overflow
+horizontal em viewport de celular (390px).
+
+---
+
+## 2026-10-10 -- Última parede desenhada em LayoutEditor/EstruturaEditor ficava "presa na tela"
+
+**Problema:** usuário reportou que a última parede desenhada aparecia
+certa na mesa, mas também deixava uma cópia fantasma travada no
+tamanho/posição de quando foi criada -- não acompanhava zoom/pan
+depois. Reproduzido com Playwright (arrastando mouse de verdade, não
+`Livewire::test()` -- é por isso que os 591 testes nunca pegaram isso):
+o `<template x-for="parede in {{ json_encode($paredesJson) }}">`
+reconstrói esse array como um literal NOVO a cada morph do Livewire
+(disparado pelo `$wire.criarParede(...)` ao soltar o mouse). O servidor
+só manda o HTML do `<template>` em si -- os `<div>`/`<button>` que o
+Alpine gera a partir dele (os "clones" de cada parede) só existem no
+DOM vivo, nunca no HTML que o Livewire recebe de volta. O morph não
+tem como saber que aqueles elementos soltos são clones do Alpine; às
+vezes ele deixa um órfão pra trás, sem o escopo `parede` do x-for mais
+associado a ele -- daí o erro `parede is not defined` no console toda
+vez que zoom/pan tentava recalcular o `:style` dele, e o elemento
+travava pra sempre no último valor que conseguiu calcular. Confirmado
+com `page.evaluate` + dump de HTML bruto: depois de desenhar a segunda
+parede, existiam 2 `<div>` idênticos na posição dela (um reativo, um
+morto). Tentativa inicial de embrulhar o `<template>` numa `<div>`
+sempre-presente (recomendação oficial do próprio guia de morphing do
+Livewire pra esse tipo de ambiguidade) **não resolveu** -- reproduzido
+de novo, duplicata idêntica.
+
+**Correção:** tirou o array de paredes da mão do Livewire. Agora
+`paredes` é um array só do Alpine (`paredes: {{ json_encode($paredesJson) }}`
+dentro do `x-data`, que só roda UMA VEZ na primeira carga -- morphs
+seguintes do Livewire preservam o estado vivo do componente Alpine, não
+reavaliam o `x-data` de novo). O `x-for` virou `parede in paredes`, uma
+expressão que NUNCA muda de texto entre renders -- sem literal novo
+pra comparar, o morph não tem nada pra bagunçar nesse trecho.
+`criarParede()` (nos dois componentes PHP) passou a `return` a parede
+recém-criada (formato posicional no Layout, associativo na Estrutura,
+preservando a mesma distinção de sempre) pro Alpine dar `push()` direto
+no array local, via `$wire.criarParede(...).then(novaParede => ...)`.
+Pelo mesmo motivo, `removerParede` ganhou `.then(() => paredes =
+paredes.filter(...))` e "Limpar tudo/Limpar paredes" trocou
+`wire:confirm` por um `confirm()` manual em JS encadeado com
+`$wire.limparParedes().then(() => paredes = [])` -- preserva o mesmo
+diálogo nativo, só que agora o Alpine só limpa a lista DEPOIS que o
+usuário confirma e o servidor realmente apaga (antes, `wire:confirm`
+dependia só do morph do servidor pra refletir a limpeza, que é
+exatamente o mecanismo que não é mais confiável aqui).
+
+**Efeito colateral encontrado e não corrigido agora:** testando com
+Playwright, percebi que desenhar uma parede numa região da mesa
+coberta por um painel flutuante ABERTO (ex: o painel "Parede" sobre o
+canto superior esquerdo do tabuleiro) simplesmente não funciona -- o
+clique é capturado pelo painel, não chega no `<canvas>`. Isso é uma
+consequência direta dos painéis flutuantes terem virado overlay (ver
+entrada "Painéis de ferramenta viram flutuantes" acima) em vez de
+empurrar o tabuleiro como antes. Não mexi nisso agora porque não foi o
+que o usuário pediu nem é o bug reportado -- mas vale avisar: o mesmo
+desenho existe no board de sessão (`mesa-virtual-board.blade.php`), que
+não foi tocado hoje.
+
+**Verificação:** `php artisan test` -- 591 passando. Playwright
+reproduzindo o cenário exato do bug original (2+ paredes desenhadas em
+sequência, zoom/pan depois) nos dois editores: contagem de elementos
+bate exatamente com o array (sem duplicata), zero erros `parede is not
+defined` no console, zoom/pan reposiciona TODAS as paredes
+corretamente, criar/apagar/limpar testados em sequência (inclusive
+teste de stress com 4 paredes seguidas) sem deixar nada órfão.

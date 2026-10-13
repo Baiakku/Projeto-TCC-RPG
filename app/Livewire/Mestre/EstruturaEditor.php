@@ -54,9 +54,14 @@ class EstruturaEditor extends Component
 
     // ── detalhes (nome/descrição/visibilidade) ──────────────────────────────
 
+    /**
+     * Clicar no botão de novo com o painel já aberto FECHA ele (toggle) --
+     * mesmo padrão de App\Livewire\Concerns\GerenciaLayoutDaMesa::
+     * iniciarEdicaoLayout() (a mesa virtual de sessão).
+     */
     public function iniciarEdicaoDetalhes(): void
     {
-        $this->editandoDetalhes = true;
+        $this->editandoDetalhes = ! $this->editandoDetalhes;
     }
 
     public function salvarDetalhes(): void
@@ -101,17 +106,33 @@ class EstruturaEditor extends Component
         $this->desenhandoComoJanela = $tipo === 'janela';
     }
 
-    public function criarParede(float $x1, float $y1, float $x2, float $y2): void
+    /**
+     * Retorna a parede recém-criada (formato associativo, igual
+     * $paredesJson em render()) pro Alpine inserir direto no array
+     * `paredes` que ele mesmo mantém -- ver comentário em
+     * estrutura-editor.blade.php sobre por que a lista de paredes não
+     * depende mais do morph do Livewire pra se atualizar.
+     *
+     * @return array{id:int,x1:float,y1:float,x2:float,y2:float,ehPorta:bool,ehJanela:bool}|null
+     */
+    public function criarParede(float $x1, float $y1, float $x2, float $y2): ?array
     {
         if (abs($x1 - $x2) < 0.01 && abs($y1 - $y2) < 0.01) {
-            return;
+            return null;
         }
 
-        $this->estrutura->paredes()->create([
+        $parede = $this->estrutura->paredes()->create([
             ...compact('x1', 'y1', 'x2', 'y2'),
             'eh_porta' => $this->desenhandoComoPorta,
             'eh_janela' => $this->desenhandoComoJanela,
         ]);
+
+        return [
+            'id' => $parede->id,
+            'x1' => $parede->x1, 'y1' => $parede->y1, 'x2' => $parede->x2, 'y2' => $parede->y2,
+            'ehPorta' => $parede->eh_porta,
+            'ehJanela' => $parede->eh_janela,
+        ];
     }
 
     public function removerParede(int $paredeId): void
