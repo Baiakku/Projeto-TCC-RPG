@@ -92,7 +92,14 @@ class LayoutEditor extends Component
         $this->layout->update(['grid_tipo' => $this->gridTipo]);
     }
 
-    public function salvarImagemFundo(): void
+    /**
+     * Retorna a calibração nova pro Alpine sincronizar direto, mesmo
+     * motivo de MesaVirtualBoard::salvarImagemFundo() (não repetido
+     * aqui).
+     *
+     * @return array{largura:float,altura:float,offsetX:float,offsetY:float}
+     */
+    public function salvarImagemFundo(): array
     {
         $this->validate(['novaImagemFundo' => 'required|image|max:5120']);
 
@@ -100,19 +107,60 @@ class LayoutEditor extends Component
             Storage::disk('public')->delete($this->layout->imagem_fundo);
         }
 
+        // chute inicial de tamanho (em células): 10 de largura, altura
+        // pela proporção natural do arquivo -- igual MesaVirtualBoard::
+        // salvarImagemFundo().
+        $dimensoes = @getimagesize($this->novaImagemFundo->getRealPath());
+        $largura = 10.0;
+        $altura = ($dimensoes && $dimensoes[0] > 0) ? $largura * ($dimensoes[1] / $dimensoes[0]) : 10.0;
+
+        // offsetX/Y negativos centralizam a imagem onde a câmera já
+        // está, igual MesaVirtualBoard::salvarImagemFundo() (sem isso,
+        // só o canto dela ficaria visível até o mestre mover a câmera
+        // ou arrastar).
+        $fundo = ['largura' => $largura, 'altura' => $altura, 'offsetX' => -$largura / 2, 'offsetY' => -$altura / 2];
+
+        $config = $this->layout->config_json ?? [];
+        // reseta o ajuste de posição/tamanho -- a calibração antiga era
+        // pra uma imagem diferente.
+        $config['fundo'] = $fundo;
+
         $this->layout->update([
             'imagem_fundo' => $this->novaImagemFundo->store('layouts-fundos', 'public'),
+            'config_json' => $config,
         ]);
 
         $this->novaImagemFundo = null;
+
+        return $fundo;
     }
 
     public function removerImagemFundo(): void
     {
         if ($this->layout->imagem_fundo) {
             Storage::disk('public')->delete($this->layout->imagem_fundo);
-            $this->layout->update(['imagem_fundo' => null]);
+
+            $config = $this->layout->config_json ?? [];
+            unset($config['fundo']);
+
+            $this->layout->update(['imagem_fundo' => null, 'config_json' => $config]);
         }
+    }
+
+    /**
+     * Ajuste de posição/tamanho da imagem de fundo -- ver
+     * MesaVirtualBoard::salvarCalibracaoFundo() pro mesmo mecanismo
+     * (arrastar/alças/rolar no Alpine, só chama isso quando o mestre
+     * clica "Salvar ajuste"). largura/altura em células, não pixel.
+     */
+    public function salvarCalibracaoFundo(float $largura, float $altura, float $offsetX, float $offsetY): void
+    {
+        abort_if($largura <= 0 || $altura <= 0, 422);
+
+        $config = $this->layout->config_json ?? [];
+        $config['fundo'] = compact('largura', 'altura', 'offsetX', 'offsetY');
+
+        $this->layout->update(['config_json' => $config]);
     }
 
     // ── paredes ───────────────────────────────────────────────────────────────

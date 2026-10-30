@@ -62,8 +62,25 @@
             return Math.round(this.CELULA_PX * this.zoom);
         },
 
+        {{--
+            Agrupado num requestAnimationFrame por quadro, não aplicado
+            direto a cada chamada -- mesmo motivo de MesaVirtualBoard::
+            ajustarZoom() (não repetido aqui): rolar rápido demais chama
+            isso mais vezes do que o navegador consegue repintar a grade
+            hexagonal (que precisa REESCALAR o SVG de fundo a cada
+            mudança), deixando a grade visivelmente "atrasada" por um
+            instante.
+        --}}
         ajustarZoom(delta) {
-            this.zoom = Math.min(8, Math.max(0.2, +(this.zoom + delta).toFixed(2)));
+            this._zoomDeltaPendente = (this._zoomDeltaPendente || 0) + delta;
+            if (this._zoomRafPendente) return;
+
+            this._zoomRafPendente = true;
+            requestAnimationFrame(() => {
+                this.zoom = Math.min(8, Math.max(0.2, +(this.zoom + this._zoomDeltaPendente).toFixed(2)));
+                this._zoomDeltaPendente = 0;
+                this._zoomRafPendente = false;
+            });
         },
 
         resetCamera() {

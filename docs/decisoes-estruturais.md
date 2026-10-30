@@ -6892,3 +6892,270 @@ bate exatamente com o array (sem duplicata), zero erros `parede is not
 defined` no console, zoom/pan reposiciona TODAS as paredes
 corretamente, criar/apagar/limpar testados em sequência (inclusive
 teste de stress com 4 paredes seguidas) sem deixar nada órfão.
+
+---
+
+## 2026-10-30 -- Clicar num token "quebrava" a mesa (paredes/botões saíam do lugar)
+
+**Problema:** usuário reportou que clicar num token pra ver os
+detalhes dele deixava a mesa "quebrada" -- coisas não apareciam onde
+deveriam, parecia ter uma diferença entre onde clicava e onde
+aparecia. Causa raiz: `viewportW`/`viewportH` (tamanho em pixel do
+`<div x-ref="viewport">`, usado por `pontoTelaParede()` -- e por tudo
+que é construído em cima dela: paredes, botão de porta, marcador de
+excluir parede, rótulos da régua/desenho, contorno do limite do mapa)
+só eram recalculados em dois momentos: no carregamento da página
+(`x-init`) e no evento `resize` da JANELA do navegador. Abrir o painel
+de detalhes do token (`$tokenSelecionado`, uma coluna `lg:w-80` que
+entra ao lado do tabuleiro, encolhendo o `flex-1` dele) é um reflow
+INTERNO da página -- a janela do navegador não mudou de tamanho
+nenhum, então `@resize.window` nunca disparava, e `viewportW` ficava
+preso no valor de ANTES do painel abrir. Toda parede (e tudo que usa
+`pontoTelaParede()`) é posicionada em pixel cru a partir desse valor
+(`left: ${viewportW/2 + ...}px`, não em `calc(50% + Npx)` como
+`estiloToken()`/`estiloFundo()`/`estiloCelulaFog()` -- ver o comentário
+grande em `estiloFundo()` que já explicava esse mesmo tipo de bug e por
+que aquelas três foram corrigidas assim). Resultado: o tabuleiro
+encolhe, o token acompanha certinho (`calc(50%)`, sempre correto), mas
+as paredes ficam "grudadas" no centro ANTIGO, agora deslocadas em
+relação ao resto -- confirmado com Playwright medindo a tela: o
+viewport encolheu de 710px pra 374px, mas a parede continuou com
+`left: 163px` idêntico, quando o certo seria recalcular pro novo
+centro.
+
+**Correção:** em vez de caçar e corrigir um por um os pontos que leem
+`viewportW`/`viewportH` (parede, porta, marcador de excluir, rótulo de
+régua, contorno do mapa, faixas de névoa oculta -- e qualquer painel
+novo que algum dia mude o layout de novo), trocou `@resize.window` por
+um `ResizeObserver` de verdade no PRÓPRIO elemento do viewport
+(`iniciarObservadorViewport()`, chamado uma vez no `x-init`). Um
+`ResizeObserver` dispara sempre que o elemento observado muda de
+tamanho de fato, não importa a causa -- janela, painel de token, painel
+de chat, ou qualquer painel flutuante que vier a existir no futuro --
+sem precisar que ninguém lembre de ligar `atualizarTamanhoViewport()`
+na mão em cada novo gatilho.
+
+**Verificação:** `php artisan test` -- 591 passando. Playwright
+reproduzindo o bug exato: criada uma mesa de sessão descartável com 1
+parede e 1 token (via tinker), medido o `left` renderizado da parede e
+a posição do marcador de excluir ANTES e DEPOIS de abrir o painel do
+token -- confirmado que a parede e o marcador continuam exatamente
+centrados no viewport (offset 0px entre o meio da parede e o centro do
+marcador) tanto encolhido quanto voltando ao tamanho original ao
+fechar o painel. Zero erros no console. Os editores soltos (Layout/
+Estrutura) não precisaram do mesmo ajuste -- os painéis flutuantes
+deles são `position: absolute` (fora do fluxo normal), não encolhem o
+viewport de verdade como o painel de token faz; continuam só com
+`@resize.window`, suficiente pro único gatilho real que eles têm.
+
+---
+
+## 2026-10-30 -- Imagem de fundo (mapa) aparecia repetida em cada célula, não como um mapa só
+
+**Problema:** usuário perguntou se a imagem de fundo só aparecia "em
+cada célula". Sim -- `estiloFundo()` (board e LayoutEditor, mesma
+origem) tratava a imagem como mais uma camada de `background-image` do
+viewport, com `background-size` igual ao tamanho de 1 célula
+(`escala`px). CSS repete `background-image` por padrão: o resultado
+era a imagem enviada inteira espremida e REPETIDA em mosaico, uma
+cópia por célula -- nunca um mapa único cobrindo o tabuleiro.
+
+**Correção:** a imagem saiu do `background-image` do viewport e virou
+um `<img>` próprio, com `left`/`top`/`width`/`height` calculados em
+JS (`estiloImagemFundo()`), SEM repetição. Calibração (o quanto a
+imagem cobre e onde) fica em dois números guardados no `config_json`
+(coluna JSON que já existia em `mesas_virtuais` e `mesa_layouts`, sem
+migração nova): `escala` (quantos pixels da imagem ORIGINAL valem 1
+célula do jogo -- menor = imagem aparece maior) e `offsetX`/`offsetY`
+(deslocamento da imagem em unidade de mundo, independente da câmera).
+Pedido explícito do usuário (confirmado via pergunta: arrastar+rolar
+em vez de campos numéricos): um modo "Ajustar posição/tamanho" dentro
+do painel que já tinha o upload -- enquanto ativo, arrastar no
+tabuleiro move SÓ a imagem (`fundoOffsetX/Y`, não `camX/camY` da
+câmera) e a roda do mouse muda SÓ a escala dela (não o zoom da
+câmera); "Salvar ajuste" manda pro servidor (`salvarCalibracaoFundo()`,
+um método novo nos dois componentes), "Cancelar" descarta e volta pro
+último valor salvo. Nada disso soma requisição por pixel de arraste --
+só client-side (Alpine) até o clique em "Salvar ajuste", mesmo
+cuidado de performance do resto da mesa. Enviar uma imagem NOVA reseta
+a calibração pra um valor neutro (`escala: 64`, igual `CELULA_PX`,
+sem deslocamento) -- a calibração antiga quase certamente não serve
+pra uma imagem diferente. Estrutura (`EstruturaEditor`) não tem fundo,
+não foi tocado.
+
+**Bug à parte achado e corrigido no caminho:** a primeira versão do
+código quebrou a página inteira (`Alpine Expression Error: Unexpected
+token ')'`) -- usei aspas duplas literais dentro de comentários `//`
+(JS) no meio do bloco `x-data="..."`, violando a regra já documentada
+no topo do próprio arquivo (comentário `{{-- --}}` é removido pelo
+Blade antes de chegar no navegador, `//` não é -- uma aspa dupla ali
+fecha o atributo HTML no meio). Reproduzido com Playwright: o
+`x-data` virava uma string curta e truncada, todo método do
+componente sumia (`estiloImagemFundo is not defined`). Corrigido
+tirando as aspas dos comentários `//` afetados.
+
+**Verificação:** `php artisan test` -- 591 passando. Playwright nos
+dois editores (upload de uma imagem de teste 800x800 com um X
+desenhado, pra ficar óbvio se repete ou não): confirmado exatamente 1
+`<img>` com `width`/`height` cobrindo várias células (não mais um
+`background-image` repetido no viewport), arrastar move só a imagem
+(câmera continua em 0,0), rolar pra cima deixa a imagem maior (mesmo
+sentido do zoom da câmera -- achado e corrigido um sinal invertido
+nessa conta durante a verificação), "Salvar ajuste" grava no banco e
+sobrevive a um reload da página, zero erros no console depois do
+ajuste dos comentários.
+
+---
+
+## 2026-10-30 -- Imagem de fundo ganha alças de redimensionar e grade por cima; achado um jeito de travar TODO o mousedown da mesa
+
+**Pedido:** além de arrastar/rolar pra ajustar a imagem (feature do dia
+anterior), o usuário queria (1) redimensionar com alças visíveis nos
+cantos/bordas -- cantos mantêm proporção, bordas esticam só um eixo,
+igual qualquer editor de imagem -- e (2) com a imagem de fundo
+presente, as linhas da grade (quadrada ou hexagonal) aparecerem POR
+CIMA dela, não escondidas atrás.
+
+**Correção (features em si):**
+- Trocado o modelo de calibração de "escala em pixel da imagem
+  original por célula" pra `fundoLargura`/`fundoAltura` guardados
+  direto em UNIDADE DE MUNDO (célula) -- mais simples de combinar com
+  alças que esticam só 1 eixo (não dava pra fazer isso só com um
+  número de escala único). 8 alças (`nw`/`n`/`ne`/`e`/`se`/`s`/`sw`/`w`)
+  desenhadas nos cantos/meio de cada borda do retângulo atual da
+  imagem; cantos recalculam largura E altura pela mesma proporção
+  (ancorados no canto OPOSTO), bordas mexem só 1 dimensão (ancoradas na
+  borda oposta) -- mesmo padrão universal de qualquer caixa
+  redimensionável.
+- Grade virou uma `<div>` PRÓPRIA (`estiloGradeOverlay()`), separada da
+  cor de fundo do viewport -- o `background` de um elemento SEMPRE
+  pinta atrás de QUALQUER filho dele (a imagem é um `<img>`, um filho),
+  não importa z-index nenhum; com os dois juntos no mesmo
+  `background-image` do viewport (como estava), a grade ficava sempre
+  escondida atrás de uma imagem de fundo presente. z-[0] = imagem,
+  z-[1] = grade, resto (contorno do mapa, paredes, névoa, token) segue
+  como já estava.
+- Upload novo (`salvarImagemFundo()`) agora lê as dimensões reais do
+  arquivo (`getimagesize()`) pra calcular um chute de largura/altura
+  proporcional (10 células de largura, altura pela proporção), e
+  centraliza a imagem onde a câmera já está (`offsetX/Y = -largura/2,
+  -altura/2`) -- sem isso só o canto dela ficava visível de cara.
+
+**Bug sério achado no caminho -- não era das alças, era de QUALQUER
+interação com o tabuleiro depois de enviar uma imagem:**
+
+Testando com Playwright, a mesa inteira "travava" assim que a
+PRIMEIRA imagem de fundo era enviada -- nenhum `@mousedown` do
+viewport funcionava mais depois disso, nem pra mover câmera (nada a
+ver com a imagem em si: redimensionar, arrastar imagem, desenhar
+parede, tudo igualmente surdo). Sem erro nenhum no console.
+`mover()`/`soltar()` (ligados via `@mousemove.window`/`@mouseup.window`
+no elemento raiz) continuavam sendo CHAMADOS (confirmado via log), mas
+liam sempre os valores INICIAIS do `x-data` (nunca os atualizados por
+outras ações, como clicar um botão) -- enquanto uma leitura via
+`Alpine.$data()` chamada por fora, no MESMO elemento, no MESMO
+instante, mostrava os valores certos. Ou seja: duas "instâncias" de
+estado reativo pro mesmo componente, uma órfã (presa nos listeners de
+`window`) e uma viva (a que os cliques em botão realmente afetam).
+
+Isolado por eliminação (desligando um pedaço de cada vez: tag `<img>`
+condicional, painel "Ajustar posição/tamanho" condicional,
+`getimagesize()`, retorno em array + `.then()`, `$nextTick()` -- nada
+disso sozinho resolvia) até sobrar UM denominador comum: `fundoLargura`
+etc. no `x-data` do elemento RAIZ liam direto
+`{{ $mesa->config_json['fundo']['largura'] ?? 10 }}` -- um valor que
+MUDA exatamente nesse upload (primeira vez que `config_json['fundo']`
+passa a existir). Confirmado trocando esses quatro números por
+constantes fixas no `x-data` (sem ler `config_json` nenhum): o
+travamento sumiu na hora. Comparado contra o código já commitado (via
+`git stash`) pra confirmar que esse bug não existia antes de hoje --
+não existia; é regressão de hoje mesmo.
+
+Suspeita de causa raiz (não confirmada no código-fonte do Alpine, só
+pelo comportamento observado): o morph do Livewire, ao notar que o
+PRÓPRIO atributo `x-data` do elemento muda de TEXTO entre dois
+renders, aciona uma reinicialização do componente inteiro -- mas sem
+desligar direito os listeners já presos em `window` da instância
+antiga primeiro, deixando-os pendurados e órfãos (sempre lendo os
+valores de quando foram criados, nunca atualizados) ao lado de uma
+instância nova (com os dados certos, mas sem os listeners de
+`window`). Isso bate com o padrão já usado nesta mesma tela pra
+`paredes`/token/etc. (nunca ler de `$mesa->algumaColuna` direto no
+texto do `x-data`, só semear uma vez e deixar o Alpine dono depois) --
+só que aqui, especificamente, uma prop de MODEL (`config_json`, não
+uma property pública simples do Livewire) tinha escapado dessa regra
+porque o VALOR em si não muda a cada render comum (só nesse upload
+específico).
+
+**Correção do bug:** `fundoLargura`/`fundoAltura`/`fundoOffsetX`/
+`fundoOffsetY` (e as cópias `*Salva`) voltam a nascer com constantes
+FIXAS no `x-data` (nunca mudam de texto, não importa o que `config_json`
+tiver). O valor de verdade é lido de um `data-fundo-config` num
+elemento FILHO (o próprio `<div x-ref="viewport">`, que não é o
+elemento com `x-data`), via `carregarConfigFundoInicial()` chamado
+UMA VEZ em `x-init`. Um `data-*` attribute mudar de texto num elemento
+sem `x-data` não aciona reinicialização nenhuma -- só o Alpine
+observando o PRÓPRIO atributo `x-data` do elemento dono é que
+importava.
+
+**Verificação:** `php artisan test` -- 591 passando. Playwright nos
+dois editores, reproduzindo o cenário exato do bug (enviar imagem,
+testar `@mousedown` imediatamente): câmera arrasta normal logo depois
+do upload, arrastar o corpo da imagem funciona, as 8 alças
+redimensionam (canto mantém proporção, borda estica 1 eixo), rolar
+redimensiona uniforme, tudo isso junto numa sequência só sem perder
+estado, "Salvar ajuste" grava e sobrevive a um reload completo da
+página (inclusive confirmando que o `data-fundo-config` carrega o
+valor certo de volta), grade aparecendo por cima da imagem confirmada
+visualmente (zoom num recorte da tela). Zero erros no console.
+
+---
+
+## 2026-10-30 -- Grade hexagonal "quebrava o padrão" ao dar zoom rápido demais
+
+**Problema:** usuário reportou que dar zoom in/out quebrava o padrão
+(da grade). Reproduzido com Playwright rolando a rodinha várias vezes
+seguidas sem pausa (como um scroll de verdade, não um clique isolado
+no botão +/-): por um instante, a grade hexagonal aparecia visualmente
+errada -- um padrão quase quadrado/distorcido, não hexágonos -- antes
+de se corrigir sozinha fração de segundo depois. Conferido que NÃO é
+erro de conta: o atributo `style` calculado (`background-size`,
+`background-position`) sempre bateu certinho com o zoom atual, em
+qualquer sequência de zoom testada (inclusive saindo e voltando pro
+mesmo valor por caminhos diferentes) -- o valor CERTO sempre esteve lá
+no DOM/CSSOM, só o NAVEGADOR demorava pra terminar de repintar.
+Causa: rolar rápido (rodinha física dispara vários eventos por
+segundo; trackpad dispara MUITOS mais) chamava `ajustarZoom()` --
+e portanto recalculava e reaplicava o `background-size` da grade
+hexagonal -- mais vezes do que o navegador conseguia REESCALAR o SVG
+de fundo e repintar entre um quadro e outro. Isso é inerentemente mais
+caro que escalar uma imagem raster comum: `background-size` força o
+navegador a re-rasterizar o SVG daquele tamanho (não é um
+`transform: scale()`, que só reposiciona um bitmap já pronto na GPU).
+Com a imagem de fundo (feature de ontem) dando mais contraste visual
+pro fundo, esse atraso -- que já existia antes, só pouco perceptível
+contra o fundo escuro padrão -- ficou bem mais visível.
+
+**Correção:** `ajustarZoom()` (board, LayoutEditor e EstruturaEditor --
+os três têm grade hexagonal) passou a acumular o delta de cada
+chamada e só aplicar de verdade uma vez por quadro, via
+`requestAnimationFrame()` -- mesma técnica padrão de debounce/throttle
+de handler de scroll. Clicar um `+`/`-` isolado continua instantâneo
+(1 chamada = 1 atualização, só adiada ~16ms pro próximo quadro,
+imperceptível); rolar rápido agora soma os deltas de várias chamadas
+intermediárias numa SÓ atualização de verdade por repintura do
+navegador, nunca mais rápido do que ele consegue acompanhar. Resultado
+final idêntico (mesma soma, mesmo clamp 0.2-8) -- só muda a frequência
+de quando `zoom` realmente muda, não o valor final nem a lógica de
+nenhuma outra função (`estiloGradeOverlay()`, `estiloImagemFundo()`
+etc. continuam exatamente iguais).
+
+**Verificação:** `php artisan test` -- 591 passando. Playwright: botão
+`+` isolado chega em 1.2 exato, dois cliques em `-` chegam em 0.8
+exato (zero regressão nos cliques discretos), 60 eventos de rodinha
+disparados sem pausa nenhuma entre eles convergem pro clamp máximo
+(8) corretamente. Repetido o cenário de zoom rápido ida-e-volta (6
+ciclos completos, 72 capturas de tela no total, inspecionado cada
+ponto de troca de direção) sem reproduzir o padrão quebrado nenhuma
+vez -- antes da correção, o mesmo cenário quebrava de forma
+intermitente (não em 100% das tentativas, mas reproduzível).

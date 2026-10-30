@@ -61,6 +61,52 @@
         // as ações de salvar dentro dele chamam o Livewire).
         configMapaAberta: false,
 
+        // imagem de fundo (mapa) -- mesmo mecanismo de
+        // MesaVirtualBoard::estiloImagemFundo() (ver comentário grande
+        // lá, não repetido aqui): largura/altura/offset em unidade de
+        // MUNDO (célula, não pixel); as versões Salva são a cópia do que
+        // já está gravado, pra Cancelar voltar exatamente pro que já
+        // estava.
+        //
+        // Começam em valores NEUTROS fixos aqui -- NUNCA em algo lido de
+        // config_json direto no texto deste x-data (ver
+        // carregarConfigFundoInicial() mais abaixo pro valor de verdade e
+        // o comentário grande equivalente em MesaVirtualBoard::
+        // estiloImagemFundo() pro motivo completo): config_json muda
+        // sempre que o mestre salva um ajuste, inclusive no PRIMEIRO
+        // envio de imagem -- se esse número aparecesse aqui, o TEXTO
+        // deste atributo x-data mudaria nesse morph, e isso quebrava
+        // @mousedown do viewport inteiro depois (câmera, arrastar
+        // imagem, redimensionar -- tudo, sem erro nenhum no console).
+        fundoLargura: 10,
+        fundoAltura: 10,
+        fundoOffsetX: 0,
+        fundoOffsetY: 0,
+        fundoLarguraSalva: 10,
+        fundoAlturaSalva: 10,
+        fundoOffsetXSalva: 0,
+        fundoOffsetYSalva: 0,
+        ajustandoFundo: false,
+        arrastandoFundo: false,
+        fundoPanInicio: { x: 0, y: 0, offsetX: 0, offsetY: 0 },
+        redimensionandoFundo: null,
+        fundoResizeInicio: { x: 0, y: 0, largura: 0, altura: 0, offsetX: 0, offsetY: 0 },
+
+        carregarConfigFundoInicial() {
+            if (!this.$refs.viewport) return;
+
+            const bruto = this.$refs.viewport.dataset.fundoConfig;
+            if (!bruto) return;
+
+            const cfg = JSON.parse(bruto);
+            if (!cfg) return;
+
+            this.fundoLargura = this.fundoLarguraSalva = cfg.largura;
+            this.fundoAltura = this.fundoAlturaSalva = cfg.altura;
+            this.fundoOffsetX = this.fundoOffsetXSalva = cfg.offsetX;
+            this.fundoOffsetY = this.fundoOffsetYSalva = cfg.offsetY;
+        },
+
         atualizarTamanhoViewport() {
             if (!this.$refs.viewport) return;
             const rect = this.$refs.viewport.getBoundingClientRect();
@@ -72,8 +118,25 @@
             return Math.round(this.CELULA_PX * this.zoom);
         },
 
+        {{--
+            Agrupado num requestAnimationFrame por quadro, não aplicado
+            direto a cada chamada -- mesmo motivo de MesaVirtualBoard::
+            ajustarZoom() (não repetido aqui): rolar rápido demais chama
+            isso mais vezes do que o navegador consegue repintar a grade
+            hexagonal (que precisa REESCALAR o SVG de fundo a cada
+            mudança), deixando a grade visivelmente "atrasada" por um
+            instante -- o "zoom quebra o padrão" que o usuário reportou.
+        --}}
         ajustarZoom(delta) {
-            this.zoom = Math.min(8, Math.max(0.2, +(this.zoom + delta).toFixed(2)));
+            this._zoomDeltaPendente = (this._zoomDeltaPendente || 0) + delta;
+            if (this._zoomRafPendente) return;
+
+            this._zoomRafPendente = true;
+            requestAnimationFrame(() => {
+                this.zoom = Math.min(8, Math.max(0.2, +(this.zoom + this._zoomDeltaPendente).toFixed(2)));
+                this._zoomDeltaPendente = 0;
+                this._zoomRafPendente = false;
+            });
         },
 
         resetCamera() {
@@ -167,6 +230,7 @@
         // roteia o mousedown/touchstart do tabuleiro conforme a ferramenta
         // atual -- só uma das três coisas por vez.
         iniciarAcao(event) {
+            if (this.ajustandoFundo) return this.iniciarArrasteFundo(event);
             if ($wire.ferramenta === 'parede') return this.iniciarDesenhoParede(event);
             if ($wire.ferramenta === 'sala') return this.iniciarSelecao(event);
 
@@ -174,6 +238,20 @@
         },
 
         mover(event) {
+            if (this.redimensionandoFundo) {
+                this.atualizarRedimensionarFundo(event);
+                return;
+            }
+
+            if (this.arrastandoFundo) {
+                const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+                const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+                const escala = this.escalaAtual();
+                this.fundoOffsetX = this.fundoPanInicio.offsetX + (clientX - this.fundoPanInicio.x) / escala;
+                this.fundoOffsetY = this.fundoPanInicio.offsetY + (clientY - this.fundoPanInicio.y) / escala;
+                return;
+            }
+
             if (this.desenhandoParede) {
                 this.atualizarDesenhoParede(event);
                 return;
@@ -199,6 +277,16 @@
         },
 
         soltar() {
+            if (this.redimensionandoFundo) {
+                this.redimensionandoFundo = null;
+                return;
+            }
+
+            if (this.arrastandoFundo) {
+                this.arrastandoFundo = false;
+                return;
+            }
+
             if (this.desenhandoParede) {
                 this.finalizarDesenhoParede();
                 return;
@@ -261,7 +349,14 @@
             return this._hexSvgCache;
         },
 
-        estiloFundo(gridTipo, imagemUrl) {
+        // Grade (linhas da célula) -- OVERLAY PRÓPRIO, separado da cor de
+        // fundo (mesmo motivo de MesaVirtualBoard::estiloGradeOverlay(),
+        // não repetido aqui: o background de um elemento sempre pinta
+        // atrás de QUALQUER filho dele, não importa z-index -- com uma
+        // imagem de fundo (um <img>, um filho), a grade ficava escondida
+        // atrás dela se continuasse no mesmo background-image do
+        // viewport. z-[1] no blade, acima da imagem que é z-[0]).
+        estiloGradeOverlay(gridTipo) {
             const escala = this.escalaAtual();
             const offsetX = this.viewportW / 2 - this.camX * escala;
             const offsetY = this.viewportH / 2 - this.camY * escala;
@@ -269,12 +364,6 @@
             const camadas = [];
             const tamanhos = [];
             const posicoes = [];
-
-            if (imagemUrl) {
-                camadas.push(`url('${imagemUrl}')`);
-                tamanhos.push(`${escala}px ${escala}px`);
-                posicoes.push(`${offsetX}px ${offsetY}px`);
-            }
 
             if (gridTipo === 'quadrado') {
                 camadas.push(
@@ -290,15 +379,147 @@
                 posicoes.push(`${offsetX}px ${offsetY}px`);
             }
 
-            let estilo = 'background-color: #0d0d14;';
-            if (camadas.length) estilo += ` background-image: ${camadas.join(', ')};`;
-            if (tamanhos.length) estilo += ` background-size: ${tamanhos.join(', ')};`;
-            if (posicoes.length) estilo += ` background-position: ${posicoes.join(', ')};`;
+            if (!camadas.length) return 'display: none;';
 
-            return estilo;
+            return `background-image: ${camadas.join(', ')}; background-size: ${tamanhos.join(', ')}; background-position: ${posicoes.join(', ')};`;
+        },
+
+        {{--
+            Imagem do mapa -- mesmo mecanismo de MesaVirtualBoard::
+            estiloImagemFundo()/ajustarEscalaFundo()/iniciarArrasteFundo()/
+            iniciarAjusteFundo()/cancelarAjusteFundo()/salvarAjusteFundo(),
+            não repetido aqui (ver comentários grandes lá). fundoLargura/
+            fundoAltura são o tamanho da imagem em unidade de MUNDO
+            (célula, não pixel); fundoOffsetX/Y são o deslocamento da
+            imagem em unidade de mundo, independente da câmera.
+        --}}
+        estiloImagemFundo() {
+            const escala = this.escalaAtual();
+            const largura = this.fundoLargura * escala;
+            const altura = this.fundoAltura * escala;
+
+            const screenX = (this.fundoOffsetX - this.camX) * escala;
+            const screenY = (this.fundoOffsetY - this.camY) * escala;
+
+            return `left: calc(50% + ${screenX}px); top: calc(50% + ${screenY}px); width: ${largura}px; height: ${altura}px;`;
+        },
+
+        ajustarEscalaFundo(direcao) {
+            const fator = direcao > 0 ? 1 / 0.9 : 0.9;
+            this.fundoLargura = Math.max(0.5, Math.min(4000, this.fundoLargura * fator));
+            this.fundoAltura = Math.max(0.5, Math.min(4000, this.fundoAltura * fator));
+        },
+
+        iniciarArrasteFundo(event) {
+            event.preventDefault();
+            this.arrastandoFundo = true;
+
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+
+            this.fundoPanInicio = { x: clientX, y: clientY, offsetX: this.fundoOffsetX, offsetY: this.fundoOffsetY };
+        },
+
+        {{--
+            Alças de redimensionar -- mesmo mecanismo de
+            MesaVirtualBoard::iniciarRedimensionarFundo()/
+            atualizarRedimensionarFundo()/estiloAlcaFundo(), não repetido
+            aqui.
+        --}}
+        iniciarRedimensionarFundo(event, tipo) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.redimensionandoFundo = tipo;
+
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+
+            this.fundoResizeInicio = {
+                x: clientX, y: clientY,
+                largura: this.fundoLargura, altura: this.fundoAltura,
+                offsetX: this.fundoOffsetX, offsetY: this.fundoOffsetY,
+            };
+        },
+
+        atualizarRedimensionarFundo(event) {
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+            const escala = this.escalaAtual();
+            const ini = this.fundoResizeInicio;
+            const tipo = this.redimensionandoFundo;
+            const MIN = 0.5;
+
+            const dxMundo = (clientX - ini.x) / escala;
+            const dyMundo = (clientY - ini.y) / escala;
+
+            if (tipo === 'e' || tipo === 'w' || tipo === 'n' || tipo === 's') {
+                if (tipo === 'e') {
+                    this.fundoLargura = Math.max(MIN, ini.largura + dxMundo);
+                } else if (tipo === 'w') {
+                    const nova = Math.max(MIN, ini.largura - dxMundo);
+                    this.fundoOffsetX = ini.offsetX + (ini.largura - nova);
+                    this.fundoLargura = nova;
+                } else if (tipo === 's') {
+                    this.fundoAltura = Math.max(MIN, ini.altura + dyMundo);
+                } else {
+                    const nova = Math.max(MIN, ini.altura - dyMundo);
+                    this.fundoOffsetY = ini.offsetY + (ini.altura - nova);
+                    this.fundoAltura = nova;
+                }
+                return;
+            }
+
+            const fatorX = 1 + (tipo.includes('e') ? dxMundo : -dxMundo) / ini.largura;
+            const fatorY = 1 + (tipo.includes('s') ? dyMundo : -dyMundo) / ini.altura;
+            const fator = Math.max(MIN / ini.largura, MIN / ini.altura, Math.abs(fatorX - 1) > Math.abs(fatorY - 1) ? fatorX : fatorY);
+
+            const novaLargura = Math.max(MIN, ini.largura * fator);
+            const novaAltura = Math.max(MIN, ini.altura * fator);
+
+            this.fundoLargura = novaLargura;
+            this.fundoAltura = novaAltura;
+            this.fundoOffsetX = tipo.includes('w') ? ini.offsetX + (ini.largura - novaLargura) : ini.offsetX;
+            this.fundoOffsetY = tipo.includes('n') ? ini.offsetY + (ini.altura - novaAltura) : ini.offsetY;
+        },
+
+        // posição de uma alça -- pontoTelaParede() já devolve o pixel
+        // ABSOLUTO (viewportW/2 embutido), sem calc(50%) nenhum por cima
+        // (ver comentário grande na mesma função do board).
+        estiloAlcaFundo(ponto) {
+            const x = ponto.includes('w') ? this.fundoOffsetX : (ponto.includes('e') ? this.fundoOffsetX + this.fundoLargura : this.fundoOffsetX + this.fundoLargura / 2);
+            const y = ponto.includes('n') ? this.fundoOffsetY : (ponto.includes('s') ? this.fundoOffsetY + this.fundoAltura : this.fundoOffsetY + this.fundoAltura / 2);
+
+            const p = this.pontoTelaParede(x, y);
+
+            return `left: ${p.x}px; top: ${p.y}px;`;
+        },
+
+        iniciarAjusteFundo() {
+            this.fundoLarguraSalva = this.fundoLargura;
+            this.fundoAlturaSalva = this.fundoAltura;
+            this.fundoOffsetXSalva = this.fundoOffsetX;
+            this.fundoOffsetYSalva = this.fundoOffsetY;
+            this.ajustandoFundo = true;
+        },
+
+        cancelarAjusteFundo() {
+            this.fundoLargura = this.fundoLarguraSalva;
+            this.fundoAltura = this.fundoAlturaSalva;
+            this.fundoOffsetX = this.fundoOffsetXSalva;
+            this.fundoOffsetY = this.fundoOffsetYSalva;
+            this.ajustandoFundo = false;
+        },
+
+        salvarAjusteFundo() {
+            $wire.salvarCalibracaoFundo(this.fundoLargura, this.fundoAltura, this.fundoOffsetX, this.fundoOffsetY);
+            this.fundoLarguraSalva = this.fundoLargura;
+            this.fundoAlturaSalva = this.fundoAltura;
+            this.fundoOffsetXSalva = this.fundoOffsetX;
+            this.fundoOffsetYSalva = this.fundoOffsetY;
+            this.ajustandoFundo = false;
         },
     }"
-    x-init="$nextTick(() => atualizarTamanhoViewport())"
+    x-init="$nextTick(() => { atualizarTamanhoViewport(); carregarConfigFundoInicial(); })"
     @mousemove.window="mover($event)"
     @mouseup.window="soltar()"
     @touchmove.window="mover($event)"
@@ -320,7 +541,7 @@
             </span>
         </div>
 
-        <button type="button" wire:click="iniciarEdicaoDetalhes" @click="configMapaAberta = false"
+        <button type="button" wire:click="iniciarEdicaoDetalhes" @click="configMapaAberta = false; cancelarAjusteFundo()"
             class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
             Editar detalhes
         </button>
@@ -328,7 +549,7 @@
 
     <div class="relative flex flex-row items-start gap-3">
         <div class="flex shrink-0 flex-col gap-1.5 rounded border border-accent/20 bg-ink/60 p-1.5 backdrop-blur-sm">
-            <button type="button" @click="configMapaAberta = !configMapaAberta" wire:click="$set('editandoDetalhes', false)"
+            <button type="button" @click="configMapaAberta = !configMapaAberta; if (! configMapaAberta) cancelarAjusteFundo()" wire:click="$set('editandoDetalhes', false)"
                 title="Configurações"
                 :class="configMapaAberta ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80'"
                 class="flex h-9 w-9 items-center justify-center rounded border transition-colors">
@@ -342,7 +563,7 @@
 
             <div class="my-0.5 border-t border-white/10"></div>
 
-            <button type="button" @click="celulasSelecionadas = []; configMapaAberta = false" wire:click="$set('ferramenta', 'mover'); $set('editandoDetalhes', false)"
+            <button type="button" @click="celulasSelecionadas = []; configMapaAberta = false; cancelarAjusteFundo()" wire:click="$set('ferramenta', 'mover'); $set('editandoDetalhes', false)"
                 title="Mover câmera"
                 class="flex h-9 w-9 items-center justify-center rounded border transition-colors {{ $ferramenta === 'mover' ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80' }}">
                 <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
@@ -351,7 +572,7 @@
                 </svg>
             </button>
 
-            <button type="button" @click="celulasSelecionadas = []; configMapaAberta = false" wire:click="$set('ferramenta', 'parede'); $set('editandoDetalhes', false)"
+            <button type="button" @click="celulasSelecionadas = []; configMapaAberta = false; cancelarAjusteFundo()" wire:click="$set('ferramenta', 'parede'); $set('editandoDetalhes', false)"
                 title="Parede"
                 class="flex h-9 w-9 items-center justify-center rounded border transition-colors {{ $ferramenta === 'parede' ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80' }}">
                 <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
@@ -359,7 +580,7 @@
                 </svg>
             </button>
 
-            <button type="button" @click="configMapaAberta = false" wire:click="$set('ferramenta', 'sala'); $set('editandoDetalhes', false)"
+            <button type="button" @click="configMapaAberta = false; cancelarAjusteFundo()" wire:click="$set('ferramenta', 'sala'); $set('editandoDetalhes', false)"
                 title="Sala"
                 class="flex h-9 w-9 items-center justify-center rounded border transition-colors {{ $ferramenta === 'sala' ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80' }}">
                 <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
@@ -444,19 +665,54 @@
                 <input type="file" wire:model="novaImagemFundo" accept="image/*"
                     class="w-full text-[.78rem] text-parchment/70 file:mr-2 file:rounded file:border file:border-accent/25 file:bg-white/[.04] file:px-2.5 file:py-1.5 file:text-parchment/70 file:text-[.72rem] file:uppercase">
                 <div class="flex items-center gap-2">
-                    <button type="button" wire:click="salvarImagemFundo"
+                    <button type="button"
+                        @click="$wire.salvarImagemFundo().then(novoFundo => {
+                            fundoLargura = fundoLarguraSalva = novoFundo.largura;
+                            fundoAltura = fundoAlturaSalva = novoFundo.altura;
+                            fundoOffsetX = fundoOffsetXSalva = novoFundo.offsetX;
+                            fundoOffsetY = fundoOffsetYSalva = novoFundo.offsetY;
+                            ajustandoFundo = false;
+                        })"
                         wire:loading.attr="disabled" wire:target="novaImagemFundo,salvarImagemFundo"
                         class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110 disabled:opacity-50">
                         Enviar fundo
                     </button>
                     @if ($layout->imagem_fundo)
-                        <button type="button" wire:click="removerImagemFundo" wire:confirm="Remover a imagem de fundo?"
+                        <button type="button"
+                            @click="if (! confirm('Remover a imagem de fundo?')) return;
+                                $wire.removerImagemFundo().then(() => { ajustandoFundo = false })"
                             class="rounded border border-ember/40 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-ember transition-colors hover:bg-ember/10">
                             Remover
                         </button>
                     @endif
                 </div>
                 @error('novaImagemFundo') <span class="text-[.72rem] text-ember">{{ $message }}</span> @enderror
+
+                @if ($layout->imagem_fundo)
+                    <div class="border-t border-white/10 pt-2">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button type="button" @click="iniciarAjusteFundo()" x-show="! ajustandoFundo"
+                                class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+                                Ajustar posição/tamanho
+                            </button>
+                            <template x-if="ajustandoFundo">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <button type="button" @click="salvarAjusteFundo()"
+                                        class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
+                                        Salvar ajuste
+                                    </button>
+                                    <button type="button" @click="cancelarAjusteFundo()"
+                                        class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/40 transition-colors hover:text-parchment/70">
+                                        Cancelar
+                                    </button>
+                                </div>
+                            </template>
+                        </div>
+                        <p class="mt-2 text-[.75rem] italic text-parchment/30" x-show="ajustandoFundo" x-cloak>
+                            Arraste a imagem no tabuleiro pra reposicionar e use a roda do mouse pra redimensionar.
+                        </p>
+                    </div>
+                @endif
             </div>
         </div>
 
@@ -518,13 +774,56 @@
         <div class="min-w-0 flex-1">
             <div
                 x-ref="viewport"
-                @wheel.prevent="ajustarZoom($event.deltaY < 0 ? 0.15 : -0.15)"
+                {{--
+                    data-fundo-config carrega o config_json['fundo'] inicial
+                    pra carregarConfigFundoInicial() ler em x-init -- ver o
+                    comentário grande perto de fundoLargura no x-data (e o
+                    equivalente em MesaVirtualBoard::estiloImagemFundo())
+                    sobre por que esse valor nunca pode aparecer direto no
+                    texto do atributo x-data/x-init do elemento raiz.
+                --}}
+                data-fundo-config="{{ json_encode($layout->config_json['fundo'] ?? null) }}"
+                @wheel.prevent="ajustandoFundo ? ajustarEscalaFundo($event.deltaY < 0 ? 1 : -1) : ajustarZoom($event.deltaY < 0 ? 0.15 : -0.15)"
                 @mousedown="iniciarAcao($event)"
                 @touchstart="iniciarAcao($event)"
-                :style="estiloFundo('{{ $layout->grid_tipo }}', {!! $imagemFundoUrl ? "'" . addslashes($imagemFundoUrl) . "'" : 'null' !!})"
-                class="relative aspect-square w-full max-w-3xl overflow-hidden rounded border border-accent/25 shadow-inner"
-                :class="$wire.ferramenta === 'parede' ? 'cursor-crosshair' : ($wire.ferramenta === 'sala' ? 'cursor-cell' : 'cursor-grab active:cursor-grabbing')"
+                class="relative aspect-square w-full max-w-3xl overflow-hidden rounded border border-accent/25 bg-[#0d0d14] shadow-inner"
+                :class="ajustandoFundo ? 'cursor-move' : ($wire.ferramenta === 'parede' ? 'cursor-crosshair' : ($wire.ferramenta === 'sala' ? 'cursor-cell' : 'cursor-grab active:cursor-grabbing'))"
             >
+                @if ($imagemFundoUrl)
+                    <img :src="{{ Js::from($imagemFundoUrl) }}"
+                        :style="estiloImagemFundo()"
+                        draggable="false"
+                        class="pointer-events-none absolute z-[0] max-w-none select-none"
+                    >
+                @endif
+
+                @if ($layout->grid_tipo !== 'sem_grid')
+                    <div :style="estiloGradeOverlay('{{ $layout->grid_tipo }}')"
+                        class="pointer-events-none absolute inset-0 z-[1]"
+                    ></div>
+                @endif
+
+                @if ($imagemFundoUrl)
+                    <template x-if="ajustandoFundo">
+                        <div>
+                            <template x-for="ponto in ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']" :key="'alca-fundo-' + ponto">
+                                <div
+                                    @mousedown="iniciarRedimensionarFundo($event, ponto)"
+                                    @touchstart="iniciarRedimensionarFundo($event, ponto)"
+                                    :style="estiloAlcaFundo(ponto)"
+                                    :class="{
+                                        'cursor-nwse-resize': ponto === 'nw' || ponto === 'se',
+                                        'cursor-nesw-resize': ponto === 'ne' || ponto === 'sw',
+                                        'cursor-ns-resize': ponto === 'n' || ponto === 's',
+                                        'cursor-ew-resize': ponto === 'e' || ponto === 'w',
+                                    }"
+                                    class="absolute z-[1] h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-sm border border-accent bg-ink"
+                                ></div>
+                            </template>
+                        </div>
+                    </template>
+                @endif
+
                 <template x-for="parede in paredes" :key="'parede-' + parede[0]">
                     <div :style="estiloParede(parede[1], parede[2], parede[3], parede[4])"
                         class="pointer-events-none absolute z-[3] origin-left rounded-full bg-gold"

@@ -190,7 +190,17 @@ trait GerenciaLayoutDaMesa
         $this->salvarLayout();
     }
 
-    public function salvarImagemFundo(): void
+    /**
+     * Retorna a calibração nova (largura/altura/offsetX/offsetY) pro
+     * Alpine sincronizar `fundoLargura`/`fundoAltura`/`fundoOffsetX`/
+     * `fundoOffsetY` direto, sem precisar adivinhar os mesmos números
+     * calculados aqui (ver o botão "Enviar"/"Enviar fundo" no blade) --
+     * mesmo motivo de LayoutEditor::criarParede() devolver a parede
+     * criada em vez de só `void`.
+     *
+     * @return array{largura:float,altura:float,offsetX:float,offsetY:float}
+     */
+    public function salvarImagemFundo(): array
     {
         $this->autorizarMestre();
 
@@ -206,11 +216,37 @@ trait GerenciaLayoutDaMesa
             Storage::disk('public')->delete($mesa->imagem_fundo);
         }
 
+        // chute inicial de tamanho (em células): 10 de largura, altura
+        // pela proporção natural do arquivo -- o mestre ajusta depois
+        // arrastando as alças (ver estiloImagemFundo() no blade). Lido
+        // ANTES do ->store() só por segurança (não depende de o arquivo
+        // ainda estar no caminho temporário depois de mover).
+        $dimensoes = @getimagesize($this->novaImagemFundo->getRealPath());
+        $largura = 10.0;
+        $altura = ($dimensoes && $dimensoes[0] > 0) ? $largura * ($dimensoes[1] / $dimensoes[0]) : 10.0;
+
+        // offsetX/Y negativos (metade da largura/altura) CENTRALIZAM a
+        // imagem no ponto onde a câmera já está -- sem isso, o canto
+        // superior-esquerdo dela cairia bem no centro da câmera,
+        // deixando a imagem inteira meio fora da área visível
+        // (precisaria mover a câmera ou arrastar a imagem só pra
+        // conseguir ver/redimensionar ela a primeira vez).
+        $fundo = ['largura' => $largura, 'altura' => $altura, 'offsetX' => -$largura / 2, 'offsetY' => -$altura / 2];
+
+        $config = $mesa->config_json ?? [];
+        // reseta o ajuste de posição/tamanho -- a calibração antiga (se
+        // tinha) foi feita pra uma imagem diferente, não faz sentido
+        // reaproveitar pra essa nova.
+        $config['fundo'] = $fundo;
+
         $mesa->update([
             'imagem_fundo' => $this->novaImagemFundo->store('mesas-fundos', 'public'),
+            'config_json' => $config,
         ]);
 
         $this->novaImagemFundo = null;
+
+        return $fundo;
     }
 
     public function removerImagemFundo(): void
@@ -221,7 +257,34 @@ trait GerenciaLayoutDaMesa
 
         if ($mesa->imagem_fundo) {
             Storage::disk('public')->delete($mesa->imagem_fundo);
-            $mesa->update(['imagem_fundo' => null]);
+
+            $config = $mesa->config_json ?? [];
+            unset($config['fundo']);
+
+            $mesa->update(['imagem_fundo' => null, 'config_json' => $config]);
         }
+    }
+
+    /**
+     * Ajuste de posição/tamanho da imagem de fundo -- o mestre arrasta a
+     * imagem (reposiciona), as alças nos cantos/bordas (redimensiona
+     * mantendo ou não a proporção) e a roda do mouse (redimensiona
+     * uniforme) direto no tabuleiro, tudo client-side no Alpine (ver
+     * estiloImagemFundo() no blade); isso aqui só é chamado quando ele
+     * clica "Salvar ajuste", uma vez, não a cada pixel de arraste.
+     * largura/altura em células (unidade de mundo), não pixel.
+     */
+    public function salvarCalibracaoFundo(float $largura, float $altura, float $offsetX, float $offsetY): void
+    {
+        $this->autorizarMestre();
+
+        abort_if($largura <= 0 || $altura <= 0, 422);
+
+        $mesa = $this->mesa();
+
+        $config = $mesa->config_json ?? [];
+        $config['fundo'] = compact('largura', 'altura', 'offsetX', 'offsetY');
+
+        $mesa->update(['config_json' => $config]);
     }
 }

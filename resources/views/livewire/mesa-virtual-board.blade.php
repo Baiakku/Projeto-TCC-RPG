@@ -56,11 +56,109 @@
         viewportW: 600,
         viewportH: 600,
 
+        // ── imagem de fundo (mapa) -- ver estiloImagemFundo() mais abaixo ──
+        // largura/altura/offset ATIVOS (o que está na tela agora,
+        // inclusive enquanto o mestre ainda está arrastando/rolando/
+        // redimensionando sem ter salvado) vs. a cópia SALVA (o que está
+        // em config_json no banco) -- precisa das duas pra Cancelar
+        // voltar exatamente pro que já estava, sem perder o valor só por
+        // ter mexido e desistido. Tudo em unidade de MUNDO (célula), não
+        // pixel -- largura/altura são literalmente o tamanho da imagem
+        // em células, igual largura/altura do limite do mapa.
+        //
+        // Começam em valores NEUTROS fixos aqui -- NUNCA em algo lido de
+        // config_json direto no texto deste x-data (ver
+        // carregarConfigFundoInicial() mais abaixo pro valor de verdade).
+        // Motivo: config_json muda sempre que o mestre salva um ajuste
+        // (inclusive no PRIMEIRO envio de imagem, que preenche ele pela
+        // primeira vez) -- se o número aparecesse aqui, o TEXTO deste
+        // atributo x-data mudaria nesse morph. Reproduzido com Playwright:
+        // nesse caso específico, logo depois do morph, @mousedown do
+        // viewport (câmera, arrastar imagem, redimensionar -- QUALQUER
+        // coisa) parava de responder, sem erro nenhum no console -- só
+        // voltava a funcionar se os valores no x-data nunca mudassem de
+        // texto entre renders. Suspeita: o morph via Alpine.morph(), ao
+        // notar o PRÓPRIO atributo x-data mudar de texto no elemento
+        // raiz, reinicializa o componente inteiro sem limpar direito os
+        // listeners @mousemove.window/@mouseup.window já presos em
+        // `window` da instância antiga -- a instância nova (com os dados
+        // certos) nunca recebe esses eventos, só a órfã (sempre com os
+        // valores INICIAIS, nunca atualizados). Não é um bug só deste
+        // recurso -- qualquer prop derivada de um Model (não de uma
+        // property pública simples do Livewire) teria o mesmo problema
+        // se fosse parar direto no texto do x-data. Ver docs/
+        // decisoes-estruturais.md.
+        fundoLargura: 10,
+        fundoAltura: 10,
+        fundoOffsetX: 0,
+        fundoOffsetY: 0,
+        fundoLarguraSalva: 10,
+        fundoAlturaSalva: 10,
+        fundoOffsetXSalva: 0,
+        fundoOffsetYSalva: 0,
+
+        // lido de um data-attribute num elemento FILHO (nunca do texto
+        // deste x-data -- ver comentário acima), uma vez só, em x-init.
+        carregarConfigFundoInicial() {
+            if (!this.$refs.viewport) return;
+
+            const bruto = this.$refs.viewport.dataset.fundoConfig;
+            if (!bruto) return;
+
+            const cfg = JSON.parse(bruto);
+            if (!cfg) return;
+
+            this.fundoLargura = this.fundoLarguraSalva = cfg.largura;
+            this.fundoAltura = this.fundoAlturaSalva = cfg.altura;
+            this.fundoOffsetX = this.fundoOffsetXSalva = cfg.offsetX;
+            this.fundoOffsetY = this.fundoOffsetYSalva = cfg.offsetY;
+        },
+
+        ajustandoFundo: false,
+        arrastandoFundo: false,
+        fundoPanInicio: { x: 0, y: 0, offsetX: 0, offsetY: 0 },
+
+        // alça sendo arrastada agora -- null ou uma string com os pontos
+        // cardeais que ela controla ('n'/'s'/'e'/'w' pras bordas do meio,
+        // 'nw'/'ne'/'sw'/'se' pros cantos). Ver estiloAlcaFundo() e
+        // atualizarRedimensionarFundo() mais abaixo.
+        redimensionandoFundo: null,
+        fundoResizeInicio: { x: 0, y: 0, largura: 0, altura: 0, offsetX: 0, offsetY: 0 },
+
         atualizarTamanhoViewport() {
             if (!this.$refs.viewport) return;
             const rect = this.$refs.viewport.getBoundingClientRect();
             this.viewportW = rect.width;
             this.viewportH = rect.height;
+        },
+
+        {{--
+            ResizeObserver no próprio viewport, não só @resize.window --
+            abrir o painel de detalhes do token (clicar num token) encolhe
+            o tabuleiro de verdade (ele é flex-1 ao lado do painel, que
+            nasce com lg:w-80), mas isso é um reflow INTERNO da página, não
+            um resize da JANELA -- @resize.window nunca disparava nesse
+            caso, viewportW/H ficavam presos no valor de antes do painel
+            abrir. Paredes/botões de porta/marcador de excluir/rótulos de
+            régua (pontoTelaParede() e tudo que usa ela) são posicionados
+            em pixel cru a partir de viewportW/H, não em calc(50%) como
+            estiloToken()/estiloFundo() (ver comentário gigante em
+            estiloFundo() logo abaixo) -- com o valor desatualizado, cada
+            parede ficava "presa" na posição de quando o painel ainda
+            não tinha aberto, destacada do resto da mesa (que continua
+            calc(50%), sempre correto) -- exatamente o "diferença de onde
+            clica e onde aparece" que o usuário reportou. ResizeObserver
+            cobre QUALQUER mudança de tamanho do elemento em si, não
+            importa a causa (janela, painel lateral, outro painel
+            flutuante que vier a existir depois) -- não depende de alguém
+            lembrar de chamar atualizarTamanhoViewport() de novo toda vez
+            que um novo painel for adicionado no futuro. Ver docs/
+            decisoes-estruturais.md.
+        --}}
+        iniciarObservadorViewport() {
+            if (!this.$refs.viewport || typeof ResizeObserver === 'undefined') return;
+
+            new ResizeObserver(() => this.atualizarTamanhoViewport()).observe(this.$refs.viewport);
         },
 
         // Sempre um número inteiro de pixels -- usado em TUDO (token,
@@ -198,6 +296,26 @@
             const clientY = event.touches ? event.touches[0].clientY : event.clientY;
 
             this.panInicio = { x: clientX, y: clientY, camX: this.camX, camY: this.camY };
+        },
+
+        // roteia o mousedown/touchstart do tabuleiro -- extraído de um
+        // ternário encadeado gigante direto no atributo (uma condição por
+        // ferramenta, 6 ao todo) que virou ilegível depois de somar
+        // ajustandoFundo como mais uma camada -- função nomeada de verdade
+        // é só mais fácil de ler/alterar/depurar que isso. gridTipo/
+        // tokensPosJson/desenhosJson continuam vindo como ARGUMENTO do
+        // blade (não lidos de uma prop Livewire aqui dentro), mesmo motivo
+        // de sempre: o texto do atributo precisa mudar quando o servidor
+        // muda esses valores, pra o Livewire perceber e o Alpine reavaliar.
+        iniciarAcaoViewport(event, gridTipo, tokensPosJson, desenhosJson) {
+            if (event.button === 2) return this.iniciarPanCamera(event);
+            if (this.ajustandoFundo) return this.iniciarArrasteFundo(event);
+            if (this.estruturaArmada !== null) return this.posicionarEstruturaArmada(event, gridTipo);
+            if (this.$wire.editandoParedes) return this.iniciarDesenhoParede(event, gridTipo);
+            if (this.$wire.editandoFog) return this.iniciarRetanguloFog(event, gridTipo);
+            if (this.desenhoFerramenta) return this.iniciarDesenhoForma(event, this.desenhoFerramenta, tokensPosJson, desenhosJson, gridTipo);
+
+            return this.iniciarPanCamera(event);
         },
 
         // Converte um ponto do MUNDO no índice (col, row) da célula
@@ -897,8 +1015,35 @@
             });
         },
 
+        {{--
+            Agrupado num único requestAnimationFrame por quadro, não
+            aplicado direto a cada chamada -- rolar a rodinha do mouse
+            (ou um trackpad, que dispara MUITO mais eventos por segundo
+            que uma rodinha física) chama isso várias vezes antes do
+            navegador conseguir repintar uma vez sequer. Cada mudança de
+            zoom força o navegador a REESCALAR de novo o SVG da grade
+            hexagonal (background-size muda, não é um transform barato
+            tipo scale()) -- se os eventos chegam mais rápido do que o
+            navegador consegue repintar, ele fica "atrasado", mostrando
+            por um instante a grade ainda no tamanho ANTERIOR (padrão
+            visualmente errado, "quebrado" -- bug reportado pelo
+            usuário). Juntar tudo num só requestAnimationFrame por
+            quadro (igual um scroll handler normal faria) garante no
+            máximo 1 atualização de verdade por repintura do navegador,
+            nunca mais rápido do que ele consegue acompanhar. Resultado
+            final idêntico (mesma soma de deltas, mesmo clamp) -- só
+            muda a FREQUÊNCIA de quando o `zoom` realmente muda.
+        --}}
         ajustarZoom(delta) {
-            this.zoom = Math.min(8, Math.max(0.2, +(this.zoom + delta).toFixed(2)));
+            this._zoomDeltaPendente = (this._zoomDeltaPendente || 0) + delta;
+            if (this._zoomRafPendente) return;
+
+            this._zoomRafPendente = true;
+            requestAnimationFrame(() => {
+                this.zoom = Math.min(8, Math.max(0.2, +(this.zoom + this._zoomDeltaPendente).toFixed(2)));
+                this._zoomDeltaPendente = 0;
+                this._zoomRafPendente = false;
+            });
         },
 
         resetCamera() {
@@ -927,6 +1072,20 @@
                 const clientX = event.touches ? event.touches[0].clientX : event.clientX;
                 const clientY = event.touches ? event.touches[0].clientY : event.clientY;
                 this.estruturaHoverMundo = this.telaParaMundo(clientX, clientY);
+            }
+
+            if (this.redimensionandoFundo) {
+                this.atualizarRedimensionarFundo(event);
+                return;
+            }
+
+            if (this.arrastandoFundo) {
+                const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+                const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+                const escala = this.escalaAtual();
+                this.fundoOffsetX = this.fundoPanInicio.offsetX + (clientX - this.fundoPanInicio.x) / escala;
+                this.fundoOffsetY = this.fundoPanInicio.offsetY + (clientY - this.fundoPanInicio.y) / escala;
+                return;
             }
 
             if (this.desenhandoParede) {
@@ -1002,6 +1161,16 @@
         },
 
         soltar(gridTipo) {
+            if (this.redimensionandoFundo) {
+                this.redimensionandoFundo = null;
+                return;
+            }
+
+            if (this.arrastandoFundo) {
+                this.arrastandoFundo = false;
+                return;
+            }
+
             if (this.desenhandoParede) {
                 this.finalizarDesenhoParede();
                 return;
@@ -1332,49 +1501,34 @@
             return this._hexSvgCache;
         },
 
-        // Fundo do viewport (cor + grade + imagem de mapa, se tiver). O
-        // grid_tipo e a url da imagem vêm como argumento (não lidos de um
-        // data-attribute) de propósito -- assim, quando o servidor muda
-        // esses valores, o texto da própria expressão Alpine muda, o que
-        // faz o Livewire perceber a mudança e o Alpine reavaliar. Se
-        // dependesse só de ler um atributo por fora, o Alpine não ia saber
-        // que precisava recalcular.
-        estiloFundo(gridTipo, imagemUrl) {
+        {{--
+            Grade (linhas da célula) -- OVERLAY PRÓPRIO, separado da cor
+            de fundo do viewport (que agora é só a classe bg-[#0d0d14]
+            direto no elemento). Antes a grade vivia junto com a imagem
+            do mapa no MESMO background-image do viewport -- e o
+            background de um elemento SEMPRE pinta atrás de QUALQUER
+            filho dele (a imagem é um <img>, um filho), não importa
+            z-index nenhum. Com uma imagem de fundo, a grade ficava
+            escondida atrás dela sempre. Pedido do usuário: em grid
+            quadrado/hexagonal, as linhas precisam aparecer POR CIMA da
+            imagem -- por isso virou uma <div> cobrindo o viewport
+            inteiro (z-[1], acima da imagem que é z-[0]), com só o
+            padrão de linha, sem cor de fundo (deixa a imagem embaixo
+            aparecer nos espaços vazios entre as linhas).
+        --}}
+        estiloGradeOverlay(gridTipo) {
             const escala = this.escalaAtual();
 
-            // calc(50% + Npx) -- igual estiloCelulaFog()/estiloToken() usam
-            // pra 'left'/'top' -- não um offset em pixel puro medido uma
-            // vez (nem via this.viewportW/H, nem via getBoundingClientRect
-            // na hora): um valor medido só fica certo até a PRÓXIMA vez que
-            // o tamanho do elemento mudar sem chamar estiloFundo() de novo.
-            // E isso acontece com qualquer ação que dispara um round-trip
-            // Livewire sem mexer em zoom/câmera -- ocultar uma área, por
-            // exemplo, só muda $fogRevelado, que nem é argumento desta
-            // função; nada aqui reavalia, mas o layout da página pode
-            // deslocar o tabuleiro alguns pixels de qualquer jeito (o
-            // Livewire re-renderiza o componente inteiro). Com um offset em
-            // calc(%), o PRÓPRIO NAVEGADOR resolve a porcentagem de novo a
-            // cada pintura de tela, usando a largura atual de verdade --
-            // sempre certo, sem precisar que o Alpine chame esta função de
-            // novo. estiloCelulaFog()/estiloToken() já se comportam assim;
-            // só não dava pra copiar o mesmo calc(50% + Npx) direto pra
-            // background-position -- porcentagem nesse contexto tem outro
-            // significado: alinha o CENTRO do próprio ladrilho com aquele
-            // ponto do container, não a origem dele (o que deslocava a
-            // grade em meia célula). Somando metade do tile ao offset
-            // (abaixo) cancela exatamente esse deslocamento.
+            // calc(50% + Npx), não offset em pixel puro -- mesmo motivo
+            // de estiloCelulaFog()/estiloToken() (ver comentário grande
+            // em estiloImagemFundo() abaixo): sempre certo mesmo se o
+            // viewport mudar de tamanho sem a câmera/zoom mudar.
             const offsetX = -this.camX * escala;
             const offsetY = -this.camY * escala;
 
             const camadas = [];
             const tamanhos = [];
             const posicoes = [];
-
-            if (imagemUrl) {
-                camadas.push(`url('${imagemUrl}')`);
-                tamanhos.push(`${escala}px ${escala}px`);
-                posicoes.push(`calc(50% + ${escala / 2 + offsetX}px) calc(50% + ${escala / 2 + offsetY}px)`);
-            }
 
             if (gridTipo === 'quadrado') {
                 camadas.push(
@@ -1417,20 +1571,185 @@
                 posicoes.push(`calc(50% + ${escala / 2 + offsetX}px) calc(50% + ${alturaTile / 2 + offsetY}px)`);
             }
 
-            let estilo = 'background-color: #0d0d14;';
-            if (camadas.length) estilo += ` background-image: ${camadas.join(', ')};`;
-            if (tamanhos.length) estilo += ` background-size: ${tamanhos.join(', ')};`;
-            if (posicoes.length) estilo += ` background-position: ${posicoes.join(', ')};`;
+            if (!camadas.length) return 'display: none;';
 
-            return estilo;
+            return `background-image: ${camadas.join(', ')}; background-size: ${tamanhos.join(', ')}; background-position: ${posicoes.join(', ')};`;
+        },
+
+        {{--
+            Imagem do mapa -- <img> próprio (não background-image), pra
+            poder ter largura/altura explícitos e aparecer em VÁRIAS
+            células de uma vez, em vez do truque de tile repetido de 1
+            célula só que o fundo usava antes (ver docs/decisoes-
+            estruturais.md, 2026-10-30). fundoLargura/fundoAltura são o
+            tamanho da imagem em unidade de MUNDO (célula, não pixel) --
+            o que as alças/roda do mouse mexem direto (ver
+            atualizarRedimensionarFundo()/ajustarEscalaFundo() abaixo).
+            fundoOffsetX/Y são o deslocamento da imagem em unidade de
+            mundo, igual camX/camY da câmera, só que independente dela --
+            onde o canto superior-esquerdo da imagem cai no mundo.
+
+            calc(50% + Npx) pro left/top, mesmo motivo de estiloToken()/
+            estiloCelulaFog(): sempre correto mesmo se o viewport mudar
+            de tamanho sem a câmera/zoom mudar (abrir o painel de
+            detalhes do token faz isso).
+        --}}
+        estiloImagemFundo(temImagem) {
+            if (!temImagem) return 'display: none;';
+
+            const escala = this.escalaAtual();
+            const largura = this.fundoLargura * escala;
+            const altura = this.fundoAltura * escala;
+
+            const screenX = (this.fundoOffsetX - this.camX) * escala;
+            const screenY = (this.fundoOffsetY - this.camY) * escala;
+
+            return `left: calc(50% + ${screenX}px); top: calc(50% + ${screenY}px); width: ${largura}px; height: ${altura}px;`;
+        },
+
+        // scroll pra redimensionar a imagem (mantendo a proporção -- pra
+        // esticar só largura ou só altura, ver as alças de borda em
+        // atualizarRedimensionarFundo()), só enquanto Ajustar posição/
+        // tamanho está ativo -- direcao positivo (equivalente a rolar
+        // pra cima, mesmo sentido do zoom da câmera) deixa a imagem
+        // MAIOR: fundoLargura/fundoAltura (unidade de mundo) crescem
+        // direto, ao contrário da conta antiga baseada em pixel da
+        // imagem por célula (menor = maior) -- mais simples de entender
+        // e de combinar com o redimensionar pelas alças, que já mexe
+        // direto nesses dois números.
+        ajustarEscalaFundo(direcao) {
+            const fator = direcao > 0 ? 1 / 0.9 : 0.9;
+            this.fundoLargura = Math.max(0.5, Math.min(4000, this.fundoLargura * fator));
+            this.fundoAltura = Math.max(0.5, Math.min(4000, this.fundoAltura * fator));
+        },
+
+        iniciarArrasteFundo(event) {
+            event.preventDefault();
+            this.arrastandoFundo = true;
+
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+
+            this.fundoPanInicio = { x: clientX, y: clientY, offsetX: this.fundoOffsetX, offsetY: this.fundoOffsetY };
+        },
+
+        {{--
+            Alças de redimensionar -- 4 cantos (nw/ne/sw/se, mantêm a
+            PROPORÇÃO, ancorados no canto OPOSTO) e 4 bordas do meio
+            (n/s/e/w, esticam SÓ um eixo, ancoradas na borda OPOSTA).
+            Mesmo padrão universal de redimensionar caixa de imagem
+            (PowerPoint/Figma/editor de foto qualquer) -- pedido
+            explícito do usuário em vez de só a rolagem do mouse (que
+            continua funcionando, redimensiona uniforme).
+        --}}
+        iniciarRedimensionarFundo(event, tipo) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.redimensionandoFundo = tipo;
+
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+
+            this.fundoResizeInicio = {
+                x: clientX, y: clientY,
+                largura: this.fundoLargura, altura: this.fundoAltura,
+                offsetX: this.fundoOffsetX, offsetY: this.fundoOffsetY,
+            };
+        },
+
+        atualizarRedimensionarFundo(event) {
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+            const escala = this.escalaAtual();
+            const ini = this.fundoResizeInicio;
+            const tipo = this.redimensionandoFundo;
+            const MIN = 0.5;
+
+            const dxMundo = (clientX - ini.x) / escala;
+            const dyMundo = (clientY - ini.y) / escala;
+
+            if (tipo === 'e' || tipo === 'w' || tipo === 'n' || tipo === 's') {
+                if (tipo === 'e') {
+                    this.fundoLargura = Math.max(MIN, ini.largura + dxMundo);
+                } else if (tipo === 'w') {
+                    const nova = Math.max(MIN, ini.largura - dxMundo);
+                    this.fundoOffsetX = ini.offsetX + (ini.largura - nova);
+                    this.fundoLargura = nova;
+                } else if (tipo === 's') {
+                    this.fundoAltura = Math.max(MIN, ini.altura + dyMundo);
+                } else {
+                    const nova = Math.max(MIN, ini.altura - dyMundo);
+                    this.fundoOffsetY = ini.offsetY + (ini.altura - nova);
+                    this.fundoAltura = nova;
+                }
+                return;
+            }
+
+            // canto -- mantém proporção: usa o eixo com maior
+            // deslocamento PROPORCIONAL (em relação ao próprio tamanho
+            // atual) pra decidir o fator, mais natural que travar só em
+            // X ou só em Y quando o arraste não é perfeitamente
+            // diagonal.
+            const fatorX = 1 + (tipo.includes('e') ? dxMundo : -dxMundo) / ini.largura;
+            const fatorY = 1 + (tipo.includes('s') ? dyMundo : -dyMundo) / ini.altura;
+            const fator = Math.max(MIN / ini.largura, MIN / ini.altura, Math.abs(fatorX - 1) > Math.abs(fatorY - 1) ? fatorX : fatorY);
+
+            const novaLargura = Math.max(MIN, ini.largura * fator);
+            const novaAltura = Math.max(MIN, ini.altura * fator);
+
+            this.fundoLargura = novaLargura;
+            this.fundoAltura = novaAltura;
+            this.fundoOffsetX = tipo.includes('w') ? ini.offsetX + (ini.largura - novaLargura) : ini.offsetX;
+            this.fundoOffsetY = tipo.includes('n') ? ini.offsetY + (ini.altura - novaAltura) : ini.offsetY;
+        },
+
+        // posição (centralizada) de uma alça no retângulo ATUAL da
+        // imagem -- 'ponto' é 'n'/'s'/'e'/'w' (meio de uma borda) ou
+        // 'nw'/'ne'/'sw'/'se' (canto). Reaproveita pontoTelaParede() só
+        // pela conta de mundo -> tela, nada a ver com parede em si --
+        // ela já devolve o pixel ABSOLUTO (viewportW/2 embutido, mesmo
+        // valor que estiloPontoParede() usa direto em left:/top:, sem
+        // calc(50%) nenhum por cima -- somar os dois contava o centro
+        // em dobro e jogava a alça pra bem longe do canto de verdade).
+        estiloAlcaFundo(ponto) {
+            const x = ponto.includes('w') ? this.fundoOffsetX : (ponto.includes('e') ? this.fundoOffsetX + this.fundoLargura : this.fundoOffsetX + this.fundoLargura / 2);
+            const y = ponto.includes('n') ? this.fundoOffsetY : (ponto.includes('s') ? this.fundoOffsetY + this.fundoAltura : this.fundoOffsetY + this.fundoAltura / 2);
+
+            const p = this.pontoTelaParede(x, y);
+
+            return `left: ${p.x}px; top: ${p.y}px;`;
+        },
+
+        iniciarAjusteFundo() {
+            this.fundoLarguraSalva = this.fundoLargura;
+            this.fundoAlturaSalva = this.fundoAltura;
+            this.fundoOffsetXSalva = this.fundoOffsetX;
+            this.fundoOffsetYSalva = this.fundoOffsetY;
+            this.ajustandoFundo = true;
+        },
+
+        cancelarAjusteFundo() {
+            this.fundoLargura = this.fundoLarguraSalva;
+            this.fundoAltura = this.fundoAlturaSalva;
+            this.fundoOffsetX = this.fundoOffsetXSalva;
+            this.fundoOffsetY = this.fundoOffsetYSalva;
+            this.ajustandoFundo = false;
+        },
+
+        salvarAjusteFundo() {
+            $wire.salvarCalibracaoFundo(this.fundoLargura, this.fundoAltura, this.fundoOffsetX, this.fundoOffsetY);
+            this.fundoLarguraSalva = this.fundoLargura;
+            this.fundoAlturaSalva = this.fundoAltura;
+            this.fundoOffsetXSalva = this.fundoOffsetX;
+            this.fundoOffsetYSalva = this.fundoOffsetY;
+            this.ajustandoFundo = false;
         },
     }"
-    x-init="$nextTick(() => atualizarTamanhoViewport())"
+    x-init="$nextTick(() => { atualizarTamanhoViewport(); iniciarObservadorViewport(); carregarConfigFundoInicial(); })"
     @mousemove.window="mover($event)"
     @mouseup.window="soltar('{{ $mesa->grid_tipo }}')"
     @touchmove.window="mover($event)"
     @touchend.window="soltar('{{ $mesa->grid_tipo }}')"
-    @resize.window="atualizarTamanhoViewport()"
 >
     <div class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded border border-accent/20 bg-ink/60 p-4 backdrop-blur-sm">
         <div class="flex items-center gap-3">
@@ -1570,7 +1889,7 @@
             @if ($papel === 'mestre')
                 <div class="my-0.5 border-t border-white/10"></div>
 
-                <button type="button" wire:click="iniciarEdicaoLayout" title="Layout"
+                <button type="button" wire:click="iniciarEdicaoLayout" @click="cancelarAjusteFundo()" title="Layout"
                     class="flex h-9 w-9 items-center justify-center rounded border transition-colors {{ $editandoLayout ? 'border-accent/40 bg-accent/10 text-accent/80' : 'border-white/10 text-parchment/50 hover:border-white/20 hover:text-parchment/80' }}">
                     <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
                         <rect x="1.5" y="1.5" width="13" height="13" rx="1"/><path d="M1.5 6h13M6 6v8.5"/>
@@ -1775,7 +2094,7 @@
                 class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
                 Salvar
             </button>
-            <button type="button" wire:click="cancelarEdicaoLayout"
+            <button type="button" wire:click="cancelarEdicaoLayout" @click="cancelarAjusteFundo()"
                 class="rounded border border-white/10 px-4 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/40 transition-colors hover:text-parchment/70">
                 Cancelar
             </button>
@@ -1817,13 +2136,22 @@
                 <div class="flex flex-wrap items-center gap-2">
                     <input type="file" wire:model="novaImagemFundo" accept="image/*"
                         class="text-[.8rem] text-parchment/70 file:mr-2 file:rounded file:border file:border-accent/25 file:bg-white/[.04] file:px-3 file:py-1.5 file:text-parchment/70 file:text-[.75rem] file:uppercase">
-                    <button type="button" wire:click="salvarImagemFundo"
+                    <button type="button"
+                        @click="$wire.salvarImagemFundo().then(novoFundo => {
+                            fundoLargura = fundoLarguraSalva = novoFundo.largura;
+                            fundoAltura = fundoAlturaSalva = novoFundo.altura;
+                            fundoOffsetX = fundoOffsetXSalva = novoFundo.offsetX;
+                            fundoOffsetY = fundoOffsetYSalva = novoFundo.offsetY;
+                            ajustandoFundo = false;
+                        })"
                         wire:loading.attr="disabled" wire:target="novaImagemFundo,salvarImagemFundo"
                         class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110 disabled:opacity-50">
                         Enviar
                     </button>
                     @if ($mesa->imagem_fundo)
-                        <button type="button" wire:click="removerImagemFundo" wire:confirm="Remover a imagem de fundo da mesa?"
+                        <button type="button"
+                            @click="if (! confirm('Remover a imagem de fundo da mesa?')) return;
+                                $wire.removerImagemFundo().then(() => { ajustandoFundo = false })"
                             class="rounded border border-ember/40 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-ember transition-colors hover:bg-ember/10">
                             Remover imagem
                         </button>
@@ -1832,6 +2160,32 @@
                 @error('novaImagemFundo')
                     <p class="mt-1 text-[.75rem] text-ember">{{ $message }}</p>
                 @enderror
+
+                @if ($mesa->imagem_fundo)
+                    <div class="mt-3 border-t border-white/10 pt-3">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button type="button" @click="iniciarAjusteFundo()" x-show="! ajustandoFundo"
+                                class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/50 transition-colors hover:border-white/20 hover:text-parchment/80">
+                                Ajustar posição/tamanho
+                            </button>
+                            <template x-if="ajustandoFundo">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <button type="button" @click="salvarAjusteFundo()"
+                                        class="rounded border border-accent/50 bg-gradient-to-br from-accent-dark via-accent to-accent-dark px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-[rgb(var(--accent-fg))] transition-all hover:brightness-110">
+                                        Salvar ajuste
+                                    </button>
+                                    <button type="button" @click="cancelarAjusteFundo()"
+                                        class="rounded border border-white/10 px-3 py-1.5 font-heading text-[.65rem] uppercase tracking-wider text-parchment/40 transition-colors hover:text-parchment/70">
+                                        Cancelar
+                                    </button>
+                                </div>
+                            </template>
+                        </div>
+                        <p class="mt-2 text-[.75rem] italic text-parchment/30" x-show="ajustandoFundo" x-cloak>
+                            Arraste a imagem no tabuleiro pra reposicionar e use a roda do mouse pra redimensionar, até o mapa encaixar na grade do jeito que você quer. "Salvar ajuste" grava a posição/tamanho; "Cancelar" descarta e volta pro último salvo.
+                        </p>
+                    </div>
+                @endif
             </div>
         </div>
     @endif
@@ -2271,7 +2625,17 @@
     <div class="min-w-0 flex-1">
     <div
         x-ref="viewport"
-        @wheel.prevent="ajustarZoom($event.deltaY < 0 ? 0.15 : -0.15)"
+        {{--
+            data-fundo-config carrega o config_json['fundo'] inicial pra
+            carregarConfigFundoInicial() ler em x-init -- um data-attribute
+            NUM FILHO do x-data (não no próprio elemento x-data, que fica
+            alguns níveis acima), de propósito: ver o comentário grande
+            perto de fundoLargura no x-data sobre por que esse valor NUNCA
+            pode aparecer direto no texto do atributo x-data/x-init do
+            elemento raiz.
+        --}}
+        data-fundo-config="{{ json_encode($mesa->config_json['fundo'] ?? null) }}"
+        @wheel.prevent="ajustandoFundo ? ajustarEscalaFundo($event.deltaY < 0 ? 1 : -1) : ajustarZoom($event.deltaY < 0 ? 0.15 : -0.15)"
         {{--
             Névoa: os três pincéis ("revelar", "ocultar", "selecionar") usam
             o mesmo arraste-retângulo (iniciarRetanguloFog) -- ao soltar,
@@ -2288,12 +2652,82 @@
             mesa toda vez que o botão direito for solto).
         --}}
         @contextmenu.prevent
-        @mousedown="$event.button === 2 ? iniciarPanCamera($event) : (estruturaArmada !== null ? posicionarEstruturaArmada($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoParedes ? iniciarDesenhoParede($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : (desenhoFerramenta ? iniciarDesenhoForma($event, desenhoFerramenta, {{ json_encode($tokensPosJson) }}, {{ json_encode($desenhosJson) }}, '{{ $mesa->grid_tipo }}') : iniciarPanCamera($event)))))"
-        @touchstart="estruturaArmada !== null ? posicionarEstruturaArmada($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoParedes ? iniciarDesenhoParede($event, '{{ $mesa->grid_tipo }}') : ($wire.editandoFog ? iniciarRetanguloFog($event, '{{ $mesa->grid_tipo }}') : (desenhoFerramenta ? iniciarDesenhoForma($event, desenhoFerramenta, {{ json_encode($tokensPosJson) }}, {{ json_encode($desenhosJson) }}, '{{ $mesa->grid_tipo }}') : iniciarPanCamera($event))))"
-        :style="estiloFundo('{{ $mesa->grid_tipo }}', {!! $imagemFundoUrl ? "'" . addslashes($imagemFundoUrl) . "'" : 'null' !!})"
-        class="relative aspect-square w-full max-w-5xl overflow-hidden rounded border border-accent/25 shadow-inner"
-        :class="$wire.editandoParedes ? 'cursor-crosshair' : ($wire.editandoFog ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing')"
+        @mousedown="iniciarAcaoViewport($event, '{{ $mesa->grid_tipo }}', {{ json_encode($tokensPosJson) }}, {{ json_encode($desenhosJson) }})"
+        @touchstart="iniciarAcaoViewport($event, '{{ $mesa->grid_tipo }}', {{ json_encode($tokensPosJson) }}, {{ json_encode($desenhosJson) }})"
+        class="relative aspect-square w-full max-w-5xl overflow-hidden rounded border border-accent/25 bg-[#0d0d14] shadow-inner"
+        :class="ajustandoFundo ? 'cursor-move' : ($wire.editandoParedes ? 'cursor-crosshair' : ($wire.editandoFog ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'))"
     >
+        {{--
+            Imagem do mapa -- <img> SEMPRE presente no DOM, não só quando
+            $imagemFundoUrl existe (antes era um @if do Blade). Ir de "sem
+            <img> nenhum" pra "<img> inserido" é uma mudança de ESTRUTURA
+            do DOM logo na frente dos outros filhos do viewport -- e isso
+            CONFUNDIA o morph do Livewire bem nesse elemento
+            especificamente: depois de enviar a primeira imagem,
+            @mousedown/@touchstart do PRÓPRIO viewport paravam de reagir
+            (nem câmera arrastava mais), sem erro nenhum no console --
+            confirmado isolando cada ação em sequência (abrir painel
+            sozinho: tudo normal; enviar imagem: quebra a partir daí).
+            Com o <img> sempre no mesmo lugar da árvore (só :src/:style
+            mudam de texto, nunca a ESTRUTURA do DOM), o morph nunca
+            precisa inserir/remover esse nó, e o bug sumiu. z-[0], acima
+            só da cor de fundo do próprio viewport (bg-[#0d0d14], que é o
+            PRÓPRIO background CSS do elemento, sempre atrás de qualquer
+            filho dele, não importa z-index nenhum) e abaixo de tudo mais
+            (grade, contorno do mapa, paredes, névoa, token).
+            draggable="false" trava o "arrastar imagem pra salvar/abrir em
+            outra aba" nativo do navegador, que brigaria com o arraste de
+            recalibragem (iniciarArrasteFundo()) logo abaixo. select-none
+            evita selecionar a imagem sem querer num clique-arraste
+            rápido. Ver docs/decisoes-estruturais.md.
+        --}}
+        <img :src="{{ Js::from($imagemFundoUrl ?? '') }}"
+            :style="estiloImagemFundo({{ $imagemFundoUrl ? 'true' : 'false' }})"
+            draggable="false"
+            class="pointer-events-none absolute z-[0] max-w-none select-none"
+        >
+
+        <div :style="estiloGradeOverlay('{{ $mesa->grid_tipo }}')"
+            class="pointer-events-none absolute inset-0 z-[1]"
+        ></div>
+
+        @if ($papel === 'mestre')
+            {{--
+                x-if envolvendo o x-for, não x-show direto na <div> de
+                dentro do loop -- x-show num elemento gerado por
+                <template x-for> não esconde de verdade (mesmo bug já
+                encontrado e documentado nesta mesma tela, ver o
+                comentário de estiloPontoParede()/parede-del acima:
+                "um x-show dentro de <template x-for> não escondia esse
+                botão de verdade"). x-if evita o problema porque ele
+                MONTA/DESMONTA o bloco inteiro do DOM, não só alterna
+                display -- um mecanismo diferente do x-show, sem esse bug.
+                Não é condicionado a $imagemFundoUrl (mesmo motivo do
+                <img> acima -- fica sempre no mesmo lugar); na prática só
+                importa quando tem imagem, já que "Ajustar posição/
+                tamanho" (o botão que liga ajustandoFundo) só existe
+                quando ela existe.
+            --}}
+            <template x-if="ajustandoFundo">
+                <div>
+                    <template x-for="ponto in ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']" :key="'alca-fundo-' + ponto">
+                        <div
+                            @mousedown="iniciarRedimensionarFundo($event, ponto)"
+                            @touchstart="iniciarRedimensionarFundo($event, ponto)"
+                            :style="estiloAlcaFundo(ponto)"
+                            :class="{
+                                'cursor-nwse-resize': ponto === 'nw' || ponto === 'se',
+                                'cursor-nesw-resize': ponto === 'ne' || ponto === 'sw',
+                                'cursor-ns-resize': ponto === 'n' || ponto === 's',
+                                'cursor-ew-resize': ponto === 'e' || ponto === 'w',
+                            }"
+                            class="absolute z-[1] h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-sm border border-accent bg-ink"
+                        ></div>
+                    </template>
+                </div>
+            </template>
+        @endif
+
         {{--
             Contorno de referência visual do tamanho do mapa (largura/
             altura opcionais, definidas no painel Layout) -- z-[2], abaixo
