@@ -18,6 +18,23 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ $title }}</title>
+    {{--
+        Aplica a classe .alto-contraste (ver resources/css/app.css e
+        resources/js/alto-contraste.js) ANTES do <body> pintar, lendo direto
+        do localStorage -- sem isso, toda navegação (esse app não usa
+        wire:navigate, é recarregamento de página normal) mostraria 1 frame
+        no tema normal antes de trocar pro alto contraste, um "flash" feio.
+        Precisa ser um <script> comum (não type="module", não defer) bem no
+        topo do <head> pra rodar de forma síncrona e bloqueante antes do
+        primeiro paint.
+    --}}
+    <script>
+        try {
+            if (localStorage.getItem('altoContraste') === '1') {
+                document.documentElement.classList.add('alto-contraste');
+            }
+        } catch (e) {}
+    </script>
     @vite(['resources/css/app.css', 'resources/js/app.js'])
     @livewireStyles
 </head>

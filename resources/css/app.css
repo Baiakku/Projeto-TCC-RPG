@@ -48,3 +48,99 @@
         pointer-events: none;
     }
 }
+
+/*
+    Modo "alto contraste" -- pra apresentar em projetor, onde borda/texto em
+    opacidade baixa (o padrão visual do tema inteiro: border-accent/15,
+    text-parchment/50, bg-white/[.03] etc, usados aos milhares pelo projeto
+    todo) costuma sumir de vez com a luz ambiente e a perda de nitidez do
+    equipamento. Ligado/desligado pelo botão na sidebar (ver
+    components/sidebar.blade.php e resources/js/alto-contraste.js).
+
+    Em vez de listar cada classe+opacidade uma por uma (seriam centenas de
+    combinações, ex: só "text-parchment" tem +1000 usos no projeto com
+    dezenas de opacidades diferentes, e ainda cresceria toda vez que uma
+    tela nova usasse uma opacidade que ainda não existia), os seletores
+    abaixo usam [class*="token"] -- casam qualquer elemento cujo atributo
+    class CONTENHA aquele pedaço de texto, não importa qual opacidade ou
+    sufixo vem depois. Pega automaticamente qualquer tela, inclusive as que
+    ainda nem foram escritas.
+
+    De propósito FORA de @layer (Tailwind trata "utilities" como a camada de
+    MENOR prioridade do CSS cascade; regra solta, sem @layer nenhum, sempre
+    vence uma regra em @layer, mesmo com especificidade parecida) -- garante
+    que isso sobrescreve qualquer utilitário do Tailwind sem precisar de
+    !important em quase nada.
+*/
+html.alto-contraste * {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+/* ruído de fundo e as "brasas" flutuantes (components/brasas.blade.php) só atrapalham a leitura numa tela grande -- somem no alto contraste */
+html.alto-contraste .bg-noise::after,
+html.alto-contraste .brasas-overlay {
+    display: none !important;
+}
+
+html.alto-contraste .bg-noise {
+    background-image: none !important;
+    background-color: #000 !important;
+}
+
+/* viewport da mesa virtual usa uma cor hexadecimal solta (bg-[#0d0d14]), não o token "ink" */
+html.alto-contraste [x-ref="viewport"] {
+    background-color: #000 !important;
+}
+
+html.alto-contraste [class*="text-parchment"],
+html.alto-contraste [class*="text-ink"] {
+    color: #f5f5f0 !important;
+}
+
+html.alto-contraste [class*="text-accent"] {
+    color: rgb(var(--accent)) !important;
+}
+
+html.alto-contraste [class*="text-gold"] { color: #f0cf6e !important; }
+html.alto-contraste [class*="text-ember"] { color: #ff6a35 !important; }
+html.alto-contraste [class*="text-lore"] { color: #8fc0f5 !important; }
+
+html.alto-contraste [class*="border-accent"],
+html.alto-contraste [class*="ring-accent"] {
+    border-color: rgb(var(--accent)) !important;
+}
+
+html.alto-contraste [class*="border-white"],
+html.alto-contraste [class*="border-parchment"],
+html.alto-contraste [class*="divide-white"] {
+    border-color: #f5f5f0 !important;
+}
+
+html.alto-contraste [class*="border-ember"] { border-color: #ff6a35 !important; }
+html.alto-contraste [class*="border-gold"]  { border-color: #f0cf6e !important; }
+html.alto-contraste [class*="border-lore"]  { border-color: #8fc0f5 !important; }
+
+/*
+    Só as variantes COM opacidade (classe contém "/", ex: bg-ink/90,
+    bg-white/[.03]) -- bg-ink/bg-white/bg-accent sem sufixo já são sólidos
+    (ex: botão cheio, badge), forçar esses pra uma tinta translúcida seria
+    PIORAR o contraste em vez de melhorar.
+*/
+html.alto-contraste [class*="bg-ink/"],
+html.alto-contraste [class*="bg-black/"] {
+    background-color: #000 !important;
+    background-image: none !important;
+}
+
+html.alto-contraste [class*="bg-white/"] {
+    background-color: rgb(var(--accent) / .22) !important;
+}
+
+html.alto-contraste [class*="bg-accent/"] {
+    background-color: rgb(var(--accent) / .3) !important;
+}
+
+html.alto-contraste [class*="bg-ember/"] { background-color: rgb(192 68 26 / .3) !important; }
+html.alto-contraste [class*="bg-gold/"]  { background-color: rgb(201 168 76 / .3) !important; }
+html.alto-contraste [class*="bg-lore/"]  { background-color: rgb(107 159 212 / .3) !important; }

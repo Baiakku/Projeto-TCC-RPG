@@ -7159,3 +7159,188 @@ ciclos completos, 72 capturas de tela no total, inspecionado cada
 ponto de troca de direção) sem reproduzir o padrão quebrado nenhuma
 vez -- antes da correção, o mesmo cenário quebrava de forma
 intermitente (não em 100% das tentativas, mas reproduzível).
+
+---
+
+## 2026-11-04 -- Modo "Alto contraste" pra apresentar em projetor
+
+**Problema:** usuário apresentou o TCC e, no projetor da banca, o site
+não ficava nítido -- o tema inteiro é construído em cima de opacidade
+baixa (`border-accent/15`, `text-parchment/50`, `bg-white/[.03]` etc,
+usados aos milhares em telas por todo o projeto) + `backdrop-blur` +
+textura de ruído + partículas flutuantes (`x-brasas`) + grade da mesa
+virtual desenhada a 12%/40% de opacidade -- tudo pensado pra uma tela
+de monitor de perto, com luz ambiente controlada. Na luz de sala de
+aula/auditório e na perda de nitidez de projetor, borda e texto nessa
+faixa de opacidade praticamente somem.
+
+**Correção:** um modo "alto contraste" liga/desliga por um botão novo
+no topo da sidebar (`components/sidebar.blade.php`, abaixo do logo),
+pensado pra ligar ANTES de começar a apresentar (não durante). É
+puramente visual, guardado em `localStorage` (não precisa ir pro
+servidor nem sincronizar entre abas/dispositivos/usuários -- é uma
+preferência de QUEM ESTÁ VENDO a tela, não um dado da conta).
+
+Arquitetura, em 3 partes:
+
+1. **CSS (`resources/css/app.css`)** -- cobre a esmagadora maioria da
+   UI (painéis, cards, texto, botões, nav) sem precisar tocar em
+   nenhuma tela Blade. Em vez de listar cada classe+opacidade (teria
+   centenas de combinações -- só "text-parchment" tem mais de 1000 usos
+   no projeto, com dezenas de opacidades diferentes, e cresceria toda
+   vez que uma tela nova usasse uma opacidade que ainda não existisse),
+   os seletores usam `[class*="token"]` -- casam qualquer elemento cujo
+   atributo `class` CONTENHA aquele pedaço de texto (ex:
+   `[class*="text-parchment"]` pega `text-parchment/30`,
+   `text-parchment/70`, sei lá qual opacidade, sem precisar saber qual
+   de antemão), e automaticamente cobrem qualquer tela nova escrita
+   depois, sem precisar lembrar de "aplicar o alto contraste nela
+   também". Fundo (`bg-ink/*`, `bg-black/*`) vira preto sólido; texto
+   (`text-parchment`, `text-ink`) vira quase branco; bordas
+   (`border-accent`, `border-white`, `border-ember`, etc) ficam sólidas
+   na cor cheia em vez de translúcidas; `bg-white/*`/`bg-accent/*` (os
+   "cards" com tinta quase invisível) ganham um fundo tingido bem mais
+   visível. De propósito só pega variantes COM sufixo de opacidade
+   (`[class*="bg-white/"]`, com a barra no final do texto buscado) pras
+   cores de FUNDO -- uma classe tipo `bg-accent` sem sufixo já É sólida
+   (ex: botão cheio), forçar isso pra uma tinta translúcida PIORARIA o
+   contraste em vez de melhorar. E de propósito NÃO mexe em
+   `border-width` -- a primeira versão forçava toda borda pra 2px, e
+   isso transformava um sublinhado (`border-b`, só embaixo) numa caixa
+   inteira ao redor do elemento (4 lados ficam com a MESMA largura
+   forçada, já que o seletor não sabe distinguir "borda de um lado só"
+   de "borda nos 4 lados") -- achado testando o botão "Sair" da
+   sidebar, que ganhou uma caixa branca em vez do sublinhado discreto
+   de sempre. A regra inteira fica DE PROPÓSITO fora de `@layer`
+   (Tailwind trata tudo que sai de `@tailwind utilities` como a camada
+   de MENOR prioridade do cascade; uma regra solta, sem `@layer`
+   nenhum, sempre vence uma regra em `@layer`, mesmo com especificidade
+   parecida) -- garante que sobrescreve qualquer utilitário do Tailwind
+   sem precisar de `!important` em quase nada. Ruído de fundo
+   (`.bg-noise::after`) e as brasas flutuantes (`.brasas-overlay`, nova
+   classe marcadora em `components/brasas.blade.php`) somem de vez --
+   só atrapalham leitura numa tela grande. `backdrop-filter: none`
+   universal -- blur borra texto atrás de painel numa projeção.
+
+2. **JS (`resources/js/alto-contraste.js`, novo módulo)** -- liga/
+   desliga a classe `.alto-contraste` no `<html>`, grava/lê do
+   `localStorage`, e dispara um `CustomEvent('alto-contraste-mudou')`
+   no `window` (ver item 3). Exportado e pendurado em `window` (mesmo
+   padrão já usado pra `copiarParaClipboard`/`fichaLayoutEditor` em
+   `resources/js/app.js`) porque o Alpine inline nas blades roda no
+   escopo global, não no escopo de módulo ES. Um `<script>` comum (não
+   `type="module"`, sem `defer`) bem no topo do `<head>` de
+   `components/layouts/app.blade.php`, ANTES do `@vite`, lê o
+   `localStorage` e já aplica a classe antes do primeiro paint -- sem
+   isso, cada navegação (este app não usa `wire:navigate`, é
+   recarregamento de página normal a cada link) mostraria 1 frame no
+   tema normal antes de trocar pro alto contraste, um "flash" feio.
+
+3. **A grade da mesa virtual/LayoutEditor/EstruturaEditor é o ÚNICO
+   pedaço que o CSS do item 1 não alcança** -- a cor/opacidade da linha
+   vem de um SVG (hexagonal) ou `linear-gradient` (quadrado)
+   *bakeados num `background-image` inline*, calculados em JS
+   (`hexSvgDataUri()`/`estiloGradeOverlay()`/`estiloFundo()`, um trio
+   quase idêntico repetido nos 3 arquivos, mesmo padrão já usado pro
+   `ajustarZoom()` da entrada anterior deste documento). `[class*=...]`
+   não enxerga dentro de um atributo `style` calculado por Alpine.
+   Solução: as 3 funções agora leem `this.altoContraste` (uma
+   propriedade NOVA, reativa, no x-data de cada arquivo) e desenham a
+   linha bem mais grossa (1.5px -> 2.5px) e 100% opaca (0.4/0.12 -> 1)
+   em vez da cor fraca de sempre, com cache do SVG por VARIANTE (um
+   `_hexSvgCacheAC` ao lado do `_hexSvgCache` de sempre -- sem isso, a
+   primeira variante gerada ficava presa no cache pro resto da sessão,
+   já que o modo pode ligar/desligar em runtime sem recarregar a
+   página). O x-init de cada arquivo lê o estado inicial direto de
+   `document.documentElement.classList` (igual ao `<script>` do item 2,
+   já está certo antes do Alpine montar) e escuta
+   `@alto-contraste-mudou.window` pra se manter em dia se o botão for
+   clicado com a página JÁ aberta -- precisa disso porque o botão vive
+   num componente Alpine DIFERENTE (a sidebar), fora da árvore de
+   x-data do board/editor; mudar uma classe do DOM por fora não avisa
+   o Alpine de nada sozinho, e um `:style` só recalcula quando alguma
+   propriedade REATIVA muda. `altoContraste: false` como valor
+   LITERAL fixo no texto do x-data (nunca lendo de `$mesa`/Model
+   nenhum) -- continua respeitando a regra grande da entrada de
+   2026-10-29/30 deste documento sobre nunca deixar um valor que MUDA
+   via ação do Livewire aparecer no texto do x-data/x-init da raiz.
+
+**Verificação:** `php artisan test` -- 591 passando. `npm run build`
+limpo. Playwright: painel do mestre em modo normal vs alto contraste
+(fundo preto sólido, bordas cheias, texto no claro, brasas/ruído
+sumidos, botão "CONTRASTE: LIGADO" refletindo o estado), toggle
+sobrevive a F5 (lido do `localStorage` antes do paint, sem flash),
+mesa virtual com grid quadrado E hexagonal confirmando a linha
+passando de quase invisível pra bem grossa e 100% opaca ao clicar o
+botão (inclusive com a página da mesa JÁ aberta -- testa exatamente o
+caminho do `CustomEvent`), zero erros novos no console (só o
+WebSocket do Reverb, que não roda no ambiente de teste temporário,
+nada relacionado a esta mudança). Dados de teste (mestre/campanha/
+sessão/mesa descartáveis) criados e removidos via tinker, como de
+costume.
+
+---
+
+## 2026-11-04 -- Alto contraste estendido pras telas de ANTES do login
+
+**Problema:** usuário perguntou se o alto contraste da entrada anterior
+cobria TODAS as telas. Resposta era não -- só cobria o app autenticado
+(tudo que usa `components/layouts/app.blade.php` + Tailwind). Achado
+no processo: `welcome.blade.php` (página inicial), `visaoescolher.
+blade.php` ("Escolha seu Caminho", aparece logo após logar) e as 4
+telas de `auth/` (login, cadastro, esqueci senha, nova senha) são
+páginas `<html>` TOTALMENTE avulsas -- cada uma com o próprio `<style>`
+inline, sem Tailwind, sem `@vite` nenhum, sem nada em comum com
+`app.css`/`components/layouts/app.blade.php`. `[class*="..."]` (a
+técnica da entrada anterior) não serve aqui -- essas páginas não têm
+classe Tailwind nenhuma pra casar.
+
+**Correção:** 2 parciais novos, incluídos nas 6 telas (usuário pediu
+cobertura completa: inicial, login, cadastro, esqueci senha -- e por
+tabela recuperar-senha/nova-senha, mesmo fluxo de "esqueci senha" só
+que o passo 2 -- e escolha de caminho):
+
+- `partials/alto-contraste-estilo.blade.php` -- `<script>` de pré-paint
+  (mesmo mecanismo da entrada anterior, lê `localStorage` antes do
+  primeiro paint) + um `<style>` com os overrides, só que dessa vez
+  listando as classes DIRETO (`.card`, `.btn`, `.links`, `.sparks`,
+  `.steps`, `.role-label` etc) em vez de `[class*=...]` -- aqui o
+  vocabulário de classes é pequeno, fixo e escrito à mão (as 6 telas
+  foram claramente copiadas umas das outras, repetem quase as mesmas
+  classes com pequenas variações -- `.sparks`/`.spark` em 4 delas,
+  `.brasas`/`.brasa` só em `welcome.blade.php`, que usa nome diferente
+  pro mesmo efeito), então dá pra listar direto sem susto. Uma classe
+  que não existe numa tela específica simplesmente não casa com nada,
+  por isso o MESMO parcial serve pras 6 sem precisar de variação por
+  arquivo. Incluído logo depois de `<meta charset="UTF-8">`, antes de
+  qualquer outra coisa no `<head>`.
+- `partials/alto-contraste-botao.blade.php` -- o botão em si (essas
+  páginas não têm sidebar nenhuma pra encaixar um botão como a entrada
+  anterior fez) -- posição fixa no canto superior direito, JS puro
+  (sem Alpine, sem `window.alternarAltoContraste()` -- essas páginas
+  não carregam `app.js`, de propósito standalone, sem dependência do
+  pipeline do Vite). Mesma CHAVE de `localStorage` (`altoContraste`) e
+  mesma classe (`.alto-contraste` no `<html>`) do app autenticado --
+  ligar aqui ou lá dentro do app conta como a MESMA preferência (mesmo
+  navegador, mesma origem), então o estado atravessa o login inteiro
+  sem precisar ligar de novo em cada etapa. Incluído logo depois de
+  `<body>`.
+
+Ficaram de fora, de propósito: `layouts/guest.blade.php` (usado só por
+`auth/confirm-password.blade.php` e `auth/verify-email.blade.php`) --
+essas duas telas são sobra do scaffolding padrão do Breeze, em inglês,
+com classes Tailwind soltas (`text-gray-600 dark:text-gray-400`) que
+nem chegam a ser processadas (o bundle carregado ali é `rpg.css`, CSS
+escrito à mão, não Tailwind) -- já nasceram quebradas/fora do tema,
+não fazem parte de nenhum fluxo normal de apresentação (só aparecem em
+reautenticação sensível ou confirmação de e-mail), e não foram citadas
+no pedido do usuário.
+
+**Verificação:** `php artisan test` -- 591 passando (nenhuma mudança
+em PHP, só Blade/CSS/JS novo). Playwright nas 6 telas (inicial, login,
+cadastro, esqueci-senha, nova-senha, escolha-de-caminho): botão
+aparece, clique liga (fundo preto sólido, bordas/texto cheios,
+partículas e ruído somem, ícone dos cards de papel com anel de cor
+visível em vez de quase invisível) e desliga de volta, zero erros novos
+no console nas 6. `php artisan view:clear` rodado antes pra garantir
+que o Blade recompilou os `@include` novos.

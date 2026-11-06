@@ -60,6 +60,33 @@
         <div class="mt-1 font-heading text-[.58rem] uppercase tracking-[.25em] text-accent/70">
             {{ $icones[$role] ?? '⚔' }} {{ $labels[$role] ?? 'Painel' }}
         </div>
+
+        {{--
+            Liga/desliga o modo alto contraste (ver resources/css/app.css e
+            resources/js/alto-contraste.js) -- pensado pra apresentação em
+            projetor, onde borda/texto em opacidade baixa (padrão do tema)
+            costuma sumir de vez. x-data local só pro ESTADO VISUAL do botão
+            (ícone/texto preenchido quando ligado); a classe de verdade quem
+            aplica é window.alternarAltoContraste(), e o <script> no <head>
+            de layouts/app.blade.php garante que já carrega ligado se a
+            última escolha foi "ligado" (lido direto do localStorage, sem
+            esperar o Alpine montar esse x-data aqui).
+        --}}
+        <div x-data="{ hc: window.altoContrasteAtivo() }" class="mt-3">
+            <button
+                type="button"
+                @click="hc = window.alternarAltoContraste()"
+                title="Alto contraste (pra apresentar em projetor)"
+                class="flex w-full items-center gap-1.5 rounded border px-2 py-1 font-heading text-[.62rem] uppercase tracking-wider transition-colors"
+                :class="hc ? 'border-accent bg-accent/25 text-accent' : 'border-accent/25 text-accent/50 hover:border-accent/50 hover:text-accent/80'"
+            >
+                <svg class="h-3.5 w-3.5 flex-shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <circle cx="8" cy="8" r="6"/>
+                    <path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" stroke="none"/>
+                </svg>
+                <span x-text="hc ? 'Contraste: ligado' : 'Alto contraste'"></span>
+            </button>
+        </div>
     </div>
 
     {{--

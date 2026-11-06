@@ -97,6 +97,19 @@
         fundoOffsetXSalva: 0,
         fundoOffsetYSalva: 0,
 
+        // Espelha a classe .alto-contraste do <html> (ver resources/css/
+        // app.css e resources/js/alto-contraste.js) numa propriedade
+        // reativa do Alpine. Precisa disso -- e não só ler
+        // document.documentElement.classList direto dentro de
+        // hexSvgDataUri()/estiloGradeOverlay() -- porque o botão que liga/
+        // desliga fica num componente Alpine DIFERENTE (sidebar), fora
+        // dessa árvore de x-data; mudar uma classe do DOM por fora não
+        // avisa esse Alpine de nada, e o :style da grade só recalcula
+        // quando ALGUMA propriedade reativa muda. O listener no x-init
+        // abaixo é o que faz a ponte quando o botão é clicado com essa
+        // página já aberta.
+        altoContraste: false,
+
         // lido de um data-attribute num elemento FILHO (nunca do texto
         // deste x-data -- ver comentário acima), uma vez só, em x-init.
         carregarConfigFundoInicial() {
@@ -1481,22 +1494,34 @@
         },
 
         hexSvgDataUri() {
-            if (this._hexSvgCache) return this._hexSvgCache;
+            // Alto contraste (ver resources/css/app.css) precisa de um SVG
+            // DIFERENTE -- linha bem mais grossa e 100% opaca em vez de
+            // 40%, senão a grade continuaria some de vista em cima de uma
+            // imagem de mapa clara, justamente o cenário mais comum numa
+            // apresentação em projetor. Cacheia por VARIANTE (normal vs
+            // alto contraste), não só uma vez -- o modo pode ser ligado/
+            // desligado em runtime (botão na sidebar) sem recarregar a
+            // página, e o cache antigo não pode vazar pra variante errada.
+            const altoContraste = this.altoContraste;
+            if (this._hexSvgCache && this._hexSvgCacheAC === altoContraste) return this._hexSvgCache;
 
             // aspas simples de propósito -- este código inteiro vive dentro
             // de um atributo x-data delimitado por aspas DUPLAS; uma aspa
             // dupla aqui (mesmo escapada com \, que o HTML não entende)
             // fecharia o atributo no meio e quebraria a página inteira.
-            const cor = '#c9a84c';
+            const cor = altoContraste ? '#fff3c4' : '#c9a84c';
+            const espessura = altoContraste ? '2.5' : '1.5';
+            const opacidade = altoContraste ? '1' : '0.4';
             const svg = '<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'64\' height=\'110.851\' viewBox=\'0 0 64 110.851\'>'
-                + `<polygon points='32,0 64,18.475 64,55.425 32,73.901 0,55.425 0,18.475' fill='none' stroke='${cor}' stroke-width='1.5' stroke-opacity='0.4'/>`
-                + `<polygon points='0,55.425 32,73.901 32,110.851 0,129.326 -32,110.851 -32,73.901' fill='none' stroke='${cor}' stroke-width='1.5' stroke-opacity='0.4'/>`
-                + `<polygon points='64,55.425 96,73.901 96,110.851 64,129.326 32,110.851 32,73.901' fill='none' stroke='${cor}' stroke-width='1.5' stroke-opacity='0.4'/>`
-                + `<polygon points='0,-55.425 32,-36.95 32,0 0,18.475 -32,0 -32,-36.95' fill='none' stroke='${cor}' stroke-width='1.5' stroke-opacity='0.4'/>`
-                + `<polygon points='64,-55.425 96,-36.95 96,0 64,18.475 32,0 32,-36.95' fill='none' stroke='${cor}' stroke-width='1.5' stroke-opacity='0.4'/>`
+                + `<polygon points='32,0 64,18.475 64,55.425 32,73.901 0,55.425 0,18.475' fill='none' stroke='${cor}' stroke-width='${espessura}' stroke-opacity='${opacidade}'/>`
+                + `<polygon points='0,55.425 32,73.901 32,110.851 0,129.326 -32,110.851 -32,73.901' fill='none' stroke='${cor}' stroke-width='${espessura}' stroke-opacity='${opacidade}'/>`
+                + `<polygon points='64,55.425 96,73.901 96,110.851 64,129.326 32,110.851 32,73.901' fill='none' stroke='${cor}' stroke-width='${espessura}' stroke-opacity='${opacidade}'/>`
+                + `<polygon points='0,-55.425 32,-36.95 32,0 0,18.475 -32,0 -32,-36.95' fill='none' stroke='${cor}' stroke-width='${espessura}' stroke-opacity='${opacidade}'/>`
+                + `<polygon points='64,-55.425 96,-36.95 96,0 64,18.475 32,0 32,-36.95' fill='none' stroke='${cor}' stroke-width='${espessura}' stroke-opacity='${opacidade}'/>`
                 + '</svg>';
 
             this._hexSvgCache = 'data:image/svg+xml,' + encodeURIComponent(svg);
+            this._hexSvgCacheAC = altoContraste;
 
             return this._hexSvgCache;
         },
@@ -1531,9 +1556,12 @@
             const posicoes = [];
 
             if (gridTipo === 'quadrado') {
+                const corLinha = this.altoContraste
+                    ? 'rgba(255,243,196,.95)'
+                    : 'rgba(201,168,76,.12)';
                 camadas.push(
-                    'linear-gradient(rgba(201,168,76,.12) 1px, transparent 1px)',
-                    'linear-gradient(90deg, rgba(201,168,76,.12) 1px, transparent 1px)'
+                    `linear-gradient(${corLinha} 1px, transparent 1px)`,
+                    `linear-gradient(90deg, ${corLinha} 1px, transparent 1px)`
                 );
                 tamanhos.push(`${escala}px ${escala}px`, `${escala}px ${escala}px`);
                 posicoes.push(
@@ -1745,7 +1773,8 @@
             this.ajustandoFundo = false;
         },
     }"
-    x-init="$nextTick(() => { atualizarTamanhoViewport(); iniciarObservadorViewport(); carregarConfigFundoInicial(); })"
+    x-init="altoContraste = document.documentElement.classList.contains('alto-contraste'); $nextTick(() => { atualizarTamanhoViewport(); iniciarObservadorViewport(); carregarConfigFundoInicial(); })"
+    @alto-contraste-mudou.window="altoContraste = $event.detail.ativo"
     @mousemove.window="mover($event)"
     @mouseup.window="soltar('{{ $mesa->grid_tipo }}')"
     @touchmove.window="mover($event)"

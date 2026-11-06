@@ -7,7 +7,7 @@
     só que declarativo e sem manipular o DOM na mão.
 --}}
 <div
-    class="pointer-events-none fixed inset-0 z-[1] overflow-hidden"
+    class="brasas-overlay pointer-events-none fixed inset-0 z-[1] overflow-hidden"
     x-data="{
         sparks: Array.from({ length: {{ (int) $count }} }, () => ({
             left:  Math.random() * 100,

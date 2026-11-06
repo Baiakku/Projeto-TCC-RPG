@@ -24,6 +24,13 @@
         viewportW: 600,
         viewportH: 600,
 
+        // Espelha a classe .alto-contraste do <html> numa propriedade
+        // reativa do Alpine -- ver o mesmo comentário, bem mais longo, em
+        // mesa-virtual-board.blade.php (é de lá que esse bloco inteiro
+        // veio). Precisa disso porque o botão que liga/desliga fica na
+        // sidebar, um componente Alpine diferente deste.
+        altoContraste: false,
+
         arrastandoCamera: false,
         panInicio: { x: 0, y: 0, camX: 0, camY: 0 },
 
@@ -333,18 +340,27 @@
         },
 
         hexSvgDataUri() {
-            if (this._hexSvgCache) return this._hexSvgCache;
+            // Alto contraste (ver resources/css/app.css) precisa de um SVG
+            // DIFERENTE -- linha mais grossa e 100% opaca em vez de 40%.
+            // Cacheia por variante (normal vs alto contraste), não só uma
+            // vez, porque o modo liga/desliga em runtime sem recarregar a
+            // página (ver resources/js/alto-contraste.js).
+            const altoContraste = this.altoContraste;
+            if (this._hexSvgCache && this._hexSvgCacheAC === altoContraste) return this._hexSvgCache;
 
-            const cor = '#c9a84c';
+            const cor = altoContraste ? '#fff3c4' : '#c9a84c';
+            const espessura = altoContraste ? '2.5' : '1.5';
+            const opacidade = altoContraste ? '1' : '0.4';
             const svg = '<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'64\' height=\'110.851\' viewBox=\'0 0 64 110.851\'>'
-                + `<polygon points='32,0 64,18.475 64,55.425 32,73.901 0,55.425 0,18.475' fill='none' stroke='${cor}' stroke-width='1.5' stroke-opacity='0.4'/>`
-                + `<polygon points='0,55.425 32,73.901 32,110.851 0,129.326 -32,110.851 -32,73.901' fill='none' stroke='${cor}' stroke-width='1.5' stroke-opacity='0.4'/>`
-                + `<polygon points='64,55.425 96,73.901 96,110.851 64,129.326 32,110.851 32,73.901' fill='none' stroke='${cor}' stroke-width='1.5' stroke-opacity='0.4'/>`
-                + `<polygon points='0,-55.425 32,-36.95 32,0 0,18.475 -32,0 -32,-36.95' fill='none' stroke='${cor}' stroke-width='1.5' stroke-opacity='0.4'/>`
-                + `<polygon points='64,-55.425 96,-36.95 96,0 64,18.475 32,0 32,-36.95' fill='none' stroke='${cor}' stroke-width='1.5' stroke-opacity='0.4'/>`
+                + `<polygon points='32,0 64,18.475 64,55.425 32,73.901 0,55.425 0,18.475' fill='none' stroke='${cor}' stroke-width='${espessura}' stroke-opacity='${opacidade}'/>`
+                + `<polygon points='0,55.425 32,73.901 32,110.851 0,129.326 -32,110.851 -32,73.901' fill='none' stroke='${cor}' stroke-width='${espessura}' stroke-opacity='${opacidade}'/>`
+                + `<polygon points='64,55.425 96,73.901 96,110.851 64,129.326 32,110.851 32,73.901' fill='none' stroke='${cor}' stroke-width='${espessura}' stroke-opacity='${opacidade}'/>`
+                + `<polygon points='0,-55.425 32,-36.95 32,0 0,18.475 -32,0 -32,-36.95' fill='none' stroke='${cor}' stroke-width='${espessura}' stroke-opacity='${opacidade}'/>`
+                + `<polygon points='64,-55.425 96,-36.95 96,0 64,18.475 32,0 32,-36.95' fill='none' stroke='${cor}' stroke-width='${espessura}' stroke-opacity='${opacidade}'/>`
                 + '</svg>';
 
             this._hexSvgCache = 'data:image/svg+xml,' + encodeURIComponent(svg);
+            this._hexSvgCacheAC = altoContraste;
 
             return this._hexSvgCache;
         },
@@ -366,9 +382,12 @@
             const posicoes = [];
 
             if (gridTipo === 'quadrado') {
+                const corLinha = this.altoContraste
+                    ? 'rgba(255,243,196,.95)'
+                    : 'rgba(201,168,76,.12)';
                 camadas.push(
-                    'linear-gradient(rgba(201,168,76,.12) 1px, transparent 1px)',
-                    'linear-gradient(90deg, rgba(201,168,76,.12) 1px, transparent 1px)'
+                    `linear-gradient(${corLinha} 1px, transparent 1px)`,
+                    `linear-gradient(90deg, ${corLinha} 1px, transparent 1px)`
                 );
                 tamanhos.push(`${escala}px ${escala}px`, `${escala}px ${escala}px`);
                 posicoes.push(`${offsetX}px ${offsetY}px`, `${offsetX}px ${offsetY}px`);
@@ -519,7 +538,8 @@
             this.ajustandoFundo = false;
         },
     }"
-    x-init="$nextTick(() => { atualizarTamanhoViewport(); carregarConfigFundoInicial(); })"
+    x-init="altoContraste = document.documentElement.classList.contains('alto-contraste'); $nextTick(() => { atualizarTamanhoViewport(); carregarConfigFundoInicial(); })"
+    @alto-contraste-mudou.window="altoContraste = $event.detail.ativo"
     @mousemove.window="mover($event)"
     @mouseup.window="soltar()"
     @touchmove.window="mover($event)"
