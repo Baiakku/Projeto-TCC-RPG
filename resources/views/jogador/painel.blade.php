@@ -16,8 +16,7 @@
             </h1>
             <p class="mt-1 italic text-parchment/40">Qual herói você é hoje?</p>
         </div>
-        {{-- Ficha ainda não tem create() -- placeholder por enquanto --}}
-        <x-btn-primary href="#">+ Novo Personagem</x-btn-primary>
+        <x-btn-primary href="{{ route('jogador.personagens.create') }}">+ Novo Personagem</x-btn-primary>
     </div>
 
     {{-- stats --}}
@@ -66,7 +65,7 @@
             </a>
         @endforeach
 
-        <a href="#"
+        <a href="{{ route('jogador.personagens.create') }}"
            class="flex min-h-[170px] flex-col items-center justify-center gap-2 rounded border border-dashed border-accent/20 text-accent/30 no-underline transition-colors hover:border-accent/40 hover:text-accent/50">
             <span class="text-3xl leading-none">+</span>
             <span class="font-heading text-[.75rem] uppercase tracking-wider">Criar Personagem</span>
