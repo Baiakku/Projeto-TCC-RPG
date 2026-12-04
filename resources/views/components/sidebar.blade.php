@@ -23,8 +23,17 @@
     Tailwind (regra do mobile-first: variantes com prefixo de breakpoint são colocadas
     no fim da folha de estilo de propósito, exatamente para poderem sobrescrever a
     classe "solta" sem precisar de !important).
+
+    x-cloak: sem isso, no mobile o <aside> pinta visível (sem NENHUM translate ainda
+    aplicado, já que ":class" só existe depois do Alpine montar) e só depois de montado
+    é que ganha "-translate-x-full" -- com a transition-transform de 300ms, isso
+    aparece pro usuário como a sidebar "aparecendo e se escondendo" sozinha a cada
+    carregamento de página. x-cloak + a regra global [x-cloak] (resources/css/app.css)
+    mantém o elemento com display:none até o Alpine terminar de montar e já aplicar o
+    :class certo, então o primeiro frame visível já nasce na posição correta.
 --}}
 <aside
+    x-cloak
     class="fixed inset-y-0 left-0 z-40 flex h-screen w-[240px] flex-shrink-0 flex-col
            border-r border-accent/20 bg-ink/95 py-7 backdrop-blur-md
            transition-transform duration-300 ease-out
