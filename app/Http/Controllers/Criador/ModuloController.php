@@ -45,16 +45,13 @@ class ModuloController extends Controller
             'nome.max'      => 'O nome não pode ultrapassar 80 caracteres.',
         ]);
 
-        // módulo ficha novo nasce embaixo dos que já existem no Layout da
-        // Ficha (não em y=0, que sobreporia o que já está lá) -- mesmo
-        // raciocínio de Campo::proximaPosicaoLivre() pra campo novo.
-        $layoutY = 0;
-        if ($validated['papel'] === Modulo::PAPEL_FICHA) {
-            $layoutY = (int) ($sistema->modulos()
-                ->where('papel', Modulo::PAPEL_FICHA)
-                ->selectRaw('MAX(layout_y + layout_altura) as m')
-                ->value('m') ?? 0);
-        }
+        // módulo novo nasce embaixo de TODOS os que já existem no grid da
+        // ficha (ficha e catálogo compartilham o mesmo grid, não em y=0,
+        // que sobreporia o que já está lá) -- mesmo raciocínio de
+        // Campo::proximaPosicaoLivre() pra campo novo.
+        $layoutY = (int) ($sistema->modulos()
+            ->selectRaw('MAX(layout_y + layout_altura) as m')
+            ->value('m') ?? 0);
 
         $modulo = $sistema->modulos()->create([
             'nome'  => $validated['nome'],
