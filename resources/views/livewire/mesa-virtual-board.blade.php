@@ -2791,21 +2791,34 @@
             div opaco da névoa (bg-black) cobre tudo que estiver embaixo
             dele, parede incluída.
         --}}
-        {{-- {{ }} (escapado) de propósito -- json_encode() gera aspas duplas
-             literais, que quebrariam o atributo x-for="..." (também
-             delimitado por aspas duplas). Array associativo (não mais
-             posicional) desde que parede ganhou ehPorta/aberta/ehJanela --
-             ver MesaVirtualBoard::render(). --}}
-        <template x-for="parede in {{ json_encode($paredesJson) }}" :key="'parede-' + parede.id">
-            <div :style="estiloParede(parede.x1, parede.y1, parede.x2, parede.y2)"
-                class="pointer-events-none absolute z-[3] origin-left rounded-full"
-                :class="parede.ehJanela
-                    ? 'border-2 border-dashed border-lore bg-lore/30'
-                    : (!parede.ehPorta
-                        ? 'bg-gold'
-                        : (parede.aberta ? 'border-2 border-dashed border-ember bg-transparent' : 'bg-ember'))"
+        {{-- @foreach do BLADE, não x-for do Alpine -- mesmo motivo (e
+             mesmo bug) já documentado nos desenhos mais abaixo: um x-for
+             sobre uma lista que muda de tamanho (parede criada/removida)
+             fazia o Livewire remontar os clones do Alpine, que perdiam o
+             escopo ("parede is not defined" no console) e deixavam o
+             <template x-if="parede.ehPorta"> do botão de porta preso no
+             branch errado -- bug real: depois de criar algumas paredes
+             comuns, TODA parede ganhava um botão "Abrir" (e eles se
+             multiplicavam a cada parede nova). Blade manda o HTML certo
+             pronto a cada render, com wire:key estável por parede. --}}
+        @foreach ($paredesJson as $parede)
+            {{-- 'aberta' no wire:key: abrir/fechar a porta muda o class
+                 mas não o :style -- com a mesma key o Livewire só
+                 sincronizaria os atributos e apagaria o style posto pelo
+                 Alpine (mesmo bug que fazia os tokens sumirem, ver o
+                 <span hidden x-init> antes do loop dos tokens). Key nova
+                 = nó novo, :style avaliado do zero. --}}
+            <div wire:key="parede-{{ $parede['id'] }}-{{ $parede['aberta'] ? 'a' : 'f' }}"
+                :style="estiloParede({{ $parede['x1'] }}, {{ $parede['y1'] }}, {{ $parede['x2'] }}, {{ $parede['y2'] }})"
+                @class([
+                    'pointer-events-none absolute z-[3] origin-left rounded-full',
+                    'border-2 border-dashed border-lore bg-lore/30' => $parede['ehJanela'],
+                    'bg-gold' => ! $parede['ehJanela'] && ! $parede['ehPorta'],
+                    'border-2 border-dashed border-ember bg-transparent' => ! $parede['ehJanela'] && $parede['ehPorta'] && $parede['aberta'],
+                    'bg-ember' => ! $parede['ehJanela'] && $parede['ehPorta'] && ! $parede['aberta'],
+                ])
             ></div>
-        </template>
+        @endforeach
 
         {{--
             Prévia fantasma da estrutura armada, seguindo o cursor
@@ -2843,23 +2856,25 @@
             tolerância já aceito em moverToken() (autorização real só no
             back-end, sem pré-checagem client-side).
         --}}
-        <template x-for="parede in {{ json_encode($paredesJson) }}" :key="'porta-' + parede.id">
-            <template x-if="parede.ehPorta">
+        @foreach ($paredesJson as $parede)
+            @if ($parede['ehPorta'])
                 {{-- translate-y-3 extra (além do -translate-y-1/2 de
                      centralizar) -- desloca pra baixo do marcador
                      circular de excluir parede (h-5 w-5, mesmo ponto
                      central), que só aparece quando o painel Paredes
                      está aberto; sem esse deslocamento os dois ficam
                      exatamente sobrepostos e ilegíveis. --}}
-                <button type="button"
-                    :style="estiloPontoParede(parede.x1, parede.y1, parede.x2, parede.y2)"
-                    @click="$wire.alternarPorta(parede.id)"
-                    class="absolute z-[4] -translate-x-1/2 -translate-y-1/2 translate-y-3 whitespace-nowrap rounded border px-1.5 py-0.5 font-heading text-[.6rem] uppercase tracking-wider transition-colors"
-                    :class="parede.aberta ? 'border-ember/60 bg-ink text-ember hover:bg-ember/20' : 'border-emerald-600/50 bg-ink text-emerald-400 hover:bg-emerald-600/10'"
-                    x-text="parede.aberta ? 'Fechar' : 'Abrir'"
-                ></button>
-            </template>
-        </template>
+                <button type="button" wire:key="porta-{{ $parede['id'] }}-{{ $parede['aberta'] ? 'a' : 'f' }}"
+                    :style="estiloPontoParede({{ $parede['x1'] }}, {{ $parede['y1'] }}, {{ $parede['x2'] }}, {{ $parede['y2'] }})"
+                    wire:click="alternarPorta({{ $parede['id'] }})"
+                    @class([
+                        'absolute z-[4] -translate-x-1/2 -translate-y-1/2 translate-y-3 whitespace-nowrap rounded border px-1.5 py-0.5 font-heading text-[.6rem] uppercase tracking-wider transition-colors',
+                        'border-ember/60 bg-ink text-ember hover:bg-ember/20' => $parede['aberta'],
+                        'border-emerald-600/50 bg-ink text-emerald-400 hover:bg-emerald-600/10' => ! $parede['aberta'],
+                    ])
+                >{{ $parede['aberta'] ? 'Fechar' : 'Abrir' }}</button>
+            @endif
+        @endforeach
 
         @if ($papel === 'mestre' && $editandoParedes)
             {{--
@@ -2873,15 +2888,15 @@
                 Livewire toda vez que muda, um @if aqui já é reativo o
                 bastante, sem depender do x-show pra isso.
             --}}
-            <template x-for="parede in {{ json_encode($paredesJson) }}" :key="'parede-del-' + parede.id">
-                <button type="button"
-                    :style="estiloPontoParede(parede.x1, parede.y1, parede.x2, parede.y2)"
-                    @click="$wire.removerParede(parede.id)"
+            @foreach ($paredesJson as $parede)
+                <button type="button" wire:key="parede-del-{{ $parede['id'] }}"
+                    :style="estiloPontoParede({{ $parede['x1'] }}, {{ $parede['y1'] }}, {{ $parede['x2'] }}, {{ $parede['y2'] }})"
+                    wire:click="removerParede({{ $parede['id'] }})"
                     class="absolute z-[4] flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-ember/60 bg-ink text-ember transition-colors hover:bg-ember/20"
                 >
                     <svg class="h-2.5 w-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 2l8 8M10 2l-8 8"/></svg>
                 </button>
-            </template>
+            @endforeach
 
             {{-- prévia da parede sendo desenhada agora (só o mestre vê) --
                  muda de cor conforme $wire.desenhandoComoPorta/
