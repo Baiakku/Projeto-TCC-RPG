@@ -252,6 +252,11 @@
         // arrastão, mesmo que o cursor passe por cima dele várias vezes
         // antes do servidor confirmar a remoção.
         desenhoDesenhosSnapshot: [],
+        // desenhos já salvos/transmitidos, pro destaque de 'atingido' de
+        // cada token (tokenDestacado()) -- preenchido por UM elemento
+        // oculto logo antes do loop dos tokens (ver lá o porquê de não
+        // injetar o literal direto no :class de cada token).
+        desenhosAtivos: [],
 
         iniciarArraste(id, event, tamanho, worldX, worldY) {
             event.preventDefault();
@@ -2890,6 +2895,21 @@
             ></div>
         @endif
 
+        {{--
+            Lista de desenhos pro destaque de "atingido" dos tokens -- num
+            elemento SÓ, em vez de injetar o literal no :class de cada
+            token (era assim antes). Bug real: criar uma linha/cone/círculo
+            mudava o texto do :class de todo token; no morph o Livewire
+            sincronizava os atributos do token com o HTML do servidor, que
+            não tem `style` (quem põe é o :style do Alpine) -- apagava a
+            posição/tamanho e o Alpine só reaplicava o :class (que mudou),
+            não o :style (que não mudou). Todo token colapsava num canto
+            da mesa ("os tokens somem"). Aqui o texto do x-init muda, o
+            Alpine reexecuta e desenhosAtivos atualiza reativamente, sem
+            o Livewire tocar em nenhum atributo dos tokens.
+        --}}
+        <span hidden x-init="desenhosAtivos = {{ json_encode($desenhosJson) }}"></span>
+
         @forelse ($tokens as $token)
             @php
                 $tokenCelulaFog = ((int) floor($token->pos_x)) . '_' . ((int) floor($token->pos_y));
@@ -2908,12 +2928,13 @@
                     {{--
                         Destaque de "atingido pela régua" -- combina o
                         desenho EM ANDAMENTO (local, antes de salvar) com os
-                        já persistidos/transmitidos (desenhosJson, mesmo
-                        truque de injetar o literal Blade como argumento de
-                        chamada que paredesJson já usa). :class SOMA em cima
-                        do class= estático abaixo, não substitui.
+                        já persistidos/transmitidos (desenhosAtivos, ver o
+                        <span hidden x-init> antes deste @forelse -- NÃO
+                        injetar o literal de desenhos aqui, apaga a posição
+                        do token no morph). :class SOMA em cima do class=
+                        estático abaixo, não substitui.
                     --}}
-                    :class="tokenDestacado({{ $token->id }}, {{ $token->pos_x }}, {{ $token->pos_y }}, {{ $token->tamanho }}, {{ json_encode($desenhosJson) }}) ? 'ring-4 ring-ember ring-offset-2 ring-offset-ink' : ''"
+                    :class="tokenDestacado({{ $token->id }}, {{ $token->pos_x }}, {{ $token->pos_y }}, {{ $token->tamanho }}, desenhosAtivos) ? 'ring-4 ring-ember ring-offset-2 ring-offset-ink' : ''"
                     @if ($papel === 'mestre' || $token->controlado_por_jogador_id === auth()->user()->jogador?->id)
                         @mousedown.stop="iniciarArraste({{ $token->id }}, $event, {{ $token->tamanho }}, {{ $token->pos_x }}, {{ $token->pos_y }})"
                         @touchstart.stop="iniciarArraste({{ $token->id }}, $event, {{ $token->tamanho }}, {{ $token->pos_x }}, {{ $token->pos_y }})"
