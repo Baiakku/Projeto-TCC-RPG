@@ -14,6 +14,22 @@ import 'gridstack/dist/gridstack.min.css';
 // este x-data do zero com o HTML mais recente do servidor. Mais simples e
 // mais robusto do que tentar sincronizar manualmente add/remove/resize via
 // eventos -- o servidor sempre acaba sendo a fonte da verdade de novo.
+// save() OMITE x/y/w/h quando o valor bate com o default (x=0, y=0, w=1,
+// h=1) -- ex: todo campo com 1 linha de altura simplesmente não tem a
+// chave "h" no retorno. Sem o "?? " aqui, um campo assim vira {id, w} só,
+// e o isset() do lado do servidor (salvarLayout()) descartava a linha
+// inteira -- bug real, achado testando um arrasto de verdade num browser.
+// Compartilhado com layout-modulos-editor.js.
+export function posicoesDoGrid(grid) {
+    return grid.save(false).map((item) => ({
+        id: parseInt(item.id, 10),
+        x: item.x ?? 0,
+        y: item.y ?? 0,
+        w: item.w ?? 1,
+        h: item.h ?? 1,
+    }));
+}
+
 export function fichaLayoutEditor() {
     return {
         grid: null,
@@ -36,26 +52,13 @@ export function fichaLayoutEditor() {
             }, this.$el.querySelector('.grid-stack'));
 
             // dispara em dragstop/resizestop (não a cada pixel movido) --
-            // manda a posição de TODOS os campos de uma vez, é o que
-            // grid.save() já devolve pronto.
+            // manda a posição de TODOS os campos de uma vez. ATENÇÃO: só
+            // vale quando este grid NÃO está aninhado -- no Layout da
+            // Ficha ele fica dentro do grid de módulos, e aí o GridStack
+            // manda o evento pro grid externo (quem salva nesse caso é
+            // layout-modulos-editor.js).
             this.grid.on('change', () => {
-                // save() OMITE x/y/w/h quando o valor bate com o default
-                // (x=0, y=0, w=1, h=1) -- ex: todo campo com 1 linha de
-                // altura simplesmente não tem a chave "h" no retorno. Sem
-                // o "?? " aqui, um campo assim vira {id, w} só, e o
-                // isset() do lado do servidor (salvarLayout()) descartava
-                // a linha inteira -- bug real, achado testando um arrasto
-                // de verdade num browser (nenhum campo tinha altura ≠ 1
-                // ainda, então TODOS os itens perdiam o "h").
-                const posicoes = this.grid.save(false).map((item) => ({
-                    id: parseInt(item.id, 10),
-                    x: item.x ?? 0,
-                    y: item.y ?? 0,
-                    w: item.w ?? 1,
-                    h: item.h ?? 1,
-                }));
-
-                this.$wire.call('salvarLayout', posicoes);
+                this.$wire.call('salvarLayout', posicoesDoGrid(this.grid));
             });
 
             // o wrapper inteiro é substituído (não só atualizado) toda vez

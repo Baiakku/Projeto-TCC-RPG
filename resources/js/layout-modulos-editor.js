@@ -1,4 +1,5 @@
 import { GridStack } from 'gridstack';
+import { posicoesDoGrid } from './ficha-layout-editor';
 
 // Igual resources/js/ficha-layout-editor.js, um nível acima: aqui é o grid
 // dos MÓDULOS entre si (ex: "Perícias" do lado de "Atributos"), não dos
@@ -31,16 +32,30 @@ export function layoutModulosEditor() {
             // frágil a qualquer mudança de marcação futura.
             }, this.$el.querySelector('.grid-stack.layout-modulos-grid'));
 
-            this.grid.on('change', () => {
-                const posicoes = this.grid.save(false).map((item) => ({
-                    id: parseInt(item.id, 10),
-                    x: item.x ?? 0,
-                    y: item.y ?? 0,
-                    w: item.w ?? 1,
-                    h: item.h ?? 1,
-                }));
+            // GridStack (v10+) dispara o "change" de um grid ANINHADO no
+            // grid mais EXTERNO (ver _triggerEvent() no gridstack.js), não
+            // no próprio grid de campos -- então o listener do
+            // ficha-layout-editor.js nunca rodava aqui dentro, e este aqui
+            // rodava salvando só a posição dos MÓDULOS. Bug real: arrastar
+            // ou redimensionar um campo no Layout da Ficha não salvava
+            // nada. Por isso despacha por `node.grid`: o grid de quem
+            // mudou decide se salva módulos ou campos.
+            this.grid.on('change', (_event, nodes) => {
+                // compara pelo ELEMENTO, não pela instância: `this.grid` é
+                // um Proxy reativo do Alpine, nunca === ao `n.grid` cru.
+                const externo = this.grid.el;
+                const grids = new Map();
+                (nodes || []).forEach((n) => n.grid && grids.set(n.grid.el, n.grid));
+                if (grids.size === 0) {
+                    grids.set(externo, this.grid);
+                }
 
-                this.$wire.call('salvarLayoutModulos', posicoes);
+                grids.forEach((grid, el) => {
+                    this.$wire.call(
+                        el === externo ? 'salvarLayoutModulos' : 'salvarLayout',
+                        posicoesDoGrid(grid),
+                    );
+                });
             });
 
             if (typeof this.$cleanup === 'function') {
