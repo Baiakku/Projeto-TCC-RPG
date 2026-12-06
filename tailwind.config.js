@@ -64,8 +64,18 @@ export default {
                 },
             },
             animation: {
-                'fade-down': 'fade-down .8s ease both',
-                'fade-up': 'fade-up .9s ease both',
+                // "backwards", NÃO "both" -- com "both" o estado final
+                // (transform: translateY(0)) fica preso no elemento depois
+                // da animação, e QUALQUER transform vira o "containing
+                // block" dos filhos position:fixed. Bug real: o modal de
+                // excluir conteúdo (fixed inset-0, dentro do <main> que usa
+                // [&>*]:animate-fade-up) cobria a lista inteira em vez da
+                // janela, com o botão de confirmar centralizado nela -- numa
+                // lista longa a tela escurecia e o modal ficava fora da
+                // vista, sem como confirmar. O estado final é igual ao
+                // estado natural do elemento, então não precisa ser mantido.
+                'fade-down': 'fade-down .8s ease backwards',
+                'fade-up': 'fade-up .9s ease backwards',
                 'pulse-glow': 'pulse-glow 3s ease-in-out infinite',
                 rise: 'rise linear infinite',
             },
